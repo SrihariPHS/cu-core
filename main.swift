@@ -453,17 +453,17 @@ func pressKey(_ combo: String, _ pid: pid_t) throws {
     }
     // 3. Otherwise a key event addressed to the app's process.
     guard let code = keyCodes[keyName] else { throw CUError("unknown key \"\(keyName)\"") }
-    let src = CGEventSource(stateID: .privateState)
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
-        e?.flags = flags
-        post(e, pid)
-    }
+    let chars: String? = ["return": "\r", "enter": "\r", "tab": "\t", "space": " ", "escape": "\u{1b}", "esc": "\u{1b}",
+                          "delete": "\u{7f}", "backspace": "\u{7f}"][keyName] ?? (keyName.count == 1 ? keyName : nil)
+    postKey(code, flags, pid, chars: chars)
 }
 
 let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
 
+var preferKeyEvents = false  // set while an act runs with the app's window key: real keystrokes then work
+
 func typeText(_ string: String, _ pid: pid_t) {
+    if preferKeyEvents { return typeKeys(string, pid) }
     // Text fields: insert at the caret through accessibility. Instant, any length, background-safe,
     // and the user's keyboard is never involved.
     if let f = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) {
@@ -475,15 +475,34 @@ func typeText(_ string: String, _ pid: pid_t) {
             return
         }
     }
-    let src = CGEventSource(stateID: .privateState)
-    var units = Array(string.utf16)[...]
-    while !units.isEmpty {
-        var chunk = Array(units.prefix(20))
-        units = units.dropFirst(chunk.count)
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)
-            e?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-            post(e, pid)
+    typeKeys(string, pid)
+}
+
+/// Keystrokes addressed to the app's process (apps see real typing: SwiftUI bindings, autocomplete...).
+func typeKeys(_ string: String, _ pid: pid_t) {
+    for ch in string {
+        let s = String(ch)
+        if s == "\n" { postKey(36, [], pid, chars: "\r"); continue }
+        postKey(0, [], pid, chars: s)
+    }
+}
+
+/// A key event stamped with the app's focused window number (as AppKit's own events are), sent to the
+/// app's process only: AppKit then delivers it to that window even while the app is in the background.
+func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, _ pid: pid_t, chars: String? = nil) {
+    let window = Int(focusedWindowID(pid))
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        var mods: NSEvent.ModifierFlags = []
+        if flags.contains(.maskCommand) { mods.insert(.command) }
+        if flags.contains(.maskShift) { mods.insert(.shift) }
+        if flags.contains(.maskAlternate) { mods.insert(.option) }
+        if flags.contains(.maskControl) { mods.insert(.control) }
+        let c = chars ?? ""
+        if let ns = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: window, context: nil, characters: c, charactersIgnoringModifiers: c,
+                                     isARepeat: false, keyCode: UInt16(code)), let cg = ns.cgEvent {
+            if chars == nil { cg.flags = flags }
+            post(cg, pid)
         }
     }
 }
@@ -563,6 +582,20 @@ func bringToFront(_ app: NSRunningApplication) {
     while !isFront(app.processIdentifier) && Date() < stop { Thread.sleep(forTimeInterval: 0.01) }
 }
 
+/// A list/table/outline row (or something inside one) is selected the accessibility way, which works
+/// in the background; a click is only the fallback.
+func selectRow(_ element: AXUIElement) -> Bool {
+    var node: AXUIElement? = element
+    for _ in 0..<4 {
+        guard let n = node else { return false }
+        if (attr(n, kAXRoleAttribute) as? String) == "AXRow" {
+            return AXUIElementSetAttributeValue(n, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success
+        }
+        node = attr(n, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return false
+}
+
 func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     let pid = app.processIdentifier
     defer { syncEvents() }
@@ -570,7 +603,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
         switch try target(id, pid) {
         case .point(let p): clickAt(p, pid)
         case .element(let e):
-            if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success {
+            if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success && !selectRow(e) {
                 guard let f = frame(e) else { throw CUError("cannot press or locate \(id)") }
                 clickAt(CGPoint(x: f.midX, y: f.midY), pid)
             }
@@ -656,6 +689,7 @@ func describe(_ steps: [[String: Any]], _ snap: Snapshot) -> String {
     for line in snap.lines { if let sp = line.firstIndex(of: " ") { byId[String(line[..<sp])] = String(line[line.index(after: sp)...]) } }
     func name(_ id: Any?) -> String {
         if let s = id as? String { return byId[s].map { String($0.prefix(60)) } ?? s }
+        if let xy = id as? [NSNumber] { return "[" + xy.map { "\(Int($0.doubleValue))" }.joined(separator: ",") + "]" }
         return "\(id ?? "")"
     }
     let parts: [String] = steps.map { st in
@@ -698,13 +732,6 @@ func settle(_ pid: pid_t) -> Snapshot {
         prev = next
     }
     return prev
-}
-
-/// Menu commands and cmd/ctrl shortcuts may act on the key window.
-func needsKeyWindow(_ step: [String: Any]) -> Bool {
-    if step["menu"] != nil { return true }
-    if let k = step["key"] as? String { let f = parseCombo(k).flags; return f.contains(.maskCommand) || f.contains(.maskControl) }
-    return false
 }
 
 // MARK: - Focus without raise (SkyLight window-server records, as used by yabai)
@@ -753,7 +780,8 @@ func withKeyWindow(_ app: NSRunningApplication, _ body: () throws -> Void) throw
     }
     moveKeyFocus(from: user.processIdentifier, to: app.processIdentifier)
     Thread.sleep(forTimeInterval: 0.02)
-    defer { moveKeyFocus(from: app.processIdentifier, to: user.processIdentifier) }
+    preferKeyEvents = true
+    defer { preferKeyEvents = false; moveKeyFocus(from: app.processIdentifier, to: user.processIdentifier) }
     try body()
 }
 
@@ -772,19 +800,19 @@ func act(_ args: [String: Any]) throws -> String {
     let returnState = (args["return_state"] as? Bool) ?? true
     let before = latest[pid] ?? snapshot(pid)
     var failure = ""
-    for (i, step) in steps.enumerated() {
-        do {
-            // Window commands (Save, Close, Select All...) need a key window, which macOS gives only the
-            // active app. Run them with the app's window made key without raising it: the user's app stays
-            // in front and nothing moves. cu-core never takes the front by itself; {focus:true} does, if asked.
-            if !isFront(pid) && needsKeyWindow(step) {
-                try withKeyWindow(app) { try runStep(step, app) }          // invisible: nothing moves on screen
-            } else {
-                try runStep(step, app)
+    // Keys, Return, window commands (Save, Select All...) and clicks only reach a window that is key, and
+    // macOS gives a key window only to the active app. So the whole act runs with the app's window made key
+    // without activating or raising it (SkyLight focus-without-raise): the user's app stays in front and no
+    // window moves. cu-core never takes the front by itself; {focus:true} does, if a step asks for it.
+    let run = { (body: () throws -> Void) throws in
+        if isFront(pid) || steps.allSatisfy({ $0["wait"] != nil }) { try body() } else { try withKeyWindow(app, body) }
+    }
+    try run {
+        for (i, step) in steps.enumerated() {
+            do { try runStep(step, app) } catch {
+                failure = "step \(i + 1) failed: \(error)\n"
+                break
             }
-        } catch {
-            failure = "step \(i + 1) failed: \(error)\n"
-            break
         }
     }
     if !returnState { if failure.isEmpty { return "ok" } else { throw CUError(failure) } }
