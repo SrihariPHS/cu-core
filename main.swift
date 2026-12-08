@@ -78,6 +78,7 @@ final class Snapshot {
     var targets: [String: Target] = [:]
     var hidden = 0                  // elements past maxLines
     var partial = false             // app too slow to read in time
+    var busy = false                // a spinner / indeterminate progress bar is showing
 }
 
 var latest: [pid_t: Snapshot] = [:]
@@ -122,7 +123,7 @@ func isChromium(_ pid: pid_t) -> Bool {
 
 let maxLines = 300
 
-func snapshot(_ pid: pid_t) -> Snapshot {
+func snapshot(_ pid: pid_t, all: Bool = false) -> Snapshot {
     let snap = Snapshot()
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
@@ -141,6 +142,7 @@ func snapshot(_ pid: pid_t) -> Snapshot {
     var visited = 0
     var lastLabel = ""
     let previous = lastIds[pid] ?? [:]
+    let focusedElement = attr(app, kAXFocusedUIElementAttribute)
     var seen: [String: Int] = [:]
     var current: [String: [String]] = [:]
     var counter = nextId[pid] ?? 0
@@ -168,6 +170,7 @@ func snapshot(_ pid: pid_t) -> Snapshot {
               let v = raw as? [AnyObject], v.count == names.count else { return }
         let role = text(v[0]).replacingOccurrences(of: "AX", with: "")
         if skipRoles.contains(role) { return }
+        if role == "BusyIndicator" || (role == "ProgressIndicator" && text(v[4]).isEmpty) { snap.busy = true }
         let subrole = text(v[1]).replacingOccurrences(of: "AX", with: "")
         let label = [text(v[2]), text(v[3]), text(v[5])].first { !$0.isEmpty } ?? ""
         var value = text(v[4])
@@ -185,7 +188,14 @@ func snapshot(_ pid: pid_t) -> Snapshot {
                 let lo = text(v[9]), hi = text(v[10])
                 if !lo.isEmpty || !hi.isEmpty { key += " [\(lo)..\(hi)]" }
             }
-            if (v[6] as? Bool) == true { key += " *focused" }
+            if (v[6] as? Bool) == true || (focusedElement.map { CFEqual($0, element) } ?? false) {
+                key += " *focused"
+                // Show a text selection: it is otherwise invisible, and agents need it to verify select/replace.
+                if let r = attr(element, kAXSelectedTextRangeAttribute) {
+                    var range = CFRange()
+                    if AXValueGetValue(r as! AXValue, .cfRange, &range), range.length > 0 { key += " (selected \(range.length) chars)" }
+                }
+            }
             if (v[11] as? Bool) == true { key += " *selected" }
             if (v[7] as? Bool) == false { key += " (disabled)" }
             emit(key, .element(element))
@@ -218,8 +228,23 @@ func snapshot(_ pid: pid_t) -> Snapshot {
     }
 
     // Main window first: helper windows (e.g. Writing Tools) must not come first.
-    let windows = ((attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [])
+    let allWindows = ((attr(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [])
         .sorted { ((attr($0, kAXMainAttribute) as? Bool) == true ? 0 : 1) < ((attr($1, kAXMainAttribute) as? Bool) == true ? 0 : 1) }
+    // By default read only the window the user/agent is working in plus any dialogs: far fewer
+    // tokens and AX calls than every window. Others are named so the agent can ask for them.
+    let focusedWindow = attr(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement }
+    var windows = allWindows
+    if !all, allWindows.count > 1 {
+        let keep = allWindows.filter { w in
+            (focusedWindow.map { CFEqual($0, w) } ?? false) || (attr(w, kAXModalAttribute) as? Bool) == true
+                || ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains((attr(w, kAXSubroleAttribute) as? String) ?? "")
+        }
+        if !keep.isEmpty {
+            windows = keep
+            let others = allWindows.filter { w in !keep.contains { CFEqual($0, w) } }.map { "\"" + clip((attr($0, kAXTitleAttribute) as? String) ?? "", 40) + "\"" }
+            if !others.isEmpty { note("# other windows (state all:true to read): " + others.joined(separator: ", ")) }
+        }
+    }
     for window in windows {
         let title = (attr(window, kAXTitleAttribute) as? String) ?? ""
         let modal = (attr(window, kAXModalAttribute) as? Bool) == true ? " (modal: answer it first)" : ""
@@ -351,26 +376,82 @@ let keyCodes: [String: CGKeyCode] = [
 
 func isFront(_ pid: pid_t) -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
 
-func post(_ event: CGEvent?, _ pid: pid_t) {
+/// All synthetic input is addressed to the target app's process only, never the global HID
+/// stream: it works with the app in the background and never touches the user's mouse or keyboard.
+func post(_ event: CGEvent?, _ pid: pid_t, window: CGWindowID? = nil) {
     guard let event else { return }
-    // The front app gets real HID events (most reliable); background apps get
-    // events addressed to them only, so the user's own typing is never touched.
-    if isFront(pid) { event.post(tap: .cghidEventTap) } else { event.postToPid(pid) }
+    if let window {
+        // Route mouse events to that window even though it is not under the real pointer.
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
+    }
+    event.postToPid(pid)
+    postedEvents = true
 }
 
-func pressKey(_ combo: String, _ pid: pid_t) throws {
+/// Posted events are delivered asynchronously while AX calls run at once; before the next
+/// step, let the app drain them so steps always happen in the order given.
+var postedEvents = false
+func syncEvents() {
+    if postedEvents { Thread.sleep(forTimeInterval: 0.03); postedEvents = false }
+}
+
+func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
     var flags: CGEventFlags = []
     var keyName = ""
     for part in combo.lowercased().split(separator: "+").map(String.init) {
         switch part {
-        case "cmd", "command": flags.insert(.maskCommand)
-        case "shift": flags.insert(.maskShift)
-        case "alt", "opt", "option": flags.insert(.maskAlternate)
-        case "ctrl", "control": flags.insert(.maskControl)
+        case "cmd", "command", "super_l": flags.insert(.maskCommand)
+        case "shift", "shift_l": flags.insert(.maskShift)
+        case "alt", "opt", "option", "alt_l": flags.insert(.maskAlternate)
+        case "ctrl", "control", "control_l": flags.insert(.maskControl)
         case "fn": flags.insert(.maskSecondaryFn)
         default: keyName = part
         }
     }
+    return (flags, keyName)
+}
+
+/// The app's own menu item for a shortcut (cmd+s -> File > Save), found by walking its menu bar.
+func menuItemFor(_ combo: String, _ pid: pid_t) -> AXUIElement? {
+    let (flags, key) = parseCombo(combo)
+    guard flags.contains(.maskCommand) || flags.contains(.maskControl), key.count == 1 else { return nil }
+    var want = flags.contains(.maskCommand) ? 0 : 8
+    if flags.contains(.maskShift) { want |= 1 }
+    if flags.contains(.maskAlternate) { want |= 2 }
+    if flags.contains(.maskControl) { want |= 4 }
+    let app = AXUIElementCreateApplication(pid)
+    guard let bar = attr(app, kAXMenuBarAttribute) else { return nil }
+    var found: AXUIElement?
+    func scan(_ node: AXUIElement, _ depth: Int) {
+        if found != nil || depth > 4 { return }
+        for item in menuChildren(node) {
+            if let ch = attr(item, "AXMenuItemCmdChar") as? String, ch.lowercased() == key,
+               ((attr(item, "AXMenuItemCmdModifiers") as? Int) ?? 0) == want {
+                found = item; return
+            }
+            scan(item, depth + 1)
+        }
+    }
+    scan(bar as! AXUIElement, 0)
+    return found
+}
+
+func pressKey(_ combo: String, _ pid: pid_t) throws {
+    let (flags, keyName) = parseCombo(combo)
+    // 1. A menu shortcut: press the menu item itself (works in the background, any app).
+    if let item = menuItemFor(combo, pid), AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return }
+    // 2. Return/Escape on the focused element: its own confirm/cancel action.
+    if flags.isEmpty, let focused = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) {
+        let action: String? = ["return": "AXConfirm", "enter": "AXConfirm", "escape": "AXCancel", "esc": "AXCancel"][keyName]
+        if let action {
+            var names: CFArray?
+            AXUIElementCopyActionNames(focused as! AXUIElement, &names)
+            if ((names as? [String]) ?? []).contains(action),
+               AXUIElementPerformAction(focused as! AXUIElement, action as CFString) == .success { return }
+        }
+    }
+    // 3. Otherwise a key event addressed to the app's process.
     guard let code = keyCodes[keyName] else { throw CUError("unknown key \"\(keyName)\"") }
     let src = CGEventSource(stateID: .privateState)
     for down in [true, false] {
@@ -380,9 +461,21 @@ func pressKey(_ combo: String, _ pid: pid_t) throws {
     }
 }
 
+let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
 func typeText(_ string: String, _ pid: pid_t) {
+    // Text fields: insert at the caret through accessibility. Instant, any length, background-safe,
+    // and the user's keyboard is never involved.
+    if let f = attr(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute) {
+        let focused = f as! AXUIElement
+        var settable = DarwinBoolean(false)
+        if textRoles.contains((attr(focused, kAXRoleAttribute) as? String) ?? ""),
+           AXUIElementIsAttributeSettable(focused, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue,
+           AXUIElementSetAttributeValue(focused, kAXSelectedTextAttribute as CFString, string as CFString) == .success {
+            return
+        }
+    }
     let src = CGEventSource(stateID: .privateState)
-    // Chunks of up to 20 UTF-16 units per event: far fewer events than one per character.
     var units = Array(string.utf16)[...]
     while !units.isEmpty {
         var chunk = Array(units.prefix(20))
@@ -395,19 +488,28 @@ func typeText(_ string: String, _ pid: pid_t) {
     }
 }
 
-func clickAt(_ point: CGPoint, _ pid: pid_t) {
+func clickAt(_ point: CGPoint, _ pid: pid_t, count: Int = 1) {
     let src = CGEventSource(stateID: .privateState)
-    if isFront(pid) {
-        let saved = CGEvent(source: nil)?.location
+    let window = windowAt(point, pid)
+    for n in 1...max(1, count) {
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
-        }
-        if let saved { CGWarpMouseCursorPosition(saved) }
-    } else {
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?.postToPid(pid)
+            let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+            e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+            post(e, pid, window: window)
         }
     }
+}
+
+/// The app's on-screen window containing a point (for routing background clicks).
+func windowAt(_ point: CGPoint, _ pid: pid_t) -> CGWindowID? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid {
+        if let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+           CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0).contains(point) {
+            return w[kCGWindowNumber as String] as? CGWindowID
+        }
+    }
+    return nil
 }
 
 // MARK: - act
@@ -421,7 +523,10 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
     // Not an id: treat it as a label ("All Clear", "Save"), exact match first, then contains.
     if let snap = latest[pid], !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil {
         let quoted = "\"\(key)\""
-        let hit = snap.lines.first { $0.contains(quoted) && !$0.hasPrefix("#") }
+        // Prefer controls over text that merely mentions the label (a note titled "New Note" vs the New Note button).
+        func control(_ l: String) -> Bool { let r = l.split(separator: " ").dropFirst().first.map(String.init) ?? ""; return actionable.contains(r.components(separatedBy: "[").first ?? r) && !r.hasPrefix("Row") && !r.hasPrefix("Cell") }
+        let candidates = snap.lines.filter { $0.contains(quoted) && !$0.hasPrefix("#") }
+        let hit = candidates.first(where: control) ?? candidates.first
             ?? snap.lines.first { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
         if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
         throw CUError("nothing labelled \"\(key)\": call state")
@@ -450,7 +555,7 @@ func replaceText(_ e: AXUIElement, find: String, with: String, _ pid: pid_t) thr
     }
 }
 
-/// Background apps often drop synthesized keys; accuracy beats stealth for typing.
+/// Only for the explicit {focus:true} step: cu-core otherwise never takes the screen.
 func bringToFront(_ app: NSRunningApplication) {
     if isFront(app.processIdentifier) { return }
     app.activate()
@@ -460,6 +565,7 @@ func bringToFront(_ app: NSRunningApplication) {
 
 func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     let pid = app.processIdentifier
+    defer { syncEvents() }
     if let id = step["click"] {
         switch try target(id, pid) {
         case .point(let p): clickAt(p, pid)
@@ -472,13 +578,16 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
     } else if let id = step["set"] {
         let e = try element(id, pid)
         let v: CFTypeRef = (step["value"] as? NSNumber) ?? ((step["value"] as? String ?? "") as CFString)
+        AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)  // so a following Return goes here
         let r = AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, v)
         guard r == .success else { throw CUError("value not settable (\(r.rawValue)); try click + type") }
+        // A search field searches when confirmed, as if Return was pressed.
+        if (attr(e, kAXSubroleAttribute) as? String) == "AXSearchField" || (attr(e, kAXRoleAttribute) as? String) == "AXSearchField" {
+            AXUIElementPerformAction(e, "AXConfirm" as CFString)
+        }
     } else if let s = step["type"] as? String {
-        bringToFront(app)
         typeText(s, pid)
     } else if let k = step["key"] as? String {
-        bringToFront(app)
         try pressKey(k, pid)
     } else if let id = step["replace"] {
         try replaceText(try element(id, pid), find: step["find"] as? String ?? "", with: step["with"] as? String ?? "", pid)
@@ -502,8 +611,7 @@ func runStep(_ step: [String: Any], _ app: NSRunningApplication) throws {
         let r = AXUIElementPerformAction(try quitItem(pid), kAXPressAction as CFString)
         guard r == .success else { throw CUError("Quit did not press (\(r.rawValue))") }
     } else if step["focus"] != nil {
-        app.activate()
-        Thread.sleep(forTimeInterval: 0.05)
+        bringToFront(app)
     } else if step["move"] != nil || step["size"] != nil {
         let ax = AXUIElementCreateApplication(pid)
         guard let w = attr(ax, kAXFocusedWindowAttribute) ?? (attr(ax, kAXWindowsAttribute) as? [AnyObject])?.first else { throw CUError("no window") }
@@ -535,7 +643,9 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
     }.map { "- " + $0 }
     if added.isEmpty && removed.isEmpty { return "(no visible change)" }
     if added.count + removed.count > 80 {
-        return "(large change: new state)\n" + after.lines.joined(separator: "\n")
+        let shown = after.lines.prefix(120)
+        let rest = after.lines.count > shown.count ? "\n(+\(after.lines.count - shown.count) more lines: state with find to narrow)" : ""
+        return "(large change: new state)\n" + shown.joined(separator: "\n") + rest
     }
     return (removed + added).joined(separator: "\n")
 }
@@ -561,6 +671,92 @@ func describe(_ steps: [[String: Any]], _ snap: Snapshot) -> String {
     return "did: " + parts.joined(separator: "; ") + "\n"
 }
 
+/// Wait until the app has finished reacting, then read it once (waits out spinners up to 4 s).
+func settle(_ pid: pid_t) -> Snapshot {
+    if watch(pid) {
+        let start = CACurrentMediaTime()
+        while CACurrentMediaTime() - start < 0.4 {
+            Thread.sleep(forTimeInterval: 0.01)
+            let now = CACurrentMediaTime()
+            if now - start > 0.01 && now - lastChange(pid) > 0.025 { break }
+        }
+        var snap = snapshot(pid)
+        let spin = CACurrentMediaTime()
+        while snap.busy && CACurrentMediaTime() - spin < 4 {
+            Thread.sleep(forTimeInterval: 0.15)
+            snap = snapshot(pid)
+        }
+        return snap
+    }
+    // No notifications: re-read until two reads agree, max ~300 ms.
+    var prev = snapshot(pid)
+    let stop = Date().addingTimeInterval(0.3)
+    while Date() < stop {
+        Thread.sleep(forTimeInterval: 0.015)
+        let next = snapshot(pid)
+        if next.keys == prev.keys { return next }
+        prev = next
+    }
+    return prev
+}
+
+/// Menu commands and cmd/ctrl shortcuts may act on the key window.
+func needsKeyWindow(_ step: [String: Any]) -> Bool {
+    if step["menu"] != nil { return true }
+    if let k = step["key"] as? String { let f = parseCombo(k).flags; return f.contains(.maskCommand) || f.contains(.maskControl) }
+    return false
+}
+
+// MARK: - Focus without raise (SkyLight window-server records, as used by yabai)
+// Tells an app one of its windows is now key, without activating the app or moving any window:
+// window commands (Save, Close, Select All...) then run while the user's app stays in front.
+
+typealias PostRecordFn = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -> Int32
+typealias PSNForPIDFn = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Int32
+typealias AXGetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32
+let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+let postRecord: PostRecordFn? = dlsym(skyLight, "SLPSPostEventRecordTo").map { unsafeBitCast($0, to: PostRecordFn.self) }
+let psnForPID: PSNForPIDFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "GetProcessForPID").map { unsafeBitCast($0, to: PSNForPIDFn.self) }
+let axGetWindow: AXGetWindowFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: AXGetWindowFn.self) }
+
+func focusedWindowID(_ pid: pid_t) -> UInt32 {
+    let a = AXUIElementCreateApplication(pid)
+    var w: UInt32 = 0
+    if let f = attr(a, kAXFocusedWindowAttribute) ?? (attr(a, kAXWindowsAttribute) as? [AnyObject])?.first { _ = axGetWindow?(f as! AXUIElement, &w) }
+    return w
+}
+
+func record(_ pid: pid_t, _ window: UInt32, type: UInt8, focus: UInt8) {
+    guard let postRecord, let psnForPID else { return }
+    var psn = [UInt32](repeating: 0, count: 2)
+    guard psnForPID(pid, &psn) == 0 else { return }
+    var b = [UInt8](repeating: 0, count: 0xf8)
+    b[0x04] = 0xf8; b[0x08] = type
+    if focus != 0 { b[0x8a] = focus }
+    if type == 0x01 || type == 0x02 { b[0x3a] = 0x10; for i in 0x20..<0x30 { b[i] = 0xff } }
+    withUnsafeBytes(of: window) { for i in 0..<4 { b[0x3c + i] = $0[i] } }
+    _ = postRecord(psn, b)
+}
+
+func moveKeyFocus(from: pid_t, to: pid_t) {
+    record(from, focusedWindowID(from), type: 0x0d, focus: 0x02)
+    let w = focusedWindowID(to)
+    record(to, w, type: 0x0d, focus: 0x01)
+    record(to, w, type: 0x01, focus: 0)
+    record(to, w, type: 0x02, focus: 0)
+}
+
+/// Run a step with the app's window key but the user's app still in front; then hand key focus back.
+func withKeyWindow(_ app: NSRunningApplication, _ body: () throws -> Void) throws {
+    guard postRecord != nil, let user = NSWorkspace.shared.frontmostApplication, user.processIdentifier != app.processIdentifier else {
+        return try body()
+    }
+    moveKeyFocus(from: user.processIdentifier, to: app.processIdentifier)
+    Thread.sleep(forTimeInterval: 0.02)
+    defer { moveKeyFocus(from: app.processIdentifier, to: user.processIdentifier) }
+    try body()
+}
+
 func act(_ args: [String: Any]) throws -> String {
     let app = try appFor(args)
     let pid = app.processIdentifier
@@ -577,40 +773,27 @@ func act(_ args: [String: Any]) throws -> String {
     let before = latest[pid] ?? snapshot(pid)
     var failure = ""
     for (i, step) in steps.enumerated() {
-        do { try runStep(step, app) } catch {
+        do {
+            // Window commands (Save, Close, Select All...) need a key window, which macOS gives only the
+            // active app. Run them with the app's window made key without raising it: the user's app stays
+            // in front and nothing moves. cu-core never takes the front by itself; {focus:true} does, if asked.
+            if !isFront(pid) && needsKeyWindow(step) {
+                try withKeyWindow(app) { try runStep(step, app) }          // invisible: nothing moves on screen
+            } else {
+                try runStep(step, app)
+            }
+        } catch {
             failure = "step \(i + 1) failed: \(error)\n"
             break
         }
     }
     if !returnState { if failure.isEmpty { return "ok" } else { throw CUError(failure) } }
-    let after: Snapshot
-    if watch(pid) {
-        // The app tells us when its UI changes: wait until it has been quiet
-        // for 25 ms (cap 400 ms), then read once.
-        let start = CACurrentMediaTime()
-        while CACurrentMediaTime() - start < 0.4 {
-            Thread.sleep(forTimeInterval: 0.01)
-            let now = CACurrentMediaTime()
-            if now - start > 0.01 && now - lastChange(pid) > 0.025 { break }
-        }
-        after = snapshot(pid)
-    } else {
-        // No notifications: re-read until two reads agree, max ~300 ms.
-        var prev = snapshot(pid)
-        let stop = Date().addingTimeInterval(0.3)
-        while Date() < stop {
-            Thread.sleep(forTimeInterval: 0.015)
-            let next = snapshot(pid)
-            if next.keys == prev.keys { prev = next; break }
-            prev = next
-        }
-        after = prev
-    }
+    let after = settle(pid)
     var change = describe(steps, before) + diff(before, after)
     if change.hasSuffix("(no visible change)") {
         change += steps.contains(where: { $0["key"] != nil || $0["type"] != nil })
             ? " (keys go to the focused element: click the target field first if this was unexpected)"
-            : " (if you expected one, the action did not take effect: check the id or try another element)"
+            : " (if you expected one, the action did not take effect: check the id or try another element; add {focus:true} first only if the app truly needs to be in front)"
     }
     if !failure.isEmpty { throw CUError(failure + change) }
     return change
@@ -663,13 +846,14 @@ func state(_ args: [String: Any]) throws -> String {
         throw CUError("cu-core has no Accessibility permission: System Settings > Privacy & Security > Accessibility > enable CuCore")
     }
     let firstLook = !manualAXDone.contains(pid)
-    var snap = snapshot(pid)
+    let all = (args["all"] as? Bool) ?? false
+    var snap = snapshot(pid, all: all)
     _ = watch(pid)
     func real() -> Int { snap.lines.filter { !$0.hasPrefix("#") }.count }
     if firstLook && isChromium(pid) {
         // Electron/Chromium fill their tree in over the first second or two.
         let stop = Date().addingTimeInterval(2)
-        while real() < 8 && Date() < stop { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid) }
+        while real() < 8 && Date() < stop { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid, all: all) }
     }
     let find = (args["find"] as? String ?? "").lowercased()
     if (args["ocr"] as? Bool) == true || (find.isEmpty && real() < 3) { try? ocr(pid, into: snap) }
@@ -804,8 +988,8 @@ let tools: [[String: Any]] = [
     ["name": "state", "description": "Read an app's UI. One line per element: `id Role \"label\" = \"value\"`; table cells carry [row,col]. Ids stay valid until the next state/act. Use find to filter, menu to list a menu (\"\" = top level, \"Format > Table\"), ocr:true to read on-screen text of apps with no UI tree.",
      "inputSchema": ["type": "object", "required": ["app"], "properties": [
         "app": ["type": "string", "description": "name, bundle id or pid"], "find": ["type": "string"],
-        "menu": ["type": "string"], "ocr": ["type": "boolean"]]]],
-    ["name": "act", "description": "Run steps on an app in order, then return only what changed on screen (+ new line, - gone line). Steps: {click:id, label or [x,y]}, {set:id,value}, {type:text}, {key:\"cmd+shift+t\"}, {replace:id,find,with} (edit text in place), {menu:\"Format > Bold\"}, {scroll:id,dy}, {wait:ms}, {focus:true}, {move:[x,y]}, {size:[w,h]}, {quit:true}.",
+        "menu": ["type": "string"], "ocr": ["type": "boolean"], "all": ["type": "boolean"]]]],
+    ["name": "act", "description": "Run steps on an app in order, in the background (the user keeps their mouse, keyboard and screen), then return `did:` plus only what changed on screen (+ new line, - gone line); that is your verification, so batch every step you can predict into one act. Steps: {click:id, label or [x,y]}, {set:id,value} (a search field also searches), {type:text} (inserted into the focused field), {key:\"cmd+s\"} (menu shortcuts run the menu item), {replace:id,find,with} (edit text in place), {menu:\"Format > Bold\"}, {scroll:id,dy}, {wait:ms}, {move:[x,y]}, {size:[w,h]}, {quit:true}, {focus:true} (bring to front, only if a step truly needs it).",
      "inputSchema": ["type": "object", "required": ["app", "steps"], "properties": [
         "app": ["type": "string"], "steps": ["type": "array", "items": ["type": "object"]], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "PNG of an app's front window (or the whole screen); returns path and window origin.",
