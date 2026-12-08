@@ -33,8 +33,8 @@ assert rpc("initialize", {"protocolVersion": "2025-06-18"})["result"]["serverInf
 tools = rpc("tools/list")["result"]["tools"]
 check({t["name"] for t in tools} >= {"apps", "state", "act"}, f"tools/list ({len(json.dumps(tools))} bytes)")
 
-subprocess.run(["open", "-a", "Calculator"]); time.sleep(1.2)
-st, err, _ = tool("state", app="Calculator")
+st, err, ms = tool("open", app="Calculator")
+check(not err, f"open Calculator: {ms:.0f} ms")
 check(not err and '= "' in st, "state shows display value")
 times = [tool("state", app="Calculator")[2] for _ in range(7)]
 print(f"     state: {statistics.median(times):.1f} ms median, {len(st)} bytes")
@@ -54,13 +54,11 @@ check(not err and "Scientific" in out, "menu listing")
 
 moves = [{"move": [200, 150] if i % 2 else [600, 120]} for i in range(20)]
 out, err, ms = tool("act", app="Calculator", steps=moves + [{"click": ident(tool("state", app="Calculator")[0], "4")}])
-bounds = subprocess.run(["osascript", "-e", 'tell application "System Events" to get position of front window of process "Calculator"'],
-                        capture_output=True, text=True).stdout.strip()
-check(not err and "4" in out, f"window shake x20 then click: {ms:.0f} ms (position now {bounds or 'n/a'})")
+check(not err and "4" in out, f"window shake x20 then click: {ms:.0f} ms")
 
 out, err, ms = tool("state", app="Calculator", ocr=True)
 check(not err and "text recognized" in out, f"ocr fallback: {ms:.0f} ms")
-subprocess.run(["osascript", "-e", 'quit app "Calculator"'])
+tool("quit", app="Calculator")
 
 path = "/tmp/cu-smoke.txt"
 open(path, "w").write("The quick brown fox jumps over the lazy dog.\n")
@@ -70,6 +68,6 @@ area = re.search(r"^(e\d+) TextArea", st, re.M).group(1)
 out, err, ms = tool("act", app="TextEdit", steps=[{"replace": area, "find": "lazy", "with": "sleepy"}])
 check(not err and "sleepy dog" in out, f"replace word in place: {ms:.0f} ms")
 tool("act", app="TextEdit", steps=[{"key": "cmd+z"}], return_state=False)
-subprocess.run(["osascript", "-e", 'tell application "TextEdit" to close every document saving no'])
-subprocess.run(["osascript", "-e", 'quit app "TextEdit"'])
+out, err, _ = tool("quit", app="TextEdit")
+check(not err, "quit via the app's own menu (no Apple Events)")
 print("all passed")
