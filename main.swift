@@ -414,8 +414,16 @@ func target(_ id: Any?, _ pid: pid_t) throws -> Target {
         return .point(CGPoint(x: x, y: y))
     }
     let key = id as? String ?? ""
-    guard let t = latest[pid]?.targets[key] else { throw CUError("unknown id \(key): call state again") }
-    return t
+    if let t = latest[pid]?.targets[key] { return t }
+    // Not an id: treat it as a label ("All Clear", "Save"), exact match first, then contains.
+    if let snap = latest[pid], !key.isEmpty, key.range(of: #"^[et]\d+$"#, options: .regularExpression) == nil {
+        let quoted = "\"\(key)\""
+        let hit = snap.lines.first { $0.contains(quoted) && !$0.hasPrefix("#") }
+            ?? snap.lines.first { $0.lowercased().contains(key.lowercased()) && !$0.hasPrefix("#") }
+        if let hit, let sp = hit.firstIndex(of: " "), let t = snap.targets[String(hit[..<sp])] { return t }
+        throw CUError("nothing labelled \"\(key)\": call state")
+    }
+    throw CUError("unknown id \(key): call state again")
 }
 
 func element(_ id: Any?, _ pid: pid_t) throws -> AXUIElement {
@@ -794,7 +802,7 @@ let tools: [[String: Any]] = [
      "inputSchema": ["type": "object", "required": ["app"], "properties": [
         "app": ["type": "string", "description": "name, bundle id or pid"], "find": ["type": "string"],
         "menu": ["type": "string"], "ocr": ["type": "boolean"]]]],
-    ["name": "act", "description": "Run steps on an app in order, then return only what changed on screen (+ new line, - gone line). Steps: {click:id or [x,y]}, {set:id,value}, {type:text}, {key:\"cmd+shift+t\"}, {replace:id,find,with} (edit text in place), {menu:\"Format > Bold\"}, {scroll:id,dy}, {wait:ms}, {focus:true}, {move:[x,y]}, {size:[w,h]}, {quit:true}.",
+    ["name": "act", "description": "Run steps on an app in order, then return only what changed on screen (+ new line, - gone line). Steps: {click:id, label or [x,y]}, {set:id,value}, {type:text}, {key:\"cmd+shift+t\"}, {replace:id,find,with} (edit text in place), {menu:\"Format > Bold\"}, {scroll:id,dy}, {wait:ms}, {focus:true}, {move:[x,y]}, {size:[w,h]}, {quit:true}.",
      "inputSchema": ["type": "object", "required": ["app", "steps"], "properties": [
         "app": ["type": "string"], "steps": ["type": "array", "items": ["type": "object"]], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "PNG of an app's front window (or the whole screen); returns path and window origin.",
