@@ -529,6 +529,27 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
     return (removed + added).joined(separator: "\n")
 }
 
+/// One line naming what each step acted on, so the agent can verify without cross-referencing ids.
+func describe(_ steps: [[String: Any]], _ snap: Snapshot) -> String {
+    var byId: [String: String] = [:]
+    for line in snap.lines { if let sp = line.firstIndex(of: " ") { byId[String(line[..<sp])] = String(line[line.index(after: sp)...]) } }
+    func name(_ id: Any?) -> String {
+        if let s = id as? String { return byId[s].map { String($0.prefix(60)) } ?? s }
+        return "\(id ?? "")"
+    }
+    let parts: [String] = steps.map { st in
+        if let id = st["click"] { return "click " + name(id) }
+        if let id = st["set"] { return "set " + name(id) }
+        if let id = st["replace"] { return "replace in " + name(id) }
+        if let t = st["type"] as? String { return "type \"" + clip(t, 40) + "\"" }
+        if let k = st["key"] as? String { return "key " + k }
+        if let m = st["menu"] as? String { return "menu " + m }
+        return st.keys.sorted().joined(separator: ",")
+    }
+    if parts.count > 6 { return "did: \(parts.count) steps (\(parts.prefix(2).joined(separator: "; ")); ... \(parts.last!))\n" }
+    return "did: " + parts.joined(separator: "; ") + "\n"
+}
+
 func act(_ args: [String: Any]) throws -> String {
     let app = try appFor(args)
     let pid = app.processIdentifier
@@ -574,9 +595,11 @@ func act(_ args: [String: Any]) throws -> String {
         }
         after = prev
     }
-    var change = diff(before, after)
-    if change == "(no visible change)" && steps.contains(where: { $0["key"] != nil || $0["type"] != nil }) {
-        change += " (keys go to the focused element: click the target field first if this was unexpected)"
+    var change = describe(steps, before) + diff(before, after)
+    if change.hasSuffix("(no visible change)") {
+        change += steps.contains(where: { $0["key"] != nil || $0["type"] != nil })
+            ? " (keys go to the focused element: click the target field first if this was unexpected)"
+            : " (if you expected one, the action did not take effect: check the id or try another element)"
     }
     if !failure.isEmpty { throw CUError(failure + change) }
     return change
@@ -646,7 +669,8 @@ func state(_ args: [String: Any]) throws -> String {
         lines = Array(lines.prefix(maxLines))
     }
     let name = app.localizedName ?? "?"
-    return "\(name) pid=\(pid)\(isFront(pid) ? " front" : "")\n" + lines.joined(separator: "\n") + more
+    let focus = snap.lines.first { $0.hasSuffix("*focused") || $0.contains("*focused ") }.map { "\n# focus: " + $0.replacingOccurrences(of: " *focused", with: "") } ?? ""
+    return "\(name) pid=\(pid)\(isFront(pid) ? " front" : "")" + focus + "\n" + lines.joined(separator: "\n") + more
 }
 
 // MARK: - Open / quit (LaunchServices and the app's own menu: no Apple Events, so no

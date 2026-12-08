@@ -1,0 +1,93 @@
+# cu-core
+
+Fast, small computer use for AI agents on macOS. One MCP server, five tools,
+no per-app prompts, no vision model needed.
+
+```
+state Calculator
+  Calculator pid=812 front
+  # window "Calculator"
+  e2 StaticText "Edit field" = "7"
+  e11 Button "All Clear"
+  e40 Button "1"
+  ...
+act Calculator [{click:e11},{click:e40},{click:e41},{click:e42},{click:e30},{click:e31},
+                {click:e23},{click:e32},{click:e20},{click:e21},{click:e22},{click:e53}]
+  - StaticText "Edit field" = "7"
+  + e59 StaticText "Last Expression" = "12,345, × 6,789"
+  + e60 StaticText "Edit field" = "83,810,205"
+```
+
+Two calls, ~100 ms, and the agent can see the answer: no screenshot, no second look.
+
+## Why it is fast
+
+The slow part of computer use is not the click, it is the model turn after it.
+cu-core cuts turns:
+
+- **`act` runs many steps in one call** and returns only what changed on screen.
+- **Values are visible** (`= "83,810,205"`, text field contents, slider values,
+  table cells as `[r2,c3]`), so the agent never has to screenshot to check.
+- **Ids are stable**: an element that did not change keeps its id across calls.
+- **Waits on the app's own change notifications**, then reads once.
+- **Warm daemon + 35 KB C client**: ~2 ms per call, no process start-up.
+
+## Install
+
+```bash
+git clone <this repo> && cd cu-core
+make install          # builds CuCore.app into ~/Applications and `cu` into ~/.local/bin
+claude mcp add cu -- ~/.local/bin/cu mcp
+```
+
+The first call starts CuCore in the background. macOS asks once for
+**Accessibility** (to read and press UI) and, only if you use `screenshot` or
+on-screen text reading, **Screen Recording**. Both are granted to CuCore
+itself, so they never come back per app, per terminal or per agent. cu-core
+sends no Apple Events, so there are no "wants to control <App>" prompts.
+
+Other MCP clients: run `cu mcp` as a stdio server.
+
+## Tools
+
+| tool | what |
+|---|---|
+| `apps` | running apps |
+| `open(app)` | launch or switch to an app; returns its state |
+| `state(app, find?, menu?, ocr?)` | the app's UI, one line per element. `find` filters; `menu:"Format > Table"` lists a menu with shortcuts; `ocr:true` reads on-screen text (automatic for apps with no UI tree) |
+| `act(app, steps, return_state?)` | run steps, return the change |
+| `screenshot(app?)` | PNG of the app's window or the screen |
+
+Steps: `{click:id}` or `{click:[x,y]}`, `{set:id,value}`, `{type:"text"}`,
+`{key:"cmd+shift+t"}`, `{replace:id,find,with}` (edit text in place, keeps
+formatting), `{menu:"Format > Bold"}`, `{scroll:id,dy}`, `{wait:ms}`,
+`{focus:true}`, `{move:[x,y]}`, `{size:[w,h]}`, `{quit:true}`.
+
+Works across native apps, Electron apps (VS Code, Notion...) and Chromium
+browsers (web pages, Google Docs with screen-reader support on), which cu-core
+switches into accessibility mode automatically.
+
+## CLI
+
+The same tools from a shell, handy for scripts and tests:
+
+```bash
+cu state Calculator
+cu menu Calculator "View"
+cu act Calculator '[{"click":"e11"}]'
+cu open Notes
+```
+
+## Develop
+
+```bash
+make                                   # build/cu-core, build/cu
+CU_SOCK=/tmp/cu-dev.sock build/cu-core # run a dev daemon (from a terminal that has Accessibility)
+CU_SOCK=/tmp/cu-dev.sock python3 tests/smoke.py
+```
+
+See DESIGN.md for the reasoning behind the design.
+
+## License
+
+MIT
