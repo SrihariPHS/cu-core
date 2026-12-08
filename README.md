@@ -32,10 +32,22 @@ cu-core cuts turns:
 - **Waits on the app's own change notifications**, then reads once.
 - **Warm daemon + 35 KB C client**: ~2 ms per call, no process start-up.
 
+## Benchmark
+
+Calculator, 12345 × 6789, same Mac (M-series, macOS 27), warm servers, median of 5-7 runs:
+
+| | cu-core | Munim 0.17 | Cua Driver 0.73 | Peekaboo 4.9 |
+|---|---|---|---|---|
+| tool calls an agent needs | **2** | 13 | 13 | 13 |
+| task time | **87 ms** | 2,750 ms | 9,850 ms | 1,695 ms |
+| one click | **1.8 ms** (50 ms with change report) | 76 ms | 487 ms | reports failure even when it lands |
+| read Calculator UI | 16 ms, 1.3 KB | 10.5 ms, 2.2 KB | 15-18 ms, 5.7 KB | 34 ms, ~8 KB |
+| result readable without screenshot | yes | yes | yes | no |
+
 ## Install
 
 ```bash
-git clone <this repo> && cd cu-core
+git clone https://github.com/SrihariPHS/cu-core && cd cu-core
 make install          # builds CuCore.app into ~/Applications and `cu` into ~/.local/bin
 claude mcp add cu -- ~/.local/bin/cu mcp
 ```
