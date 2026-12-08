@@ -77,6 +77,7 @@ final class Snapshot {
     var keys: [String] = []         // same lines without ids, for diffing
     var targets: [String: Target] = [:]
     var hidden = 0                  // elements past maxLines
+    var partial = false             // app too slow to read in time
 }
 
 var latest: [pid_t: Snapshot] = [:]
@@ -124,7 +125,7 @@ let maxLines = 300
 func snapshot(_ pid: pid_t) -> Snapshot {
     let snap = Snapshot()
     let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 1.5)
+    AXUIElementSetMessagingTimeout(app, 0.5)
     if !manualAXDone.contains(pid) {
         manualAXDone.insert(pid)
         if isChromium(pid) {
@@ -136,7 +137,7 @@ func snapshot(_ pid: pid_t) -> Snapshot {
             Thread.sleep(forTimeInterval: 0.3)
         }
     }
-    let deadline = Date().addingTimeInterval(2.5)
+    let deadline = CACurrentMediaTime() + 2.0
     var visited = 0
     var lastLabel = ""
     let previous = lastIds[pid] ?? [:]
@@ -159,7 +160,9 @@ func snapshot(_ pid: pid_t) -> Snapshot {
 
     func walk(_ element: AXUIElement, depth: Int, cell: String) {
         visited += 1
-        if depth > 48 || visited > 6000 || (visited & 63 == 0 && Date() > deadline) { return }
+        if depth > 48 || visited > 6000 { return }
+        // A busy app (open save panel, beachball) answers each call slowly: stop on time, every visit.
+        if CACurrentMediaTime() > deadline { snap.partial = true; return }
         var raw: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
               let v = raw as? [AnyObject], v.count == names.count else { return }
@@ -671,7 +674,7 @@ func state(_ args: [String: Any]) throws -> String {
     let find = (args["find"] as? String ?? "").lowercased()
     if (args["ocr"] as? Bool) == true || (find.isEmpty && real() < 3) { try? ocr(pid, into: snap) }
     var lines = find.isEmpty ? snap.lines : snap.lines.filter { $0.hasPrefix("# window") || $0.lowercased().contains(find) }
-    var more = ""
+    var more = snap.partial ? "\n(app answered slowly: list may be partial; a dialog or busy app can cause this)" : ""
     if lines.count > maxLines {
         more = "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
         lines = Array(lines.prefix(maxLines))
@@ -840,6 +843,9 @@ func mcp(_ msg: [String: Any]) -> String? {
 let engine = DispatchQueue(label: "cu-core.engine")  // AX state is not thread-safe: one lane
 
 func perform(_ tool: String, _ args: [String: Any]) -> (Bool, String) {
+    // No AX involved: answer at once even while the engine is busy with a slow app.
+    if tool == "ping" { return (true, "pong") }
+    if tool == "apps" || tool == "ax.apps" { return (true, apps()) }
     let done = DispatchSemaphore(value: 0)
     var outcome: (Bool, String) = (false, "timed out")
     engine.async {
@@ -908,6 +914,8 @@ guard bound == 0, listen(server, 32) == 0 else { FileHandle.standardError.write(
 chmod(sockPath, 0o600)
 
 // Ask once (shows the system prompt naming CuCore when launched as the app).
+// Every AX call anywhere gives up after 0.5 s instead of macOS's default 6 s.
+AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
 _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
 
 Thread.detachNewThread {
