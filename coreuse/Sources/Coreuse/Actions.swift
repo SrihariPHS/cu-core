@@ -560,6 +560,64 @@ func sliderReadback(_ el: AXUIElement) -> Double? {
     if let desc = AX.str(el, "AXValueDescription") { return parseLeadingNumber(desc) }
     return nil
 }
+struct SliderBaselineEntry {
+    var unit: String
+    var value: Double
+    var el: AXUIElement
+    var frame: CGRect?
+}
+/// Enumerate every AXSlider in the pid's windows (serial BFS, depth<10)
+/// with parsed values — the global-verification baseline/after snapshot.
+func enumerateSliders(pid: pid_t) -> [SliderBaselineEntry] {
+    let appEl = AX.appElement(pid: pid)
+    var roots = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
+    if roots.isEmpty { roots = [appEl] }
+    var out: [SliderBaselineEntry] = []
+    var queue: [(AXUIElement, Int)] = roots.map { ($0, 0) }
+    var head = 0
+    while head < queue.count {
+        let (el, depth) = queue[head]; head += 1
+        if (AX.str(el, kAXRoleAttribute) ?? "") == "AXSlider" {
+            if let v = sliderReadback(el) {
+                out.append(SliderBaselineEntry(
+                    unit: sliderUnitText(AX.valueString(el) ?? ""),
+                    value: v, el: el, frame: AX.frame(el)))
+            }
+        }
+        if depth < 10 {
+            for kid in AX.children(el) { queue.append((kid, depth + 1)) }
+        }
+    }
+    return out
+}
+/// Best-effort rollback of a wrongly-moved slider to its baseline value
+/// via AXIncrement/Decrement with per-step readback (bounded 70).
+/// Returns true iff final readback equals the baseline value.
+func rollbackSlider(_ el: AXUIElement, to baselineValue: Double) -> Bool {
+    let actions = AX.actionNames(el)
+    guard actions.contains("AXIncrement") || actions.contains("AXDecrement"),
+          let first = sliderReadback(el) else { return false }
+    var current = first
+    var steps = 0
+    let tol = 0.000001
+    while steps < 70, abs(current - baselineValue) > tol {
+        let increment = baselineValue > current
+        guard increment ? actions.contains("AXIncrement") : actions.contains("AXDecrement"),
+              AX.perform(el, increment ? "AXIncrement" : "AXDecrement") == .success else { break }
+        steps += 1
+        var changed = false
+        for _ in 0..<5 {
+            Thread.sleep(forTimeInterval: 0.03)
+            if let n = sliderReadback(el) {
+                if abs(n - current) > tol { changed = true }
+                current = n
+                break
+            }
+        }
+        if !changed { break }
+    }
+    return abs(current - baselineValue) <= tol
+}
 func axParentOf(_ el: AXUIElement) -> AXUIElement? {
     guard let parent = AX.copyAttr(el, kAXParentAttribute),
           CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
@@ -763,6 +821,79 @@ func hidSliderDrag(from: CGPoint, to: CGPoint, pid: pid_t, window: UInt32?) {
         postHIDEvent(u, pid: pid, window: window)
     }
 }
+/// Global-verification wrapper (round 16): snapshot ALL sliders in the
+/// window before mechanisms run; afterwards re-read all of them.
+/// Success iff target == requested AND every other slider is unchanged.
+/// If a sibling moved (e.g. increments routed to the focused well),
+/// roll it back best-effort via inverse increments (verified), then
+/// fail honest EVENT_NOT_DELIVERED with moved_wrong details — never
+/// claim success with corrupted siblings. Core failures get the same
+/// global check/rollback before rethrowing.
+func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double, strictBackground: Bool = false) throws -> (via: String, steps: Int, finalValue: Double, fronted: Bool, restored: Bool) {
+    let tolerance = 0.000001
+    let baseline = enumerateSliders(pid: meta.pid)
+    let targetUnit = sliderUnitText(AX.valueString(el) ?? "")
+    let targetFrame = AX.frame(el) ?? meta.frame
+    var targetBaselineIdx: Int? = nil
+    for (i, b) in baseline.enumerated() where CFEqual(b.el as CFTypeRef, el as CFTypeRef) {
+        targetBaselineIdx = i
+        break
+    }
+    if targetBaselineIdx == nil, let tv = sliderReadback(el) {
+        for (i, b) in baseline.enumerated() where b.unit == targetUnit && abs(b.value - tv) <= tolerance {
+            if let bf = b.frame, let tf = targetFrame {
+                guard abs(bf.origin.x - tf.origin.x) <= 4, abs(bf.origin.y - tf.origin.y) <= 4 else { continue }
+            }
+            targetBaselineIdx = i
+            break
+        }
+    }
+    func movedWrongSliders() -> [(entry: SliderBaselineEntry, afterValue: Double)] {
+        guard !baseline.isEmpty else { return [] }
+        let after = enumerateSliders(pid: meta.pid)
+        var moved: [(SliderBaselineEntry, Double)] = []
+        for (i, b) in baseline.enumerated() where i != targetBaselineIdx {
+            let match = after.first { a in
+                a.unit == b.unit && a.frame != nil && b.frame != nil
+                    && abs(a.frame!.origin.x - b.frame!.origin.x) <= 4
+                    && abs(a.frame!.origin.y - b.frame!.origin.y) <= 4
+            } ?? after.first { $0.unit == b.unit } ?? after.first {
+                guard let af = $0.frame, let bf = b.frame else { return false }
+                return abs(af.origin.x - bf.origin.x) <= 4 && abs(af.origin.y - bf.origin.y) <= 4
+            }
+            if let match, abs(match.value - b.value) > tolerance {
+                moved.append((b, match.value))
+            }
+        }
+        return moved
+    }
+    func rolledBackDetails(_ moved: [(entry: SliderBaselineEntry, afterValue: Double)]) -> [[String: Any]] {
+        moved.map { m in
+            let ok = rollbackSlider(m.entry.el, to: m.entry.value)
+            return ["unit": m.entry.unit, "from": m.entry.value, "to": m.afterValue, "rolled_back": ok] as [String: Any]
+        }
+    }
+    do {
+        let result = try setSliderValueCore(el, eid: eid, meta: meta, target: target, strictBackground: strictBackground)
+        let moved = movedWrongSliders()
+        guard !moved.isEmpty else { return result }
+        let details = rolledBackDetails(moved)
+        throw ToolFailure("EVENT_NOT_DELIVERED",
+            "Slider reached requested value \(target) but wrong slider(s) also moved (\(details)); rolled back best-effort — refusing to claim success with corrupted siblings.",
+            details: ["element_id": eid, "role": meta.role, "requested_value": target,
+                      "final_value": result.finalValue, "fronted": result.fronted, "restored": result.restored,
+                      "moved_wrong": details])
+    } catch let f as ToolFailure {
+        let moved = movedWrongSliders()
+        guard !moved.isEmpty else { throw f }
+        let details = rolledBackDetails(moved)
+        var merged = f.details ?? [:]
+        merged["moved_wrong"] = details
+        throw ToolFailure(f.code,
+            f.message + " (also moved wrong slider(s): \(details); rolled back best-effort before failing).",
+            details: merged)
+    }
+}
 /// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
 /// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
 /// actions; center-click focus (verified) + key-window stamped arrows;
@@ -774,7 +905,7 @@ func hidSliderDrag(from: CGPoint, to: CGPoint, pid: pid_t, window: UInt32?) {
 /// readback every step, shared 70-step
 /// budget, per-mechanism steps in failure details.
 /// Throws EVENT_NOT_DELIVERED if not exactly reached.
-func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double, strictBackground: Bool = false) throws -> (via: String, steps: Int, finalValue: Double, fronted: Bool, restored: Bool) {
+func setSliderValueCore(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double, strictBackground: Bool = false) throws -> (via: String, steps: Int, finalValue: Double, fronted: Bool, restored: Bool) {
     let tolerance = 0.000001
     var steps = 0
     let maxSteps = 70
