@@ -624,9 +624,10 @@ func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
 }
 /// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
 /// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
-/// actions; center-click focus (verified) + key-window stamped arrow
-/// steps. Delta recomputed from readback every step, shared 70-step
-/// budget. Throws EVENT_NOT_DELIVERED if not exactly reached.
+/// actions; center-click focus (verified) + key-window stamped arrows;
+/// plain posted keycodes (verified focus only); track-drag nudges.
+/// Delta recomputed from readback every step, shared 70-step budget.
+/// Throws EVENT_NOT_DELIVERED if not exactly reached.
 func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
     let tolerance = 0.000001
     var steps = 0
@@ -790,10 +791,53 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         }
         if let cur = sliderReadback(el), matches(cur) { return ("slider-plain-keycodes", steps, cur) }
     }
+    // Mechanism B: track-drag nudges from the slider frame center via
+    // the existing drag machinery (EventPoster.drag inside a key-window
+    // session). SwiftUI wells respond to drag gestures even when
+    // discrete clicks/keys do not land. Needs a live frame only (no
+    // focus gate); readback/delta recomputed after every micro-drag,
+    // 2-stall bail. Vertical: drag up increases, drag down decreases.
+    if let frame, frame.width > 0, frame.height > 0 {
+        let center = centerPoint(of: frame)
+        let wid = Background.windowID(of: el)
+        let win = wid > 0 ? wid : Background.windowAt(center, meta.pid)
+        let stepPxX = max(2, frame.width / 60)
+        let stepPxY = max(2, frame.height / 60)
+        var noDragProgress = 0
+        while steps < maxSteps {
+            guard let cur = sliderReadback(el) else { break }
+            if matches(cur) { return ("slider-track-drag", steps, cur) }
+            let increment = target > cur
+            let toPt: CGPoint = horizontalPrimary
+                ? CGPoint(x: center.x + (increment ? stepPxX : -stepPxX), y: center.y)
+                : CGPoint(x: center.x, y: center.y + (increment ? -stepPxY : stepPxY))
+            Background.withKeyWindow(meta.pid) {
+                EventPoster.drag(from: center, to: toPt, pid: meta.pid, window: win)
+            }
+            steps += 1
+            var changed = false
+            var newVal = cur
+            for _ in 0..<5 {
+                Thread.sleep(forTimeInterval: 0.03)
+                if let n = sliderReadback(el) {
+                    newVal = n
+                    if abs(n - cur) > tolerance { changed = true; break }
+                }
+            }
+            if matches(newVal) { return ("slider-track-drag", steps, newVal) }
+            if changed {
+                noDragProgress = 0
+            } else {
+                noDragProgress += 1
+                if noDragProgress >= 2 { break }
+            }
+        }
+        if let cur = sliderReadback(el), matches(cur) { return ("slider-track-drag", steps, cur) }
+    }
     let final = sliderReadback(el)
     if let final, matches(final) { return ("slider-arrow-keys", steps, final) }
     let finalText = final.map { String($0) } ?? "<unreadable>"
-    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
+    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow/plain-key/drag mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
 }
 
 // MARK: - set_value
