@@ -867,32 +867,37 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
     // Transiently activate, press, then restore the previous frontmost app
     // BEFORE returning (frontmost unchanged at return; reported in via).
     // Pure-background by default: requires activate:true.
-    if via == nil, a.bool("activate"), !a.bool("strict_background"),
-       let prev = NSWorkspace.shared.frontmostApplication,
-       prev.processIdentifier != app.pid {
-        _ = AppLifecycle.activate(pid: app.pid, waitMs: 200)
-        var tier3: String? = nil
-        if AX.actionNames(win).contains("AXClose") {
-            if AX.perform(win, "AXClose") == .success {
-                switch closeOutcome() {
-                case .gone: tier3 = "activate-restore-ax-close"
-                case .dialog: tier3 = "activate-restore-ax-close"; dialogPending = true
-                case .stillPending: break
+    // Prev-frontmost comes from Background.frontmostPid() (AXFrontmost, live
+    // in this runloop-less process) — NSWorkspace.frontmostApplication goes
+    // stale here (Background.swift:24-28): stale==target (or nil) silently
+    // skipped tier 3. Computed only when tier 3 is flag-eligible.
+    if via == nil, a.bool("activate"), !a.bool("strict_background") {
+        let prevPid = Background.frontmostPid()
+        if prevPid != 0, prevPid != app.pid {
+            _ = AppLifecycle.activate(pid: app.pid, waitMs: 200)
+            var tier3: String? = nil
+            if AX.actionNames(win).contains("AXClose") {
+                if AX.perform(win, "AXClose") == .success {
+                    switch closeOutcome() {
+                    case .gone: tier3 = "activate-restore-ax-close"
+                    case .dialog: tier3 = "activate-restore-ax-close"; dialogPending = true
+                    case .stillPending: break
+                    }
                 }
             }
-        }
-        if tier3 == nil, let (btn, _) = attempts.first {
-            if AX.perform(btn, kAXPressAction) == .success {
-                switch closeOutcome() {
-                case .gone: tier3 = "activate-restore-button"
-                case .dialog: tier3 = "activate-restore-button"; dialogPending = true
-                case .stillPending: break
+            if tier3 == nil, let (btn, _) = attempts.first {
+                if AX.perform(btn, kAXPressAction) == .success {
+                    switch closeOutcome() {
+                    case .gone: tier3 = "activate-restore-button"
+                    case .dialog: tier3 = "activate-restore-button"; dialogPending = true
+                    case .stillPending: break
+                    }
                 }
             }
+            _ = AppLifecycle.runningApp(pid: prevPid)?.activate()
+            _ = AppLifecycle.activate(pid: prevPid, waitMs: 120)
+            via = tier3
         }
-        _ = prev.activate()
-        _ = AppLifecycle.activate(pid: prev.processIdentifier, waitMs: 120)
-        via = tier3
     }
     guard let how = via else {
         throw ToolFailure("ACTION_UNSUPPORTED",
