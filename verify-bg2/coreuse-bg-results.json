@@ -1,0 +1,222 @@
+{
+  "tools_count": 20,
+  "tools": [
+    "check_permissions",
+    "list_apps",
+    "list_displays",
+    "launch_app",
+    "activate_app",
+    "get_app_state",
+    "click",
+    "right_click",
+    "hover",
+    "drag",
+    "scroll",
+    "set_value",
+    "select_text",
+    "type_text",
+    "press_key",
+    "close_window",
+    "screenshot",
+    "zoom",
+    "wait",
+    "run_steps"
+  ],
+  "permissions": {
+    "binary": "/Users/srihari/.local/bin/coreuse",
+    "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.",
+    "screen_recording": true,
+    "accessibility": true
+  },
+  "per_app": [
+    {
+      "app": "Calculator",
+      "task_pass": true,
+      "wall_ms": 3244,
+      "calls": 12,
+      "detail": "clicked [\"7='7'\", \"Add='Add'\", \"8='8'\", \"Equals='Equals'\"]; display15=True (None); quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "TextEdit",
+      "task_pass": true,
+      "wall_ms": 5681,
+      "calls": 14,
+      "detail": "marker=bg2-cvpx typed_ok=True verified=True quit_ok=False [press_key cmd+q ok; close_window err:{\"details\":{\"title\":\"Untitled 5\",\"window_index\":0},\"error\":\"ACTION_UNSUPPORTED\",\"message\":\"Window 0 of TextEdit did not ; osascquit cleanup (ok ok); STILL RUNNING]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Finder",
+      "task_pass": true,
+      "wall_ms": 647,
+      "calls": 3,
+      "detail": "windows1=4 hover_target=Group hover_ok=True snapshot2_ok=True",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Safari",
+      "task_pass": true,
+      "wall_ms": 6574,
+      "calls": 6,
+      "detail": "set_value addr id=e23 ok=True; Example_found=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Terminal",
+      "task_pass": true,
+      "wall_ms": 5614,
+      "calls": 8,
+      "detail": "marker=bg2-a6pe cmd+n_ok=True type 'echo bg2-a6pe' ok=True return_ok=True snapshot_ok=True marker_seen=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Calendar",
+      "task_pass": true,
+      "wall_ms": 4989,
+      "calls": 6,
+      "detail": "Today clicked=True label=Today err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Clock",
+      "task_pass": true,
+      "wall_ms": 4928,
+      "calls": 6,
+      "detail": "World Clock clicked=True label=World Clock err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Dictionary",
+      "task_pass": true,
+      "wall_ms": 5108,
+      "calls": 6,
+      "detail": "set_value search id=e26 ok=True; apple_outside_field=True post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "System Settings",
+      "task_pass": true,
+      "wall_ms": 4634,
+      "calls": 4,
+      "detail": "read-only snapshot ok=True windows=1 quit_ok=True [press_key cmd+q err:{\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_APP\",\"message\":\"Refusing to drive 'com.app; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Reminders",
+      "task_pass": true,
+      "wall_ms": 4723,
+      "calls": 7,
+      "detail": "Today clicked=True label=Today  err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Notes",
+      "task_pass": true,
+      "wall_ms": 8092,
+      "calls": 12,
+      "detail": "title=bg2-note-4edi marker=bg2-674y type_title_ok=True type_marker_ok=True created=True marker_seen=True; delete[row click ok=True id=e28; cmd+delete ok=True] del_ok=True title_after=True marker_after=False; quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Stickies",
+      "task_pass": false,
+      "wall_ms": 7403,
+      "calls": 9,
+      "detail": "marker=bg2-eadw cmd+n ok=True; type ok=True; verified=True windows_before=13 windows_typed=14 marker_window_idx=0; close_window[0] ok=False err:{\"message\":\"Window 0 of Stickies did not close: AXClose\\/close-button presses were ignored even in a key-window session. Nothing was closed.\",\"error\":; close_window[13] ok=False err:{\"details\":{\"window_index\":13,\"title\":\"probe-marker-xyz\"},\"error\":\"ACTION_UNSUPPORTED\",\"message\":\"Window 13 of Stickies did not close: AXClose\\/close-; windows_after=15 dropped=False",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Weather",
+      "task_pass": true,
+      "wall_ms": 5282,
+      "calls": 6,
+      "detail": "city/control clicked=True label=Pemulwuy, My Location, Home, 33\u00b0, Severe weather, Fire Weather, Low: 14\u00b0, High: ; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Stocks",
+      "task_pass": true,
+      "wall_ms": 4870,
+      "calls": 5,
+      "detail": "watchlist/item clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Maps",
+      "task_pass": true,
+      "wall_ms": 5874,
+      "calls": 6,
+      "detail": "set_value search id=e50 ok=True; pre_sydney_outside_field=True sydney_outside_field_after=True sydney_anywhere_after=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Mail",
+      "task_pass": true,
+      "wall_ms": 7682,
+      "calls": 4,
+      "detail": "read-only snapshot ok=True windows=2 quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Contacts",
+      "task_pass": true,
+      "wall_ms": 4959,
+      "calls": 5,
+      "detail": "contact row clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Preview",
+      "task_pass": true,
+      "wall_ms": 4163,
+      "calls": 4,
+      "detail": "snapshot ok=True windows=1 quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Font Book",
+      "task_pass": true,
+      "wall_ms": 5025,
+      "calls": 5,
+      "detail": "family clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    },
+    {
+      "app": "Image Capture",
+      "task_pass": true,
+      "wall_ms": 3957,
+      "calls": 5,
+      "detail": "snapshot ok=True windows=1 dismiss[no dialog] quit_ok=True [press_key cmd+q ok; quit via coreuse]",
+      "frontmost_at_start": "Google Chrome"
+    }
+  ],
+  "total_wall_ms": 54151,
+  "run_elapsed_ms": 107174,
+  "total_calls": 134,
+  "per_tool_median_ms": {
+    "check_permissions": 22,
+    "launch_app": 2570,
+    "get_app_state": 37,
+    "click": 29,
+    "press_key": 14,
+    "list_apps": 1,
+    "type_text": 83,
+    "close_window": 1073,
+    "hover": 14,
+    "set_value": 14
+  },
+  "per_tool_counts": {
+    "check_permissions": 1,
+    "launch_app": 19,
+    "get_app_state": 48,
+    "click": 9,
+    "press_key": 25,
+    "list_apps": 20,
+    "type_text": 5,
+    "close_window": 3,
+    "hover": 1,
+    "set_value": 3
+  }
+}

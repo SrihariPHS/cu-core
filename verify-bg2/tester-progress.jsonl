@@ -1,0 +1,40 @@
+{"app": "Calculator", "phase": "start", "ts": "2026-12-09T04:14:59.888328Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Calculator", "phase": "done", "ts": "2026-12-09T04:15:03.133199Z", "task_pass": true, "detail": "clicked [\"7='7'\", \"Add='Add'\", \"8='8'\", \"Equals='Equals'\"]; display15=True (None); quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "TextEdit", "phase": "start", "ts": "2026-12-09T04:15:03.396023Z", "frontmost_at_start": "Google Chrome"}
+{"app": "TextEdit", "phase": "done", "ts": "2026-12-09T04:15:09.077814Z", "task_pass": true, "detail": "marker=bg2-cvpx typed_ok=True verified=True quit_ok=False [press_key cmd+q ok; close_window err:{\"details\":{\"title\":\"Untitled 5\",\"window_index\":0},\"error\":\"ACTION_UNSUPPORTED\",\"message\":\"Window 0 of TextEdit did not ; osascquit cleanup (ok ok); STILL RUNNING]"}
+{"app": "Finder", "phase": "start", "ts": "2026-12-09T04:15:09.225862Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Finder", "phase": "done", "ts": "2026-12-09T04:15:09.948403Z", "task_pass": true, "detail": "windows1=4 hover_target=Group hover_ok=True snapshot2_ok=True"}
+{"app": "Safari", "phase": "start", "ts": "2026-12-09T04:15:10.172460Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Safari", "phase": "done", "ts": "2026-12-09T04:15:16.746484Z", "task_pass": true, "detail": "set_value addr id=e23 ok=True; Example_found=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Terminal", "phase": "start", "ts": "2026-12-09T04:15:16.961432Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Terminal", "phase": "done", "ts": "2026-12-09T04:15:22.576134Z", "task_pass": true, "detail": "marker=bg2-a6pe cmd+n_ok=True type 'echo bg2-a6pe' ok=True return_ok=True snapshot_ok=True marker_seen=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Calendar", "phase": "start", "ts": "2026-12-09T04:15:22.757514Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Calendar", "phase": "done", "ts": "2026-12-09T04:15:27.746536Z", "task_pass": true, "detail": "Today clicked=True label=Today err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Clock", "phase": "start", "ts": "2026-12-09T04:15:27.966882Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Clock", "phase": "done", "ts": "2026-12-09T04:15:32.894968Z", "task_pass": true, "detail": "World Clock clicked=True label=World Clock err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Dictionary", "phase": "start", "ts": "2026-12-09T04:15:33.058274Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Dictionary", "phase": "done", "ts": "2026-12-09T04:15:38.166418Z", "task_pass": true, "detail": "set_value search id=e26 ok=True; apple_outside_field=True post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "System Settings", "phase": "start", "ts": "2026-12-09T04:15:38.393546Z", "frontmost_at_start": "Google Chrome"}
+{"app": "System Settings", "phase": "done", "ts": "2026-12-09T04:15:43.027736Z", "task_pass": true, "detail": "read-only snapshot ok=True windows=1 quit_ok=True [press_key cmd+q err:{\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_APP\",\"message\":\"Refusing to drive 'com.app; quit via coreuse]"}
+{"app": "Reminders", "phase": "start", "ts": "2026-12-09T04:15:43.231387Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Reminders", "phase": "done", "ts": "2026-12-09T04:15:47.954960Z", "task_pass": true, "detail": "Today clicked=True label=Today  err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Notes", "phase": "start", "ts": "2026-12-09T04:15:48.135428Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Notes", "phase": "done", "ts": "2026-12-09T04:15:56.228280Z", "task_pass": true, "detail": "title=bg2-note-4edi marker=bg2-674y type_title_ok=True type_marker_ok=True created=True marker_seen=True; delete[row click ok=True id=e28; cmd+delete ok=True] del_ok=True title_after=True marker_after=False; quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Stickies", "phase": "start", "ts": "2026-12-09T04:15:56.376824Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Stickies", "phase": "done", "ts": "2026-12-09T04:16:03.779943Z", "task_pass": false, "detail": "marker=bg2-eadw cmd+n ok=True; type ok=True; verified=True windows_before=13 windows_typed=14 marker_window_idx=0; close_window[0] ok=False err:{\"message\":\"Window 0 of Stickies did not close: AXClose\\/close-button presses were ignored even in a key-window session. Nothing was closed.\",\"error\":; close_window[13] ok=False err:{\"details\":{\"window_index\":13,\"title\":\"probe-marker-xyz\"},\"error\":\"ACTION_UNSUPPORTED\",\"message\":\"Window 13 of Stickies did not close: AXClose\\/close-; windows_after=15 dropped=False"}
+{"app": "Weather", "phase": "start", "ts": "2026-12-09T04:16:03.915853Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Weather", "phase": "done", "ts": "2026-12-09T04:16:09.197898Z", "task_pass": true, "detail": "city/control clicked=True label=Pemulwuy, My Location, Home, 33\u00b0, Severe weather, Fire Weather, Low: 14\u00b0, High: ; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Stocks", "phase": "start", "ts": "2026-12-09T04:16:09.370379Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Stocks", "phase": "done", "ts": "2026-12-09T04:16:14.240344Z", "task_pass": true, "detail": "watchlist/item clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Maps", "phase": "start", "ts": "2026-12-09T04:16:14.376836Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Maps", "phase": "done", "ts": "2026-12-09T04:16:20.251381Z", "task_pass": true, "detail": "set_value search id=e50 ok=True; pre_sydney_outside_field=True sydney_outside_field_after=True sydney_anywhere_after=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Mail", "phase": "start", "ts": "2026-12-09T04:16:20.464633Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Mail", "phase": "done", "ts": "2026-12-09T04:16:28.147186Z", "task_pass": true, "detail": "read-only snapshot ok=True windows=2 quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Contacts", "phase": "start", "ts": "2026-12-09T04:16:28.295922Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Contacts", "phase": "done", "ts": "2026-12-09T04:16:33.255052Z", "task_pass": true, "detail": "contact row clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Preview", "phase": "start", "ts": "2026-12-09T04:16:33.485713Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Preview", "phase": "done", "ts": "2026-12-09T04:16:37.648800Z", "task_pass": true, "detail": "snapshot ok=True windows=1 quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Font Book", "phase": "start", "ts": "2026-12-09T04:16:37.821041Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Font Book", "phase": "done", "ts": "2026-12-09T04:16:42.846533Z", "task_pass": true, "detail": "family clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse]"}
+{"app": "Image Capture", "phase": "start", "ts": "2026-12-09T04:16:43.000340Z", "frontmost_at_start": "Google Chrome"}
+{"app": "Image Capture", "phase": "done", "ts": "2026-12-09T04:16:46.957221Z", "task_pass": true, "detail": "snapshot ok=True windows=1 dismiss[no dialog] quit_ok=True [press_key cmd+q ok; quit via coreuse]"}

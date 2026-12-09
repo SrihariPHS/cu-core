@@ -115,6 +115,12 @@ fewer tool calls. See `coreuse/README.md` for install and safety model, and
 hardening (window-key acts, menu-routed shortcuts) lands on the
 `background-operation` branch/PR.
 
+## Benchmarks
+
+Full measured comparisons (10-app suite, independent 20-app verification,
+coreuse vs agent-desktop, micro-benchmarks, background audit) with charts
+and filmed runs: **[BENCHMARKS.md](BENCHMARKS.md)**.
+
 ## License
 
 MIT

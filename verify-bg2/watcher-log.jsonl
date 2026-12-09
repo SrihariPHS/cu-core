@@ -1,0 +1,164 @@
+{"ts": "2026-12-09T04:12:09.321605Z", "frontmost": "Google Chrome", "event": "watcher_started"}
+{"ts": "2026-12-09T04:12:09.741204Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:09.741204Z", "stolen_by": "Finder", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041209741204Z.png", "event": "steal", "frontmost": "Finder"}
+{"ts": "2026-12-09T04:12:10.102767Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:12:11.052840Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:11.178880Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:12:12.258383Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:12.495415Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:12:12.947540Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:14.181984Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:15.356152Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:16.366098Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:17.426577Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:18.464227Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:19.789000Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:19.789000Z", "stolen_by": "Finder", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041219789000Z.png", "event": "steal", "frontmost": "Finder"}
+{"ts": "2026-12-09T04:12:20.203403Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:12:20.710191Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:21.977017Z", "frontmost": "Stickies", "event": "probe"}
+{"ts": "2026-12-09T04:12:21.977017Z", "stolen_by": "Stickies", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041221977017Z.png", "event": "steal", "frontmost": "Stickies"}
+{"ts": "2026-12-09T04:12:22.372660Z", "event": "sentinel_restored", "restored_from": "Stickies"}
+{"ts": "2026-12-09T04:12:22.833124Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:23.647974Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:12:24.088180Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:24.088180Z", "stolen_by": "Finder", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041224088180Z.png", "event": "steal", "frontmost": "Finder"}
+{"ts": "2026-12-09T04:12:24.331919Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:12:25.266678Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:25.569776Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:12:26.355564Z", "frontmost": "Finder", "event": "probe"}
+{"ts": "2026-12-09T04:12:26.903742Z", "event": "sentinel_restored", "restored_from": "Finder"}
+{"ts": "2026-12-09T04:14:19.779888Z", "frontmost": "Google Chrome", "event": "watcher_started"}
+{"ts": "2026-12-09T04:14:20.092451Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:21.494750Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:22.519082Z", "frontmost": "TextEdit", "event": "probe"}
+{"ts": "2026-12-09T04:14:22.519082Z", "stolen_by": "TextEdit", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041422519082Z.png", "event": "steal", "frontmost": "TextEdit"}
+{"ts": "2026-12-09T04:14:22.781216Z", "event": "sentinel_restored", "restored_from": "TextEdit"}
+{"ts": "2026-12-09T04:14:23.211575Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:24.450221Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:25.578734Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:26.586437Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:27.785312Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:28.786624Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:29.970725Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:30.987276Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:32.111032Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:33.208623Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:34.363108Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:35.370566Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:36.552183Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:37.565065Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:38.737705Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:39.983762Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:41.119741Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:42.128428Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:43.191332Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:44.603811Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:45.633040Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:47.065078Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:48.059762Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:49.434500Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:56.607600Z", "frontmost": "Google Chrome", "event": "watcher_started"}
+{"ts": "2026-12-09T04:14:56.967315Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:58.400421Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:14:59.400308Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:00.778548Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:01.998743Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:03.001897Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:03.841429Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:05.220283Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:06.207054Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:07.386160Z", "frontmost": "TextEdit", "event": "probe"}
+{"ts": "2026-12-09T04:15:07.386160Z", "stolen_by": "TextEdit", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041507386160Z.png", "event": "steal", "frontmost": "TextEdit"}
+{"ts": "2026-12-09T04:15:07.763253Z", "event": "sentinel_restored", "restored_from": "TextEdit"}
+{"ts": "2026-12-09T04:15:08.227274Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:09.360369Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:10.727606Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:12.620777Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:13.712031Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:14.930492Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:15.931832Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:17.251885Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:18.300433Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:19.481785Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:20.508317Z", "frontmost": "Terminal", "event": "probe"}
+{"ts": "2026-12-09T04:15:20.508317Z", "stolen_by": "Terminal", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041520508317Z.png", "event": "steal", "frontmost": "Terminal"}
+{"ts": "2026-12-09T04:15:20.850507Z", "event": "sentinel_restored", "restored_from": "Terminal"}
+{"ts": "2026-12-09T04:15:21.285477Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:22.290011Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:23.479248Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:24.714830Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:25.943191Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:27.214502Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:28.452347Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:29.435507Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:30.820636Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:31.828214Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:33.225001Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:34.367957Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:35.385881Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:36.402937Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:37.824727Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:38.698151Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:40.022901Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:41.006633Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:42.183858Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:43.192506Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:44.628350Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:45.637623Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:47.033502Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:48.060386Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:49.441570Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:50.447862Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:51.654485Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:51.925818Z", "frontmost": "Notes", "event": "probe"}
+{"ts": "2026-12-09T04:15:51.925818Z", "stolen_by": "Notes", "frame_path": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041551925818Z.png", "event": "steal", "frontmost": "Notes"}
+{"ts": "2026-12-09T04:15:52.273217Z", "event": "sentinel_restored", "restored_from": "Notes"}
+{"ts": "2026-12-09T04:15:52.680983Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:54.021222Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:55.043979Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:56.414578Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:57.434792Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:58.819919Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:15:59.829221Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:01.200134Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:02.196515Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:03.549445Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:04.569662Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:05.965252Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:06.974825Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:08.335760Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:09.414725Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:10.778142Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:11.787058Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:13.164147Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:14.303818Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:15.382055Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:16.461678Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:17.481050Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:18.505139Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:19.907910Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:20.916986Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:22.286039Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:23.286453Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:24.653488Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:25.666010Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:27.024016Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:28.158158Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:29.164017Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:30.183038Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:31.540804Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:32.554422Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:33.972862Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:34.942217Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:36.294718Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:37.327328Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:38.720477Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:39.715602Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:41.198336Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:42.211935Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:43.585074Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:44.597092Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:45.965839Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:46.998733Z", "frontmost": "Google Chrome", "event": "probe"}
+{"ts": "2026-12-09T04:16:47.301569Z", "event": "tester_done_seen"}
