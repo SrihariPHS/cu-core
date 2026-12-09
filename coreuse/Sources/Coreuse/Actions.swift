@@ -699,6 +699,15 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     if hasIncAction || hasDecAction {
         let incStartStep = steps
         var noAXProgress = 0
+        // Focus-verify before ANY increment: candidate-9 shows Clock-class
+        // wells route AXIncrement to the focused well (increments performed
+        // on the seconds element moved minutes while seconds readback
+        // stayed 0; our AX.perform targets only the given element). Never
+        // perform increments on an unverified-focus element — skip the
+        // tier (0 steps) and let later mechanisms fail honestly instead
+        // of moving the wrong well.
+        let incFocusOk = sliderIsFocused(el, pid: meta.pid) || focusSlider(el, meta: meta)
+        if incFocusOk {
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
             if matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
@@ -722,6 +731,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 noAXProgress += 1
                 if noAXProgress >= 2 { break }
             }
+        }
         }
         if let cur = sliderReadback(el), matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
         mechanismSteps["ax-increment-decrement"] = steps - incStartStep
@@ -1220,13 +1230,19 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
         var liveMeta = meta
         if let preValue = sliderReadback(el), let rna = AppLifecycle.runningApp(pid: meta.pid) {
             let preUnit = sliderUnitText(AX.valueString(el) ?? "")
+            let queryUnit = a.dict("match")?.str("query").map { sliderUnitText($0) } ?? ""
+            let intendedUnit = queryUnit.isEmpty ? preUnit : queryUnit
             let liveSnap = snapshotObject(session: session, app: AppLifecycle.describe(rna),
                                           a: ["full": true, "max_elements": 800, "window_index": 0], forceFresh: true)
             let liveElems = (liveSnap["elements"] as? [[String: Any]]) ?? []
             var cands = liveElems.filter { e in
                 guard (e["role"] as? String) == "AXSlider",
                       let v = sliderDoubleValue(e["value"] ?? "") else { return false }
-                return abs(v - preValue) <= 0.000001 && sliderUnitText((e["value"] as? String) ?? "") == preUnit
+                guard sliderUnitText((e["value"] as? String) ?? "") == intendedUnit else { return false }
+                return intendedUnit == preUnit ? abs(v - preValue) <= 0.000001 : true
+            }
+            if !queryUnit.isEmpty, queryUnit != preUnit, cands.isEmpty {
+                throw ToolFailure("EVENT_NOT_DELIVERED", "match query names unit '\(queryUnit)' but the resolved slider unit is '\(preUnit)' and no '\(queryUnit)' slider exists in a fresh snapshot; refusing to actuate the wrong well.", details: ["element_id": eid, "role": meta.role, "query_unit": queryUnit, "resolved_unit": preUnit, "requested_value": target])
             }
             if cands.count > 1, let mf = meta.frame {
                 cands = cands.filter { e in
