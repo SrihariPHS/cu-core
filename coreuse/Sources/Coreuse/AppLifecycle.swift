@@ -20,7 +20,9 @@ enum AppLifecycle {
     }
 
     static func frontmostPid() -> pid_t {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        // CGWindowList-based (see Background.frontmostPid): NSWorkspace's
+        // cached value goes stale in this readLine-blocked CLI process.
+        Background.frontmostPid()
     }
 
     static func describe(_ app: NSRunningApplication) -> ResolvedApp {

@@ -104,7 +104,7 @@ let toolSpecs: [ToolSpec] = [
     ToolSpec(name: "close_window",
         description: "Close one of an app's windows via its AXClose action (background-safe; prompts like Save remain the app's own dialog — follow with get_app_state). Falls back to pressing the window's close button. window_index 0-based (default: main window).",
         schema: objSchema(["app": appProp, "pid": pidProp, "bundle_id": p("string", "Bundle id"),
-                           "window_index": p("integer", "Which window to close (default main/first)"), "strict_background": p("boolean", "Never transiently activate even as a last resort (default false)"), "session_id": sessionProp, "return_state": returnStateProp], required: [])),
+                           "window_index": p("integer", "Which window to close (default main/first)"), "activate": p("boolean", "Allow transient activate-restore last resort if background presses are ignored (frontmost restored before return)"), "strict_background": p("boolean", "Never transiently activate (default false; tier-3 also needs activate:true)"), "session_id": sessionProp, "return_state": returnStateProp], required: [])),
     ToolSpec(name: "screenshot",
         description: "Capture a display (default), an app's largest window (app/pid), or a window_id, via ScreenCaptureKit. Requires Screen Recording permission. AX/CGEvent coordinates are points; this image is pixels — meta states both-relevant sizes.",
         schema: objSchema(["app": appProp, "pid": pidProp, "window_id": p("integer", "CG window id"),

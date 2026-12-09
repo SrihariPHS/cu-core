@@ -473,16 +473,28 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
     let win = windows[idx]
     let title = AX.str(win, kAXTitleAttribute) ?? ""
     let targetFrame = AX.frame(win)
-    func windowGone() -> Bool {
+    func sig(_ w: AXUIElement) -> String {
+        let t = AX.str(w, kAXTitleAttribute) ?? ""
+        if let f = AX.frame(w) { return "\(t)|\(Int(f.origin.x)),\(Int(f.origin.y))" }
+        return t
+    }
+    let beforeSigs = Set(windows.map(sig))
+    enum CloseOutcome { case gone, dialog, stillPending }
+    func closeOutcome() -> CloseOutcome {
         Thread.sleep(forTimeInterval: 0.2)
         let now = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
-        if now.count < windows.count { return true }
+        if now.count < windows.count { return .gone }
+        var targetStillThere = false
         for w in now {
             let t = AX.str(w, kAXTitleAttribute) ?? ""
             if t == title, let f = AX.frame(w), let tf = targetFrame,
-               abs(f.origin.x - tf.origin.x) < 2, abs(f.origin.y - tf.origin.y) < 2 { return false }
+               abs(f.origin.x - tf.origin.x) < 2, abs(f.origin.y - tf.origin.y) < 2 { targetStillThere = true }
         }
-        return true
+        if !targetStillThere { return .gone }
+        // A new window appeared (Save dialog/sheet): close was initiated and
+        // is now pending the app's own dialog — report it, don't escalate.
+        if now.contains(where: { !beforeSigs.contains(sig($0)) }) { return .dialog }
+        return .stillPending
     }
     // Collect close-button candidates in the window subtree (BFS depth 10):
     // subrole AXCloseButton, then description "close", then traffic-light geometry.
@@ -521,9 +533,16 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
     var via: String? = nil
     // Tier 1+2 (background): AXClose / menu Close Window / button presses /
     // window-stamped mouse click, all inside a focus-without-raise session.
+    var dialogPending = false
     Background.withKeyWindow(app.pid) {
         if AX.actionNames(win).contains("AXClose") {
-            if AX.perform(win, "AXClose") == .success, windowGone() { via = "ax-close" }
+            if AX.perform(win, "AXClose") == .success {
+                switch closeOutcome() {
+                case .gone: via = "ax-close"
+                case .dialog: via = "ax-close"; dialogPending = true
+                case .stillPending: break
+                }
+            }
         }
         if via == nil {
             if let barVal = AX.copyAttr(appEl, kAXMenuBarAttribute) {
@@ -538,36 +557,52 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
                     }
                 }
                 scanMenu(bar, 0)
-                if let item = menuItem, AX.perform(item, kAXPressAction) == .success, windowGone() {
-                    via = "menu-close-window"
+                if let item = menuItem, AX.perform(item, kAXPressAction) == .success {
+                    switch closeOutcome() {
+                    case .gone: via = "menu-close-window"
+                    case .dialog: via = "menu-close-window"; dialogPending = true
+                    case .stillPending: break
+                    }
                 }
             }
         }
         for (btn, kind) in attempts where via == nil {
-            if AX.perform(btn, kAXPressAction) == .success, windowGone() { via = kind; break }
+            if AX.perform(btn, kAXPressAction) == .success {
+                switch closeOutcome() {
+                case .gone: via = kind
+                case .dialog: via = kind; dialogPending = true
+                case .stillPending: continue
+                }
+                break
+            }
         }
         if via == nil, let (btn, _) = attempts.first {
             if let f = AX.frame(btn) {
                 let c = CGPoint(x: f.origin.x + f.width / 2, y: f.origin.y + f.height / 2)
                 let wid = Background.windowID(of: win)
                 EventPoster.click(at: c, pid: app.pid, button: "left", count: 1, window: wid > 0 ? wid : nil)
-                if windowGone() { via = "mouse-close-button" }
+                switch closeOutcome() {
+                case .gone: via = "mouse-close-button"
+                case .dialog: via = "mouse-close-button"; dialogPending = true
+                case .stillPending: break
+                }
             }
         }
     }
-    // Tier 3: some apps only honor close while active. Transiently activate,
-    // press, then restore the previous frontmost app BEFORE returning —
-    // frontmost is unchanged when this call returns (reported in via).
-    if via == nil, !a.bool("strict_background"),
+    // Tier 3 (opt-in only): some apps only honor close while active.
+    // Transiently activate, press, then restore the previous frontmost app
+    // BEFORE returning (frontmost unchanged at return; reported in via).
+    // Pure-background by default: requires activate:true.
+    if via == nil, a.bool("activate"), !a.bool("strict_background"),
        let prev = NSWorkspace.shared.frontmostApplication,
        prev.processIdentifier != app.pid {
         _ = AppLifecycle.activate(pid: app.pid, waitMs: 200)
         var tier3: String? = nil
         if AX.actionNames(win).contains("AXClose") {
-            if AX.perform(win, "AXClose") == .success, windowGone() { tier3 = "activate-restore-ax-close" }
+            if AX.perform(win, "AXClose") == .success, closeOutcome() == .gone { tier3 = "activate-restore-ax-close" }
         }
         if tier3 == nil, let (btn, _) = attempts.first {
-            if AX.perform(btn, kAXPressAction) == .success, windowGone() { tier3 = "activate-restore-button" }
+            if AX.perform(btn, kAXPressAction) == .success, closeOutcome() == .gone { tier3 = "activate-restore-button" }
         }
         _ = prev.activate()
         _ = AppLifecycle.activate(pid: prev.processIdentifier, waitMs: 120)
@@ -578,8 +613,9 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
             "Window \(idx) of \(app.name) did not close: AXClose/close-button presses were ignored even in a key-window session. Nothing was closed.",
             details: ["window_index": idx, "title": title])
     }
-    var obj: [String: Any] = ["closed": true, "via": how, "window_index": idx,
+    var obj: [String: Any] = ["closed": !dialogPending, "via": how, "window_index": idx,
                               "title": title, "pid": Int(app.pid), "snapshot_id": session.snapshotId]
+    if dialogPending { obj["dialog_pending"] = true }
     if how.hasPrefix("activate-restore") { obj["activated_transiently"] = true }
     var outcome = ToolOutcome(object: obj)
     appendReturnState(a, session: session, into: &outcome, pid: app.pid, bundleId: app.bundleId)
@@ -709,6 +745,10 @@ func evictMenuCache(_ pid: pid_t) { menuShortcutCache[pid] = nil }
 /// AXConfirm/AXCancel (Return/Escape) -> window-stamped pid key event inside
 /// a focus-without-raise window-key session. Frontmost app never changes.
 func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) -> String {
+    let frontBefore = Background.frontmostPid()
+    let creatingChord = flags.contains(.maskCommand) && [45, 31, 17].contains(vk)
+    let windowsBefore = creatingChord ? AX.elements(AX.copyAttr(AX.appElement(pid: pid), kAXWindowsAttribute)).count : 0
+    var resultVia: String? = nil
     let t0 = Date()
     func seg(_ label: String) {
         if ProcessInfo.processInfo.environment["COREUSE_TIMING"] == "1" {
@@ -723,7 +763,7 @@ func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) ->
         let action = vk == 36 ? "AXConfirm" : "AXCancel"
         if AX.actionNames(f).contains(action), AX.perform(f, action) == .success {
             seg("ax-confirm")
-            return vk == 36 ? "ax-confirm" : "ax-cancel"
+            resultVia = vk == 36 ? "ax-confirm" : "ax-cancel"
         }
     }
     seg("after-confirm-probe")
@@ -738,14 +778,77 @@ func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) ->
         return EventPoster.pressKeyStamped(vk: vk, flags: flags, pid: pid)
     }
     seg("after-stamped")
-    if stamped { return "events" }
-    if base.count == 1, let item = menuItemForKeyChar(base, flags: flags, pid: pid) {
+    if stamped {
+        resultVia = "events"
+    } else if base.count == 1, let item = menuItemForKeyChar(base, flags: flags, pid: pid) {
         let ok = Background.withKeyWindow(pid) { AX.perform(item, kAXPressAction) == .success }
         seg("after-menu")
-        if ok { return "menu" }
+        if ok { resultVia = "menu" }
         evictMenuCache(pid)
     }
-    return "events"
+    if resultVia == nil { resultVia = "events" }
+    // Frontmost-restore guard for window chords (cmd+n/o/t/w): AppKit often
+    // activates the target app asynchronously when a new window orders front
+    // (observed 0.3-4s after the key event under load). Poll for the steal
+    // and hand frontmost back; exit early once a new window has appeared and
+    // no activation followed within a grace period.
+    if let via = resultVia, frontBefore != 0, frontBefore != pid,
+       flags.contains(.maskCommand), [45, 31, 17, 13].contains(vk) {
+        let creating = creatingChord
+        let appEl = AX.appElement(pid: pid)
+        let beforeCount = windowsBefore
+        var increaseAt: Date? = nil
+        let deadline = Date().addingTimeInterval(creating ? 6.0 : 1.5)
+        var restored = false
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            if Background.isFront(pid) {
+                _ = AppLifecycle.activate(pid: frontBefore, waitMs: 120)
+                seg("front-restored")
+                restored = true
+                break
+            }
+            if creating, increaseAt == nil,
+               AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute)).count > beforeCount {
+                increaseAt = Date()
+            } else if let inc = increaseAt, Date().timeIntervalSince(inc) > 0.5 {
+                break
+            }
+        }
+        if restored { return via + "+front-restored" }
+        if creating {
+            // Late-activation backstop: under load, new-window activation can
+            // land seconds after the key event (past any sane blocking poll).
+            // Re-check at +8s and hand frontmost back if the target took it.
+            let targetPid = pid
+            let restorePid = frontBefore
+            // NSRunningApplication.activate() from a non-main thread is
+            // unreliable here (our main thread blocks in readLine), so
+            // restore via an osascript activation subprocess (by app name —
+            // bundle-id form silently fails for Finder). Two checks: late
+            // activations under load can land after the first one.
+            let restoreName = AppLifecycle.runningApp(pid: restorePid)?.localizedName
+            // Detached thread (not GCD/main queue: our main thread blocks in
+            // readLine, which can starve queued blocks in this CLI process).
+            Thread.detachNewThread {
+                for delay in [8.0, 20.0] {
+                    Thread.sleep(forTimeInterval: delay == 8.0 ? 8.0 : 12.0)
+                    guard Background.isFront(targetPid) else { continue }
+                    if let name = restoreName {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                        proc.arguments = ["-e", "tell application \"\(name)\" to activate"]
+                        try? proc.run()
+                        proc.waitUntilExit()
+                    } else {
+                        _ = AppLifecycle.activate(pid: restorePid, waitMs: 150)
+                    }
+                }
+            }
+            return via + "+late-restore-armed"
+        }
+    }
+    return resultVia!
 }
 
 /// AX insertion at the caret (replaces selection): instant, any length,

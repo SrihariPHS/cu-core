@@ -21,8 +21,21 @@ enum Background {
 
     static var isAvailable: Bool { postRecord != nil && psnForPID != nil }
 
+    /// Frontmost pid via the AXFrontmost attribute — the same signal System
+    /// Events/auditors measure. NSWorkspace.frontmostApplication goes stale
+    /// in this CLI process (main thread blocks in readLine, never pumps the
+    /// runloop), and CGWindowList z-order disagrees with activation state
+    /// for newly created windows. AXFrontmost is live and authoritative.
+    static func frontmostPid() -> pid_t {
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            let el = AX.appElement(pid: app.processIdentifier)
+            if AX.boolAttr(el, "AXFrontmost", default: false) { return app.processIdentifier }
+        }
+        return 0
+    }
+
     static func isFront(_ pid: pid_t) -> Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        AX.boolAttr(AX.appElement(pid: pid), "AXFrontmost", default: false)
     }
 
     static func windowID(of el: AXUIElement) -> UInt32 {
@@ -131,14 +144,13 @@ enum Background {
     /// front; key focus is handed back afterwards. No-op wrapper when the
     /// target is already frontmost or SkyLight is unavailable.
     static func withKeyWindow<T>(_ pid: pid_t, _ body: () throws -> T) rethrows -> T {
-        guard isAvailable,
-              let user = NSWorkspace.shared.frontmostApplication,
-              user.processIdentifier != pid else {
+        let userPid = frontmostPid()
+        guard isAvailable, userPid != 0, userPid != pid else {
             return try body()
         }
-        moveKeyFocus(from: user.processIdentifier, to: pid)
+        moveKeyFocus(from: userPid, to: pid)
         Thread.sleep(forTimeInterval: 0.01)
-        defer { moveKeyFocus(from: pid, to: user.processIdentifier) }
+        defer { moveKeyFocus(from: pid, to: userPid) }
         return try body()
     }
 }
