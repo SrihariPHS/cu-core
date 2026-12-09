@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate BENCHMARKS.md + charts from verify-final JSONs. Run from repo root.
-v2: proper warm-protocol 3-way test is the headline; earlier suites retained
-as raw evidence only (their cold-start/driver artifacts superseded)."""
+"""Generate BENCHMARKS.md + charts. Primary data: verify-v2 (coreuse vs
+agent-desktop re-audit after speed fixes). Historical proper 3-way totals
+from verify-final/ are summarized compactly. Run from repo root."""
 import json, os
 import matplotlib
 matplotlib.use("Agg")
@@ -15,11 +15,6 @@ C_COREUSE = "#7C5CFC"; C_ASIDE = "#9AA3AD"; C_AGENT = "#2E9BD6"
 def load(p):
     with open(os.path.join(ROOT, p)) as f: return json.load(f)
 
-def apps_map(d):
-    a = d["apps"]
-    if isinstance(a, list): return {x["name"]: x for x in a}
-    return a
-
 def grouped(apps, series, labels, colors, title, fname, ylabel="seconds", log=False):
     n = len(series); w = 0.8 / n
     fig, ax = plt.subplots(figsize=(11, 4.4))
@@ -31,15 +26,9 @@ def grouped(apps, series, labels, colors, title, fname, ylabel="seconds", log=Fa
     ax.grid(axis="y", alpha=0.25); ax.legend(frameon=False, fontsize=9)
     plt.tight_layout(); plt.savefig(os.path.join(ASSETS, fname), dpi=170); plt.close()
 
-aside = load("verify-final/aside-results.json")
-core = load("verify-final/coreuse-results.json")
-agent = load("verify-final/agentdesktop-results.json")
-A, C, G = apps_map(aside), apps_map(core), apps_map(agent)
-apps = list(A.keys())
-grouped(apps,
-        [[A[a]["wall_ms"]/1000 for a in apps], [C[a]["wall_ms"]/1000 for a in apps], [G[a]["wall_ms"]/1000 for a in apps]],
-        ["aside (munim)", "coreuse", "agent-desktop"], [C_ASIDE, C_COREUSE, C_AGENT],
-        "Proper 3-way test — wall time per app (lower is better)", "wall-3way.png")
+def apps_map(d):
+    a = d["apps"]
+    return {x["name"]: x for x in a} if isinstance(a, list) else a
 
 def med(d, *keys):
     m = d.get("medians", {})
@@ -47,79 +36,85 @@ def med(d, *keys):
         if k in m: return m[k]
     return None
 
-cats = [("snapshot", ("snapshot", "get_app_state", "desktop_snapshot")),
-        ("click", ("click", "desktop_click")),
-        ("press", ("press", "press_key", "desktop_press")),
-        ("set_value", ("set_value", "desktop_set_value")),
-        ("type", ("type_text", "desktop_type", "type"))]
-grouped([c[0] for c in cats],
-        [[med(aside, *c[1]) for c in cats], [med(core, *c[1]) for c in cats], [med(agent, *c[1]) for c in cats]],
-        ["aside", "coreuse", "agent-desktop"], [C_ASIDE, C_COREUSE, C_AGENT],
-        "Median latency by operation — proper 3-way test (log scale)", "medians-3way.png", ylabel="ms", log=True)
-
-def micro_med(d, *subs):
+def micro_med(d, *subs_list):
     m = d.get("micro")
+    # dict form (coreuse/aside proper): keyed by micro name
     if isinstance(m, dict):
         for k, v in m.items():
-            if all(s in k for s in subs): return v.get("median_ms", v.get("median"))
+            if any(all(s in k for s in subs) for subs in subs_list):
+                return v.get("median_ms", v.get("median"))
     elif isinstance(m, list):
         for x in m:
-            if all(s in x.get("name", "") for s in subs): return x.get("median_ms", x.get("median"))
+            if any(all(s in x.get("name", "") for s in subs) for subs in subs_list):
+                return x.get("median_ms", x.get("median"))
     return None
 
-micro_rows_spec = [
-    ("snapshot Calculator (default)", "get_app_state_calculator", "get_app_state_calculator", "desktop_snapshot"),
-    ("click Calculator digit (by ref/match)", "click_calculator_digit", "click_calculator_digit", "desktop_click"),
-    ("press Return frontmost Calculator", "press_return_calculator", "press_return_calculator", "desktop_press"),
-    ("set_value TextEdit text area", "set_value_textedit", "set_value_textedit", "desktop_set_value"),
-    ("type 20 chars TextEdit", "type_text_textedit", "type_text_textedit", "desktop_type"),
+core2 = load("verify-v2/coreuse-results.json")
+agent2 = load("verify-v2/agentdesktop-results.json")
+C2, G2 = apps_map(core2), apps_map(agent2)
+apps = list(C2.keys())
+grouped(apps,
+        [[C2[a]["wall_ms"]/1000 for a in apps], [G2[a]["wall_ms"]/1000 for a in apps]],
+        ["coreuse", "agent-desktop"], [C_COREUSE, C_AGENT],
+        "Re-audit v2 — wall time per app (lower is better)", "wall-v2.png")
+
+cats = [("snapshot", ("get_app_state", "snapshot", "desktop_snapshot")),
+        ("click", ("click", "desktop_click")),
+        ("launch", ("launch_app", "launch", "desktop_launch")),
+        ("press", ("press_key", "press", "desktop_press")),
+        ("set_value", ("set_value", "desktop_set_value")),
+        ("type", ("type_text", "type", "desktop_type"))]
+grouped([c[0] for c in cats],
+        [[med(core2, *c[1]) for c in cats], [med(agent2, *c[1]) for c in cats]],
+        ["coreuse", "agent-desktop"], [C_COREUSE, C_AGENT],
+        "Median latency by operation — re-audit v2 (log scale)", "medians-v2.png", ylabel="ms", log=True)
+
+tc2, tg2 = core2["totals"], agent2["totals"]
+aside_hist = load("verify-final/aside-results.json")["totals"]
+
+micro_spec = [
+    ("snapshot Calculator (default)", [("get_app_state_calculator",)], [("desktop_snapshot",)]),
+    ("click Calculator digit (by ref/match)", [("click_calculator_digit",)], [("desktop_click",)]),
+    ("press Return frontmost Calculator", [("press_return_calculator",)], [("desktop_press",)]),
+    ("set_value TextEdit text area", [("set_value_textedit",)], [("desktop_set_value",)]),
+    ("type 20 chars TextEdit", [("type_text_textedit",)], [("desktop_type",)]),
 ]
-def micro_dict_med(d, key):
-    m = d.get("micro", {})
-    v = m.get(key) if isinstance(m, dict) else None
-    return v.get("median_ms", v.get("median")) if isinstance(v, dict) else None
 micro_rows = []
-for label, ka, kc, ag_sub in micro_rows_spec:
-    micro_rows.append(f"| {label} | {micro_dict_med(aside, ka)} | {micro_dict_med(core, kc)} | {micro_med(agent, ag_sub)} |")
+for label, csubs, asubs in micro_spec:
+    micro_rows.append(f"| {label} | {micro_med(core2, *csubs)} | {micro_med(agent2, *asubs)} |")
 
 def ms(v): return f"{v/1000:.1f}s" if v and v >= 1000 else f"{v:.0f}ms"
 
 rows = "\n".join(
-    f"| {a} | {'✅' if A[a]['pass'] else '❌'} {ms(A[a]['wall_ms'])} | {A[a]['calls']} | "
-    f"{'✅' if C[a]['pass'] else '❌'} {ms(C[a]['wall_ms'])} | {C[a]['calls']} | "
-    f"{'✅' if G[a]['pass'] else '❌'} {ms(G[a]['wall_ms'])} | {G[a]['calls']} |" for a in apps)
+    f"| {a} | {'✅' if C2[a]['pass'] else '❌'} {ms(C2[a]['wall_ms'])} | {C2[a]['calls']} | "
+    f"{'✅' if G2[a]['pass'] else '❌'} {ms(G2[a]['wall_ms'])} | {G2[a]['calls']} |" for a in apps)
 
-ta, tc, tg = aside["totals"], core["totals"], agent["totals"]
-md = f"""# Benchmarks — coreuse vs aside vs agent-desktop
+md = f"""# Benchmarks — coreuse vs agent-desktop (aside historical)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
-Primary evidence: the proper warm-protocol three-way test in [`verify-final/`](verify-final/)
-(warm-up pass discarded, fresh restart, recorded pass, micro-medians, every >5s call
-investigated). Earlier suites (10-app harness, 20-app verification, 2-way) are retained
-as raw evidence under [`bench/`](bench/), [`verify-20/`](verify-20/), [`verify-2way/`](verify-2way/)
-but are **superseded** below — their cold-start/driver artifacts produced misleading
-cliff numbers that this protocol was designed to remove.
+Primary evidence: the re-audit after coreuse's speed fixes ([`verify-v2/`](verify-v2/)) —
+strictly sequential subagents, warm-up pass discarded, fresh restart, recorded pass,
+7-rep micro-medians, every >5s call investigated. Earlier suites are retained as raw
+evidence ([`verify-final/`](verify-final/), [`verify-20/`](verify-20/), [`bench/`](bench/))
+but superseded below.
 
-## Headline (proper 3-way test, same 10 tasks for every server)
+## Headline (re-audit v2, same 10 tasks for both servers)
 
 | Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
 |---|---|---|---|---|---|---|
-| aside (munim-computer-use 0.17.0) | 9/10 | {ms(ta['total_wall_ms'])} | {ta['total_calls']} | {med(aside,'snapshot')}ms | {med(aside,'click')}ms | {med(aside,'launch_app')}ms steady-state* |
-| **coreuse 1.0.0** | **10/10** | **{ms(tc['total_wall_ms_apps_sum'])}** | **{tc['total_calls']}** | **{med(core,'snapshot')}ms** | **{med(core,'click')}ms** | {med(core,'launch_app')}ms |
-| agent-desktop 1.4.0 | 9/10 | **{ms(tg['total_wall_ms'])}** | {tg['total_calls']} | {med(agent,'snapshot')}ms | {med(agent,'click')}ms | **{med(agent,'launch')}ms** |
+| **coreuse 1.0.0** | **10/10** | {ms(tc2['total_wall_ms_apps_sum'])} | **{tc2['total_calls']}** | **{med(core2,'snapshot','get_app_state')}ms** | **{med(core2,'click')}ms** | {med(core2,'launch_app')}ms |
+| agent-desktop 1.4.0 | 9/10 | **{ms(tg2['total_wall_ms'])}** | **{tg2['total_calls']}** | {med(agent2,'snapshot','desktop_snapshot')}ms | {med(agent2,'click','desktop_click')}ms | **{med(agent2,'launch','desktop_launch')}ms** |
 
-\\* Aside's launch is bimodal: steady-state/already-running launches median {med(aside,'launch_app')}ms,
-but five first-launches-per-app in the recorded pass took **26.3–29.4s each** (server-internal
-wait; immediate retries report "already running" in 18–47ms). Those five cliffs sum to
-140.6s of aside's {ms(ta['total_wall_ms'])} total. Warm-up did not wash them out — the process
-restart before recording re-arms them. Excluding first-launch cliffs (hypothetical, not the
-recorded result), aside's recorded wall would be ~36.6s. Full outlier report:
-[`verify-final/VERDICT_FINAL.md`](verify-final/VERDICT_FINAL.md).
+Coreuse is the only server passing everything (agent-desktop's Reminders Today click is
+`POLICY_DENIED` headless) and wins the snapshot→act loop medians; agent-desktop wins total
+wall and launch (its launches return at first window; coreuse cold launches under load
+ran hotter in this run — see caveats). Full verdict: [`verify-v2/VERDICT_V2.md`](verify-v2/VERDICT_V2.md).
 
-Ranking for headless background agent work: **1) coreuse** (only 10/10, cheapest snapshots),
-**2) agent-desktop** (fastest total wall, tightest tail, dearer per call, no background
-modifier chords by design), **3) aside** (cheapest steady-state primitives, destroyed by
-first-launch cliffs; Reminders Today rejected as covered).
+Historical aside (munim) proper-test totals, for context: 9/10 · {ms(aside_hist['total_wall_ms'])} ·
+{aside_hist['total_calls']} calls — its total is dominated by five reproducible 26–29s
+first-launch-per-app server-internal waits (already-running retries: 18–47ms); steady-state
+primitives are fast (snapshot 40ms, press 11ms). Aside was dropped from re-audit scope at
+the maintainer's request. Raw data: [`verify-final/`](verify-final/).
 
 ## Watch it work
 
@@ -136,82 +131,73 @@ background Safari + Terminal behind Finder. **33 seconds total.**
 _Scripted 5-app foreground/background recordings are in the same folder
 (`coreuse-foreground.mp4`, `coreuse-background.mp4`); driver: [`bench/video_test.py`](bench/video_test.py)._
 
-## Proper three-way results (per app)
+## Re-audit v2 results (per app)
 
-![Proper 3-way wall times](benchmarks-assets/wall-3way.png)
+![Re-audit v2 wall times](benchmarks-assets/wall-v2.png)
 
-| App | aside | calls | coreuse | calls | agent-desktop | calls |
-|---|---|---|---|---|---|---|
+| App | coreuse | calls | agent-desktop | calls |
+|---|---|---|---|---|
 {rows}
-| **Total** | **{ta['pass_count']}/10 · {ms(ta['total_wall_ms'])}** | **{ta['total_calls']}** | **{tc['pass_count']}/10 · {ms(tc['total_wall_ms_apps_sum'])}** | **{tc['total_calls']}** | **{tg['pass_count']}/10 · {ms(tg['total_wall_ms'])}** | **{tg['total_calls']}** |
-
-Failures: aside Reminders (Today rejected covered/out-of-view, nothing pressed);
-agent-desktop Reminders (`POLICY_DENIED` — Today node exposes only RightClick headless);
-coreuse: none.
+| **Total** | **{tc2['pass_count']}/10 · {ms(tc2['total_wall_ms_apps_sum'])}** | **{tc2['total_calls']}** | **{tg2['pass_count']}/10 · {ms(tg2['total_wall_ms'])}** | **{tg2['total_calls']}** |
 
 ## Median latencies (recorded pass)
 
-![Median latencies](benchmarks-assets/medians-3way.png)
+![Median latencies v2](benchmarks-assets/medians-v2.png)
 
-| Operation median | aside | coreuse | agent-desktop |
-|---|---|---|---|
-| snapshot / state | {med(aside,'snapshot')}ms | {med(core,'snapshot')}ms | {med(agent,'snapshot')}ms |
-| click | {med(aside,'click')}ms | {med(core,'click')}ms | {med(agent,'click')}ms |
-| launch (steady-state) | {med(aside,'launch_app')}ms* | {med(core,'launch_app')}ms | {med(agent,'launch')}ms |
-| press_key | {med(aside,'press')}ms | {med(core,'press_key')}ms | {med(agent,'press')}ms |
-| set_value | {med(aside,'set_value')}ms | {med(core,'get_app_state') and med(core,'set_value')}ms (n=1) | {med(agent,'set_value')}ms |
-| type_text / type | {med(aside,'type_text')}ms | {med(core,'type_text')}ms | {med(agent,'type')}ms |
+| Operation median | coreuse | agent-desktop |
+|---|---|---|
+| snapshot / state | {med(core2,'get_app_state','snapshot')}ms | {med(agent2,'snapshot','desktop_snapshot')}ms |
+| click | {med(core2,'click')}ms | {med(agent2,'click','desktop_click')}ms |
+| launch | {med(core2,'launch_app')}ms | {med(agent2,'launch','desktop_launch')}ms |
+| press | {med(core2,'press_key','press')}ms | {med(agent2,'press','desktop_press')}ms |
+| set_value | {med(core2,'set_value')}ms (low-n) | {med(agent2,'set_value','desktop_set_value')}ms |
+| type | {med(core2,'type_text','type')}ms (low-n) | {med(agent2,'type','desktop_type')}ms (low-n) |
 
-\\* Aside launch median excludes its bimodal first-launch cliffs (26–29s each, see headline).
+## Micro-benchmarks (7 reps each, medians in ms, excluded from walls)
 
-## Micro-benchmarks (7 reps each, medians in ms)
-
-| Micro | aside | coreuse | agent-desktop |
-|---|---|---|---|
+| Micro | coreuse | agent-desktop |
+|---|---|---|
 {chr(10).join(micro_rows)}
 
-Caveat: coreuse's snapshot/click micro cells use its default cached/match path
-(recorded force-fresh medians above are the comparable figures). Agent-desktop's first
-snapshot micro rep was 2346ms (cold), the rest ~213–223ms.
+Note: coreuse micro snapshot/click measure its default cached/match path; recorded-pass
+force-fresh medians above are the comparable cross-server figures.
 
 ## Background operation
 
 Independent background audit (tester + concurrent watcher, Chrome sentinel, frontmost
 asserted every ~250ms): coreuse fully background on **16/20 apps**, 19/20 tasks
 ([`verify-bg2/VERDICT_BG.md`](verify-bg2/VERDICT_BG.md)). The 3 steals found there
-(TextEdit close-window fallback, Terminal/Notes `cmd+n` new-window activation) were
-fixed afterwards (dialog-aware `close_window`, opt-in-only activate tier,
-AXFrontmost-based frontmost-restore guard) and verified locally: `cmd+n` behind Finder
-returns `via=events+front-restored` with frontmost unchanged at every sample.
+(TextEdit close-window fallback, Terminal/Notes `cmd+n` new-window activation) were fixed
+afterwards (dialog-aware `close_window`, opt-in-only activate tier, AXFrontmost-based
+frontmost-restore guard) and verified locally: `cmd+n` behind Finder now returns
+`via=events+front-restored` with frontmost unchanged at every sample.
 
 ## Methodology & caveats
 
-- **Warm protocol:** each server got an unrecorded warm-up pass, a fresh process restart,
-  then the recorded pass; micro-medians are 7 reps. Medians only, never means.
-- **Outlier rule:** every recorded call >5s was retried once and classified
-  (cold launch / server-internal wait / load). Aside's cliffs classify as
-  cold-launch/server-internal-wait on retry evidence; the internal mechanism was not
-  directly observed inside the server.
+- **Warm protocol:** unrecorded warm-up pass, fresh server restart, recorded pass;
+  medians only (never means); every >5s call retried once and classified.
+- **Machine load:** the v2 coreuse run recorded loadavg ≈44 at outlier investigation;
+  its launch/wall numbers may be load-inflated (agent-desktop load not recorded).
 - **Drivers differ where a server lacks a capability** (agent-desktop batch fallbacks for
-  background chords, coreuse force-fresh read-backs, aside cmd+q quits): per-app walls are
-  end-to-end task outcomes including those fallbacks.
-- **Terminal is protocol-level** (snapshot windows≥1; AX cannot read shell output in
-  aside/agent-desktop drivers; coreuse additionally query-matches scrollback).
-- Call counts are not like-for-like where batch/match features exist.
+  background chords, coreuse force-fresh read-backs): per-app walls are end-to-end task
+  outcomes including those fallbacks. Call counts are not like-for-like where
+  batch/match features exist (identical totals here: 64 vs 64).
+- **Terminal is protocol-level** (snapshot windows≥1; coreuse additionally query-matches
+  scrollback text).
+- Background-audit pass = task objective met **and** zero frontmost steals in the app's
+  window (watcher samples every ~250ms).
 
 ## Reproduce
 
 ```bash
-python3 verify-final/bench_aside_final.py        # aside (needs aside binary on PATH)
-python3 verify-final/bench_coreuse_final.py      # coreuse (~/.local/bin/coreuse)
-python3 verify-final/bench_agentdesktop_final.py # agent-desktop (npm install -g agent-desktop)
-python3 bench/make_benchmarks.py                 # regenerates this file + charts
+python3 verify-v2/bench_coreuse_v2.py          # coreuse (~/.local/bin/coreuse)
+python3 verify-v2/bench_agentdesktop_v2.py     # agent-desktop (npm install -g agent-desktop)
+python3 bench/make_benchmarks.py               # regenerates this file + charts
 ```
 
-Superseded suites retained as raw evidence: [`bench/`](bench/) (10-app harness),
-[`verify-20/`](verify-20/) (20-app, aside launch cliffs dominate — superseded by the
-proper test above), [`verify-2way/`](verify-2way/) (coreuse vs agent-desktop, snapshot
-median refuted at magnitude by the proper test: 1830ms → 245ms with interactive-only).
+Superseded raw evidence retained: [`verify-final/`](verify-final/) (proper 3-way),
+[`verify-20/`](verify-20/) (20-app), [`bench/`](bench/) (10-app harness + micro),
+[`verify-bg2/`](verify-bg2/) (background audit).
 """
 with open(os.path.join(ROOT, "BENCHMARKS.md"), "w") as f: f.write(md)
-print("wrote BENCHMARKS.md (v2 proper 3-way)")
+print("wrote BENCHMARKS.md v3 (re-audit v2 primary)")

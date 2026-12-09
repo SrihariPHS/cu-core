@@ -8,14 +8,27 @@ func centerPoint(of frame: CGRect) -> CGPoint {
     CGPoint(x: frame.origin.x + frame.width / 2, y: frame.origin.y + frame.height / 2)
 }
 func liveCenter(_ el: AXUIElement, meta: ElementMeta) -> CGPoint? {
-    if let f = AX.frame(el) ?? meta.frame { return centerPoint(of: f) }
+    // Live frame only: snapshot coords may belong to a moved/dead element.
+    if let f = AX.frame(el) { return centerPoint(of: f) }
+    _ = meta
     return nil
 }
 func bundleOfPid(_ pid: pid_t) -> String? {
     AppLifecycle.runningApp(pid: pid)?.bundleIdentifier
 }
 func denyCheck(_ a: [String: Any], pid: pid_t, meta: ElementMeta? = nil) throws {
-    let bundle = meta?.bundleId ?? bundleOfPid(pid)
+    var bundle = meta?.bundleId ?? bundleOfPid(pid)
+    if bundle == nil {
+        // Registration lag right after launch: retry once, then fail closed.
+        Thread.sleep(forTimeInterval: 0.1)
+        bundle = bundleOfPid(pid)
+    }
+    guard let bundle else {
+        if a.bool("allow_denied_app") { return }
+        throw ToolFailure("SAFETY_DENIED_APP",
+            "Could not resolve bundle id for pid \(pid) — refusing mutating action (fail-closed).",
+            details: ["pid": Int(pid)])
+    }
     try Safety.checkNotDenied(bundleId: bundle, allowOverride: a.bool("allow_denied_app"))
 }
 
@@ -52,7 +65,7 @@ func resolveTarget(_ a: [String: Any], session: SessionState) throws -> (String,
         throw Err.invalidParams("match needs app/pid/bundle_id, or a prior get_app_state in this session to target its app.")
     }
     var snapArgs: [String: Any] = ["max_elements": a.int("max_elements") ?? 120]
-    if !q.isEmpty { snapArgs["query"] = q }
+    if !q.isEmpty { snapArgs["query"] = q } else { snapArgs["full"] = true }
     let snap = snapshotObject(session: session, app: app, a: snapArgs, forceFresh: true)
     let elems = (snap["elements"] as? [[String: Any]]) ?? []
     func hay(_ e: [String: Any]) -> [String] {
@@ -92,15 +105,26 @@ func resolveTarget(_ a: [String: Any], session: SessionState) throws -> (String,
         if top.count > 1 {
             throw ToolFailure("MATCH_AMBIGUOUS",
                 "\(top.count) equally good matches for '\(q)'; pass match.index (0 = \(top[0].e["id"] ?? "?")).",
-                details: ["candidates": top.map { e -> [String: Any] in
-                    ["id": e.e["id"] ?? "", "role": e.e["role"] ?? "",
-                     "label": (e.e["title"] as? String) ?? (e.e["description"] as? String) ?? ""] }])
+                details: ["snapshot_id": session.snapshotId, "candidates": top.map { e -> [String: Any] in
+                    ["id": e.e["id"] ?? "", "role": e.e["role"] ?? "", "subrole": e.e["subrole"] ?? NSNull(),
+                     "label": (e.e["title"] as? String) ?? (e.e["description"] as? String) ?? "",
+                     "value": e.e["value"] ?? NSNull(), "frame": e.e["frame"] ?? NSNull()] }])
         }
         pick = cands[0].e
     }
     guard let eid = pick["id"] as? String else { throw ToolFailure("INTERNAL", "match pick missing id") }
     let (el, meta) = try session.lookup(eid)
     return (eid, el, meta)
+}
+
+/// Re-validate an element's live role immediately before acting (the snapshot
+/// store can be swapped by a concurrent fresh snapshot between lookup and act).
+func revalidateRole(_ el: AXUIElement, meta: ElementMeta, eid: String) throws {
+    let live = AX.str(el, kAXRoleAttribute) ?? ""
+    if live.isEmpty || (!meta.role.isEmpty && live != meta.role) {
+        throw ToolFailure("ELEMENT_STALE",
+            "Element '\(eid)' changed or vanished since the snapshot (live role: '\(live.isEmpty ? "<gone>" : live)'). Re-snapshot with get_app_state.")
+    }
 }
 
 func frameObj(_ f: CGRect?) -> [String: Any]? {
@@ -118,7 +142,8 @@ func selectRowAX(_ el: AXUIElement) -> Bool {
         if (AX.str(n, kAXRoleAttribute) ?? "") == "AXRow" {
             return AX.setAttr(n, kAXSelectedAttribute, kCFBooleanTrue) == .success
         }
-        guard let parent = AX.copyAttr(n, kAXParentAttribute) else { return false }
+        guard let parent = AX.copyAttr(n, kAXParentAttribute),
+              CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
         node = unsafeBitCast(parent, to: AXUIElement.self)
     }
     return false
@@ -133,8 +158,8 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
     guard ["left", "right", "middle"].contains(buttonRaw) else {
         throw Err.invalidParams("button must be left|right|middle.")
     }
-    let clickCount = a.int("click_count") ?? (a.bool("double") ? 2 : 1)
-    var obj: [String: Any] = ["clicked": true, "button": buttonRaw,
+    let clickCount = min(max(a.int("click_count") ?? (a.bool("double") ? 2 : 1), 1), 3)
+    var obj: [String: Any] = ["clicked": true, "button": buttonRaw, "click_count": clickCount,
                               "snapshot_id": session.snapshotId, "generation": session.generation]
     var pidForState: pid_t = 0
     var bundleForState: String? = nil
@@ -142,9 +167,13 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
     if let (eid, el, meta) = try resolveTarget(a, session: session) {
         try denyCheck(a, pid: meta.pid, meta: meta)
         try Safety.requireConfirmIfDestructive(title: meta.title, confirm: a.bool("confirm"))
-        if !AX.boolAttr(el, kAXEnabledAttribute, default: true) {
+        guard let enabledVal = AX.copyAttr(el, kAXEnabledAttribute) as? NSNumber else {
+            throw ToolFailure("ACTION_UNSUPPORTED", "Element '\(eid)' enabled state is unknown (AX fetch failed) — refusing to act.", details: ["element_id": eid])
+        }
+        if !enabledVal.boolValue {
             throw ToolFailure("ACTION_UNSUPPORTED", "Element '\(eid)' is disabled.", details: ["element_id": eid])
         }
+        try revalidateRole(el, meta: meta, eid: eid)
         pidForState = meta.pid
         bundleForState = meta.bundleId
         obj["element_id"] = eid
@@ -172,19 +201,33 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
                 }
             }
         }
-        if via == nil, selectRowAX(el) {
+        if via == nil, buttonRaw == "left", clickCount == 1, selectRowAX(el) {
             via = "ax-select-row"
         }
         if via == nil {
             guard let c = liveCenter(el, meta: meta) else {
                 throw ToolFailure("ELEMENT_STALE", "Element '\(eid)' has no live frame to click. Re-snapshot with get_app_state.")
             }
+            let isToggle = meta.role == "AXCheckBox" || meta.role == "AXRadioButton"
+            let beforeToggle = isToggle ? AX.valueString(el) : nil
             let winID = Background.windowID(of: el)
             let win = winID > 0 ? winID : Background.windowAt(c, meta.pid)
             Background.withKeyWindow(meta.pid) {
                 EventPoster.click(at: c, pid: meta.pid, button: buttonRaw, count: clickCount, window: win)
             }
             via = "events"
+            if isToggle {
+                Thread.sleep(forTimeInterval: 0.08)
+                let afterToggle = AX.valueString(el)
+                obj["toggle_before"] = beforeToggle ?? NSNull()
+                obj["toggle_after"] = afterToggle ?? NSNull()
+                let alreadyOn = ["1", "true", "True"].contains(beforeToggle ?? "")
+                if beforeToggle != nil, afterToggle == beforeToggle, !alreadyOn {
+                    throw ToolFailure("TOGGLE_UNCHANGED",
+                        "Clicked '\(eid)' but its toggle state did not change (\(afterToggle ?? "?")). Re-snapshot and check before retrying.",
+                        details: ["element_id": eid, "role": meta.role])
+                }
+            }
         }
         obj["via"] = via as Any
     } else {
@@ -215,6 +258,7 @@ func handleHover(_ a: [String: Any]) throws -> ToolOutcome {
     var obj: [String: Any] = ["hovered": true, "snapshot_id": session.snapshotId]
     var pidForState: pid_t = 0
     if let (eid, el, meta) = try resolveTarget(a, session: session) {
+        try denyCheck(a, pid: meta.pid, meta: meta)
         guard let c = liveCenter(el, meta: meta) else {
             throw ToolFailure("ELEMENT_STALE", "Element '\(eid)' has no live frame. Re-snapshot with get_app_state.")
         }
@@ -228,7 +272,8 @@ func handleHover(_ a: [String: Any]) throws -> ToolOutcome {
             throw Err.invalidParams("hover needs element_id/match, or x and y.")
         }
         let pid = workingPid(a, session: session)
-        EventPoster.move(to: CGPoint(x: x, y: y), pid: pid)
+        try denyCheck(a, pid: pid)
+        EventPoster.move(to: CGPoint(x: x, y: y), pid: pid, window: Background.windowAt(CGPoint(x: x, y: y), pid))
         obj["x"] = x; obj["y"] = y; obj["pid"] = Int(pid)
         pidForState = pid
     }
@@ -296,6 +341,7 @@ func handleScroll(_ a: [String: Any]) throws -> ToolOutcome {
     var pt: CGPoint
     var pid: pid_t
     if let (eid, el, meta) = try resolveTarget(a, session: session) {
+        try denyCheck(a, pid: meta.pid, meta: meta)
         guard let c = liveCenter(el, meta: meta) else {
             throw ToolFailure("ELEMENT_STALE", "Element '\(eid)' has no live frame. Re-snapshot with get_app_state.")
         }
@@ -318,6 +364,7 @@ func handleScroll(_ a: [String: Any]) throws -> ToolOutcome {
     case "right": dx = lines
     default: throw Err.invalidParams("direction must be up|down|left|right.")
     }
+    try denyCheck(a, pid: pid)
     EventPoster.scroll(at: pt, pid: pid, dxLines: dx, dyLines: dy, window: Background.windowAt(pt, pid))
     var outcome = ToolOutcome(object: ["scrolled": true, "direction": direction, "lines": lines,
                                 "x": pt.x, "y": pt.y, "pid": Int(pid), "snapshot_id": session.snapshotId])
@@ -331,6 +378,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
     try requireAX()
     let session = sessionOf(a)
     guard a["value"] != nil else { throw Err.invalidParams("set_value needs a value (string|number|boolean).") }
+    if let s = a["value"] as? String, s.count > 200_000 { throw Err.invalidParams("set_value value capped at 200000 chars.") }
     guard let (eid, el, meta) = try resolveTarget(a, session: session) else {
         throw Err.invalidParams("set_value needs element_id or match.")
     }
@@ -339,9 +387,11 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
     }
     try denyCheck(a, pid: meta.pid, meta: meta)
     try Safety.requireConfirmIfDestructive(title: meta.title, confirm: a.bool("confirm"))
+    try revalidateRole(el, meta: meta, eid: eid)
 
     let raw = a["value"]!
     var via = "ax"
+    var verified = false
     do {
         var err: AXError = .actionUnsupported
         if let b = raw as? Bool, meta.role == "AXCheckBox" {
@@ -350,6 +400,10 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
             err = AX.setAttr(el, kAXValueAttribute, n as CFTypeRef)
         } else if let s = raw as? String {
             err = AX.setAttr(el, kAXValueAttribute, s as CFString)
+            if err == .success {
+                Thread.sleep(forTimeInterval: 0.03)
+                verified = (AX.valueString(el) == s)
+            }
         } else {
             throw Err.invalidParams("value must be a string, number, or boolean.")
         }
@@ -374,7 +428,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
                 }
                 if rangeSet, AX.setAttr(el, kAXSelectedTextAttribute, s as CFString) == .success {
                     Thread.sleep(forTimeInterval: 0.03)
-                    if AX.valueString(el) == s { via = "ax-select-insert"; fallbackDone = true }
+                    if AX.valueString(el) == s { via = "ax-select-insert"; fallbackDone = true; verified = true }
                 }
                 if !fallbackDone {
                     Background.withKeyWindow(meta.pid) {
@@ -383,7 +437,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
                         EventPoster.typeKeysStamped(s, pid: meta.pid)
                     }
                     Thread.sleep(forTimeInterval: 0.03)
-                    if AX.valueString(el) == s { via = "key-window-type"; fallbackDone = true }
+                    if AX.valueString(el) == s { via = "key-window-type"; fallbackDone = true; verified = true }
                 }
             }
             if !fallbackDone {
@@ -391,6 +445,11 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
                     _ = AppLifecycle.activate(pid: meta.pid, waitMs: 150)
                     EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid)
                     EventPoster.typeUnicode(s, pid: meta.pid)
+                    Thread.sleep(forTimeInterval: 0.08)
+                    guard AX.valueString(el) == s else {
+                        throw ToolFailure("ACTION_UNSUPPORTED", "Activate-mode typing did not set the field (readback mismatch).", details: ["element_id": eid, "role": meta.role])
+                    }
+                    verified = true
                     via = "focused-type"
                 } else {
                     throw ToolFailure("ACTION_UNSUPPORTED",
@@ -403,7 +462,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
 
     var valueChars = -1
     if let s = raw as? String { valueChars = s.count }
-    var obj: [String: Any] = ["set": true, "via": via, "element_id": eid,
+    var obj: [String: Any] = ["set": true, "via": via, "verified": verified, "pid": Int(meta.pid), "element_id": eid,
                               "value_chars": valueChars, "snapshot_id": session.snapshotId,
                               "generation": session.generation]
     if a.bool("submit") {
@@ -411,7 +470,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
         if via == "ax", liveActions.contains("AXConfirm") {
             _ = AX.perform(el, kAXConfirmAction)
         } else {
-            _ = pressOneKey(vk: 36, flags: [], rawKey: "return", pid: meta.pid)
+            _ = try pressOneKey(vk: 36, flags: [], rawKey: "return", pid: meta.pid, confirm: a.bool("confirm"))
         }
         obj["submitted"] = true as Any
     }
@@ -428,10 +487,11 @@ func handleSelectText(_ a: [String: Any]) throws -> ToolOutcome {
     guard let (eid, el, meta) = try resolveTarget(a, session: session) else {
         throw Err.invalidParams("select_text needs element_id or match.")
     }
+    try denyCheck(a, pid: meta.pid, meta: meta)
     _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
     var obj: [String: Any] = ["selected": true, "element_id": eid, "snapshot_id": session.snapshotId]
     if let start = a.int("start") {
-        let valueLen = AX.valueString(el)?.count ?? 0
+        let valueLen = ((AX.valueString(el) ?? "") as NSString).length // UTF-16 units for CFRange
         let len = a.int("length") ?? max(0, valueLen - start)
         var range = CFRange(location: start, length: len)
         var done = false
@@ -468,8 +528,13 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
     guard !windows.isEmpty else {
         throw ToolFailure("WINDOW_NOT_FOUND", "\(app.name) has no AX windows to close.")
     }
+    try denyCheck(a, pid: app.pid)
     var idx = a.int("window_index") ?? windows.firstIndex(where: { AX.boolAttr($0, kAXMainAttribute, default: false) }) ?? 0
-    if idx < 0 || idx >= windows.count { idx = 0 }
+    guard idx >= 0 && idx < windows.count else {
+        throw ToolFailure("WINDOW_NOT_FOUND",
+            "window_index \(idx) out of range for \(app.name) (\(windows.count) window(s)).",
+            details: ["window_index": idx, "window_count": windows.count])
+    }
     let win = windows[idx]
     let title = AX.str(win, kAXTitleAttribute) ?? ""
     let targetFrame = AX.frame(win)
@@ -545,7 +610,8 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
             }
         }
         if via == nil {
-            if let barVal = AX.copyAttr(appEl, kAXMenuBarAttribute) {
+            if let barVal = AX.copyAttr(appEl, kAXMenuBarAttribute),
+               CFGetTypeID(barVal) == AXUIElementGetTypeID() {
                 let bar = unsafeBitCast(barVal, to: AXUIElement.self)
                 var menuItem: AXUIElement? = nil
                 func scanMenu(_ node: AXUIElement, _ depth: Int) {
@@ -599,10 +665,22 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
         _ = AppLifecycle.activate(pid: app.pid, waitMs: 200)
         var tier3: String? = nil
         if AX.actionNames(win).contains("AXClose") {
-            if AX.perform(win, "AXClose") == .success, closeOutcome() == .gone { tier3 = "activate-restore-ax-close" }
+            if AX.perform(win, "AXClose") == .success {
+                switch closeOutcome() {
+                case .gone: tier3 = "activate-restore-ax-close"
+                case .dialog: tier3 = "activate-restore-ax-close"; dialogPending = true
+                case .stillPending: break
+                }
+            }
         }
         if tier3 == nil, let (btn, _) = attempts.first {
-            if AX.perform(btn, kAXPressAction) == .success, closeOutcome() == .gone { tier3 = "activate-restore-button" }
+            if AX.perform(btn, kAXPressAction) == .success {
+                switch closeOutcome() {
+                case .gone: tier3 = "activate-restore-button"
+                case .dialog: tier3 = "activate-restore-button"; dialogPending = true
+                case .stillPending: break
+                }
+            }
         }
         _ = prev.activate()
         _ = AppLifecycle.activate(pid: prev.processIdentifier, waitMs: 120)
@@ -628,8 +706,12 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
     try requireAX()
     let session = sessionOf(a)
     guard let text = a.str("text") else { throw Err.invalidParams("type_text needs text.") }
+    guard text.count <= 200_000 else { throw Err.invalidParams("type_text text capped at 200000 chars.") }
 
-    if a.bool("replace"), a.str("element_id") != nil || a.dict("match") != nil {
+    if a.bool("replace") {
+        guard a.str("element_id") != nil || a.dict("match") != nil else {
+            throw Err.invalidParams("type_text replace=true needs element_id or match (it replaces that field's whole value via set_value).")
+        }
         var sub = a
         sub["value"] = text
         return try handleSetValue(sub)
@@ -638,24 +720,25 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
     var pid: pid_t
     var meta: ElementMeta? = nil
     var targetedElement: AXUIElement? = nil
+    var resolvedEid: String? = nil
     if let (eid, el, m) = try resolveTarget(a, session: session) {
-        _ = eid
+        resolvedEid = eid
         targetedElement = el
         if m.isSecure && !Safety.secureInputAllowed { throw ToolFailure("SAFETY_SECURE_FIELD", "Refusing to type into a secure (password) field. (COREUSE_ALLOW_SECURE_FIELD_INPUT=1 overrides for throwaway credentials.)") }
         try denyCheck(a, pid: m.pid, meta: m)
         _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
         meta = m
         pid = m.pid
-    } else if a["pid"] != nil || a["app"] != nil {
+    } else if a["pid"] != nil || a["app"] != nil || a["bundle_id"] != nil {
         let app = try resolveAppArg(a)
         try denyCheck(a, pid: app.pid)
         pid = app.pid
-        if let fel = AX.focusedElement(pid: pid),
-           (AX.str(fel, kAXSubroleAttribute) ?? "") == "AXSecureTextFieldSubrole" {
+        if let fel = AX.focusedElement(pid: pid), isSecureElement(fel), !Safety.secureInputAllowed {
             throw ToolFailure("SAFETY_SECURE_FIELD", "The focused element in '\(app.name)' looks like a secure field. Refusing to type; pass element_id for a normal field.")
         }
     } else {
         pid = workingPid(a, session: session)
+        try denyCheck(a, pid: pid)
     }
 
     // Background-first typing: AX insertion at the caret (verified), else real
@@ -665,30 +748,45 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
     let insertTarget: AXUIElement? = targetedElement ?? AX.focusedElement(pid: pid).flatMap {
         AXWalk.textRoles.contains(AX.str($0, kAXRoleAttribute) ?? "") ? $0 : nil
     }
+    if let insertTarget, isSecureElement(insertTarget), !Safety.secureInputAllowed {
+        throw ToolFailure("SAFETY_SECURE_FIELD", "Refusing to type into a secure (password) field. (COREUSE_ALLOW_SECURE_FIELD_INPUT=1 overrides for throwaway credentials.)")
+    }
+    var verified = false
     if a.bool("activate") {
         _ = AppLifecycle.activate(pid: pid, waitMs: 150)
         if let insertTarget, tryAXInsert(insertTarget, text) {
-            via = "ax-insert"
+            via = "ax-insert"; verified = true
         } else {
             if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
             EventPoster.typeKeysStamped(text, pid: pid)
             via = "events+activate"
+            if let insertTarget {
+                Thread.sleep(forTimeInterval: 0.08)
+                verified = (AX.valueString(insertTarget) ?? "").contains(text)
+            }
         }
     } else if let insertTarget, tryAXInsert(insertTarget, text) {
-        via = "ax-insert"
+        via = "ax-insert"; verified = true
     } else {
         Background.withKeyWindow(pid) {
             if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
             EventPoster.typeKeysStamped(text, pid: pid)
         }
         via = "key-window"
+        if let insertTarget {
+            Thread.sleep(forTimeInterval: 0.08)
+            guard (AX.valueString(insertTarget) ?? "").contains(text) else {
+                throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not land in the target field (readback mismatch).")
+            }
+            verified = true
+        }
     }
     if a.bool("submit") {
-        _ = pressOneKey(vk: 36, flags: [], rawKey: "return", pid: pid)
+        _ = try pressOneKey(vk: 36, flags: [], rawKey: "return", pid: pid, confirm: a.bool("confirm"))
     }
-    var obj: [String: Any] = ["typed": true, "chars": text.count, "via": via,
+    var obj: [String: Any] = ["typed": true, "chars": text.count, "via": via, "verified": verified,
                               "pid": Int(pid), "snapshot_id": session.snapshotId]
-    if let eid = a.str("element_id") { obj["element_id"] = eid }
+    if let eid = resolvedEid ?? a.str("element_id") { obj["element_id"] = eid }
     if a.bool("submit") { obj["submitted"] = true as Any }
     var outcome = ToolOutcome(object: obj)
     appendReturnState(a, session: session, into: &outcome, pid: pid, bundleId: meta?.bundleId ?? bundleOfPid(pid))
@@ -744,7 +842,8 @@ func evictMenuCache(_ pid: pid_t) { menuShortcutCache[pid] = nil }
 /// Press one key: menu item (cmd/ctrl shortcuts) -> focused element's
 /// AXConfirm/AXCancel (Return/Escape) -> window-stamped pid key event inside
 /// a focus-without-raise window-key session. Frontmost app never changes.
-func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) -> String {
+func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t, confirm: Bool = false) throws -> String {
+    guard pid > 0 else { throw Err.invalidParams("press_key needs a valid target pid (resolve the app first).") }
     let frontBefore = Background.frontmostPid()
     let creatingChord = flags.contains(.maskCommand) && [45, 31, 17].contains(vk)
     let windowsBefore = creatingChord ? AX.elements(AX.copyAttr(AX.appElement(pid: pid), kAXWindowsAttribute)).count : 0
@@ -756,14 +855,28 @@ func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) ->
         }
     }
     let base = rawKey.split(separator: "+").last.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    // Secure-field gate: text-producing keys (single char, no cmd/ctrl/alt)
+    // must not land in a password field via press_key either.
+    let textProducing = base.count == 1 && !flags.contains(.maskCommand) && !flags.contains(.maskControl) && !flags.contains(.maskAlternate)
+    if textProducing, !Safety.secureInputAllowed,
+       let f = AX.focusedElement(pid: pid), isSecureElement(f) {
+        throw ToolFailure("SAFETY_SECURE_FIELD", "Refusing to press text keys into a secure (password) field. (COREUSE_ALLOW_SECURE_FIELD_INPUT=1 overrides for throwaway credentials.)")
+    }
     // AXConfirm probe only when backgrounded: a frontmost target receives the
     // plain key event directly, and the probe costs two slow AX round-trips.
     if flags.isEmpty, vk == 36 || vk == 53, !Background.isFront(pid),
        let f = AX.focusedElement(pid: pid) {
         let action = vk == 36 ? "AXConfirm" : "AXCancel"
-        if AX.actionNames(f).contains(action), AX.perform(f, action) == .success {
-            seg("ax-confirm")
-            resultVia = vk == 36 ? "ax-confirm" : "ax-cancel"
+        if AX.actionNames(f).contains(action) {
+            let fTitle = AX.str(f, kAXTitleAttribute) ?? AX.str(f, kAXDescriptionAttribute) ?? ""
+            if Safety.isDestructiveTitle(fTitle), !confirm {
+                throw ToolFailure("SAFETY_CONFIRM_REQUIRED",
+                    "Focused element '\(fTitle)' looks destructive; refusing AXConfirm without confirm:true.")
+            }
+            if AX.perform(f, action) == .success {
+                seg("ax-confirm")
+                resultVia = vk == 36 ? "ax-confirm" : "ax-cancel"
+            }
         }
     }
     seg("after-confirm-probe")
@@ -786,7 +899,9 @@ func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) ->
         if ok { resultVia = "menu" }
         evictMenuCache(pid)
     }
-    if resultVia == nil { resultVia = "events" }
+    guard resultVia != nil else {
+        throw ToolFailure("EVENT_NOT_DELIVERED", "Key \(rawKey) could not be delivered to pid \(pid) by any route (stamped events and menu both failed).")
+    }
     // Frontmost-restore guard for window chords (cmd+n/o/t/w): AppKit often
     // activates the target app asynchronously when a new window orders front
     // (observed 0.3-4s after the key event under load). Poll for the steal
@@ -831,8 +946,11 @@ func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) ->
             // Detached thread (not GCD/main queue: our main thread blocks in
             // readLine, which can starve queued blocks in this CLI process).
             Thread.detachNewThread {
-                for delay in [8.0, 20.0] {
-                    Thread.sleep(forTimeInterval: delay == 8.0 ? 8.0 : 12.0)
+                // Single late check at +8s: long enough for slow new-window
+                // activations, short enough not to fight a deliberate user
+                // app-switch long after this press completed.
+                for delay in [8.0] {
+                    Thread.sleep(forTimeInterval: 8.0)
                     guard Background.isFront(targetPid) else { continue }
                     if let name = restoreName {
                         let proc = Process()
@@ -870,31 +988,47 @@ func handlePressKey(_ a: [String: Any]) throws -> ToolOutcome {
     try requireAX()
     let session = sessionOf(a)
     if let keys = a["keys"] as? [String], !keys.isEmpty {
-        let pid0: pid_t = (a["pid"] != nil || a["app"] != nil) ? try resolveAppArg(a).pid : workingPid(a, session: session)
+        let pid0: pid_t = (a["pid"] != nil || a["app"] != nil || a["bundle_id"] != nil) ? try resolveAppArg(a).pid : workingPid(a, session: session)
         try denyCheck(a, pid: pid0)
-        var seqVias: [String] = []
+        guard keys.count <= 100 else { throw Err.invalidParams("keys sequence capped at 100 (got \(keys.count)).") }
+        // Pre-validate the WHOLE sequence before pressing anything: a bad
+        // entry must not leave a pressed prefix behind.
+        var extra: CGEventFlags = []
+        if let mods = a["modifiers"] as? [String] {
+            for mm in mods {
+                switch mm.lowercased() {
+                case "cmd", "command", "meta": extra.insert(.maskCommand)
+                case "ctrl", "control": extra.insert(.maskControl)
+                case "alt", "option": extra.insert(.maskAlternate)
+                case "shift": extra.insert(.maskShift)
+                case "fn": extra.insert(.maskSecondaryFn)
+                default: throw Err.invalidParams("Unknown modifier '\(mm)'. Use cmd|shift|alt|ctrl|fn.")
+                }
+            }
+        }
+        var parsedSeq: [(String, UInt16, CGEventFlags)] = []
         for k in keys {
-            guard var p0 = KeyCodes.parse(k) else {
+            guard let p0 = KeyCodes.parse(k) else {
                 throw ToolFailure("INVALID_PARAMS", "Unknown key '\(k)' in sequence. \(KeyCodes.supportedHint)")
             }
-            if let mods = a["modifiers"] as? [String] {
-                var extra: CGEventFlags = []
-                for mm in mods {
-                    switch mm.lowercased() {
-                    case "cmd", "command", "meta": extra.insert(.maskCommand)
-                    case "ctrl", "control": extra.insert(.maskControl)
-                    case "alt", "option": extra.insert(.maskAlternate)
-                    case "shift": extra.insert(.maskShift)
-                    case "fn": extra.insert(.maskSecondaryFn)
-                    default: break
-                    }
-                }
-                p0 = (p0.vk, p0.flags.union(extra))
-            }
-            if KeyCodes.isDestructiveChord(vk: p0.vk, flags: p0.flags), !a.bool("confirm") {
+            let merged = p0.flags.union(extra)
+            if KeyCodes.isDestructiveChord(vk: p0.vk, flags: merged), !a.bool("confirm") {
                 throw ToolFailure("SAFETY_CONFIRM_REQUIRED", "'\(k)' is a quit/lock chord. Re-issue with confirm=true if intended.")
             }
-            seqVias.append(pressOneKey(vk: p0.vk, flags: p0.flags, rawKey: k, pid: pid0))
+            parsedSeq.append((k, p0.vk, merged))
+        }
+        var seqVias: [String] = []
+        for (k, seqVk, seqFlags) in parsedSeq {
+            let p0 = (vk: seqVk, flags: seqFlags)
+            do {
+                seqVias.append(try pressOneKey(vk: p0.vk, flags: p0.flags, rawKey: k, pid: pid0, confirm: a.bool("confirm")))
+                continue
+            } catch let f as ToolFailure {
+                var det = f.details ?? [:]
+                det["completed_vias"] = seqVias
+                det["failed_index"] = seqVias.count
+                throw ToolFailure(f.code, f.message + " (sequence stopped at index \(seqVias.count); completed: \(seqVias.joined(separator: ",")))", details: det)
+            }
         }
         var outcome = ToolOutcome(object: ["pressed": true, "sequence": keys, "sequence_via": seqVias, "count": keys.count, "pid": Int(pid0), "snapshot_id": session.snapshotId])
         appendReturnState(a, session: session, into: &outcome, pid: pid0, bundleId: bundleOfPid(pid0))
@@ -925,13 +1059,13 @@ func handlePressKey(_ a: [String: Any]) throws -> ToolOutcome {
             "'\(key)' is a quit/lock chord. Re-issue with confirm=true if intended.")
     }
     let pid: pid_t
-    if a["pid"] != nil || a["app"] != nil {
+    if a["pid"] != nil || a["app"] != nil || a["bundle_id"] != nil {
         pid = try resolveAppArg(a).pid
     } else {
         pid = workingPid(a, session: session)
     }
     try denyCheck(a, pid: pid)
-    let pressVia = pressOneKey(vk: parsed.vk, flags: parsed.flags, rawKey: key, pid: pid)
+    let pressVia = try pressOneKey(vk: parsed.vk, flags: parsed.flags, rawKey: key, pid: pid, confirm: a.bool("confirm"))
     var obj: [String: Any] = ["pressed": true, "key": key, "via": pressVia, "vk": Int(parsed.vk),
                               "pid": Int(pid), "snapshot_id": session.snapshotId]
     var outcome = ToolOutcome(object: obj)

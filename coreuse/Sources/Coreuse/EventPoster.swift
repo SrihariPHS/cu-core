@@ -102,7 +102,7 @@ enum EventPoster {
                                          characters: c, charactersIgnoringModifiers: c,
                                          isARepeat: false, keyCode: vk),
                let cg = ns.cgEvent {
-                if chars == nil { cg.flags = flags }
+                cg.flags = flags
                 if pid > 0 { cg.postToPid(pid) } else { cg.post(tap: .cghidEventTap) }
                 posted = true
             }
@@ -135,8 +135,11 @@ enum EventPoster {
         for ch in text {
             if ch == "\n" {
                 _ = pressKeyStamped(vk: 36, flags: [], pid: pid, chars: "\r")
+            } else if let (vk, shift) = KeyCodes.forCharacter(ch) {
+                // Real keycode+modifier delivery (no vk=0-with-chars ambiguity).
+                _ = pressKeyStamped(vk: vk, flags: shift ? [.maskShift] : [], pid: pid)
             } else {
-                _ = pressKeyStamped(vk: 0, flags: [], pid: pid, chars: String(ch))
+                typeUnicode(String(ch), pid: pid)
             }
             Thread.sleep(forTimeInterval: 0.002)
         }
@@ -151,7 +154,10 @@ enum EventPoster {
         let units = Array(text.utf16)
         var i = 0
         while i < units.count {
-            let chunk = Array(units[i..<min(i + 20, units.count)])
+            var end = min(i + 20, units.count)
+            // Never split a surrogate pair across events.
+            if end > i && end < units.count && units[end - 1] >= 0xD800 && units[end - 1] <= 0xDBFF { end += 1 }
+            let chunk = Array(units[i..<end])
             if let d = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) {
                 d.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
                 postFast(d)
@@ -161,7 +167,7 @@ enum EventPoster {
                 postFast(u)
             }
             Thread.sleep(forTimeInterval: 0.002)
-            i += 20
+            i = end
         }
     }
 }

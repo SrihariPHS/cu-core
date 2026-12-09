@@ -22,12 +22,17 @@ enum MCPServer {
             return error(id: nil, code: -32700, message: "Parse error: expected a JSON-RPC object per line.")
         }
         let id = req["id"]
+        // Requests must carry an id; id-less messages are notifications and
+        // must never execute tools (absorb silently).
+        guard id != nil else { return nil }
         let method = req["method"] as? String ?? ""
         let params = req.dict("params") ?? [:]
 
         switch method {
         case "initialize":
-            let clientVersion = params.str("protocolVersion") ?? "2024-11-05"
+            let supportedVersions = ["2024-11-05", "2025-03-26", "2025-06-18"]
+            let requested = params.str("protocolVersion") ?? "2024-11-05"
+            let clientVersion = supportedVersions.contains(requested) ? requested : "2024-11-05"
             return result(id: id, [
                 "protocolVersion": clientVersion,
                 "capabilities": ["tools": ["listChanged": false]],
@@ -56,7 +61,8 @@ enum MCPServer {
         let sessionId = args.str("session_id") ?? "default"
         let t0 = Date()
         do {
-            let outcome = try dispatchTool(name, args)
+            var outcome = try dispatchTool(name, args)
+            stampOutcome(&outcome, session: serverState.session(sessionId))
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: name, args: args, ok: true, ms: ms)
             if mutatingTools.contains(name), name != "launch_app" { clearSnapCache(serverState.session(sessionId)) }

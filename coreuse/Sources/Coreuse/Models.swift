@@ -50,7 +50,9 @@ struct ToolOutcome {
 func jsonData(_ obj: Any) -> Data {
     // No sortedKeys: per-key sorting on every response is measurable on
     // 800-element snapshots and nothing depends on key order.
-    (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+    if let data = try? JSONSerialization.data(withJSONObject: obj) { return data }
+    // Never collapse a failed serialization to "{}" success: surface INTERNAL.
+    return Data("{\"error\":\"INTERNAL\",\"message\":\"response serialization failed (non-JSON value?)\"}".utf8)
 }
 func jsonText(_ obj: Any) -> String { String(decoding: jsonData(obj), as: UTF8.self) }
 
@@ -104,7 +106,7 @@ struct ElementMeta {
     var bundleId: String? = nil
     var frame: CGRect? = nil
     var actions: [String] = []
-    var isSecure: Bool { subrole == "AXSecureTextFieldSubrole" }
+    var isSecure: Bool { role == "AXSecureTextField" || subrole == "AXSecureTextFieldSubrole" }
 }
 
 struct SnapCacheEntry {
@@ -113,6 +115,7 @@ struct SnapCacheEntry {
     var meta: [String: ElementMeta]
     var lastPid: pid_t
     var lastBundleId: String?
+    var generation: Int
     var at: Date
 }
 
@@ -121,7 +124,17 @@ let mutatingTools: Set<String> = ["click", "right_click", "hover", "drag", "scro
                                   "set_value", "select_text", "type_text", "press_key",
                                   "activate_app", "launch_app", "close_window"]
 
-func clearSnapCache(_ s: SessionState) { s.snapCache.removeAll() }
+func clearSnapCache(_ s: SessionState) {
+    s.snapLock.lock(); defer { s.snapLock.unlock() }
+    s.snapCache.removeAll()
+}
+
+/// Live secure check for an element (role is sufficient evidence; subrole may
+/// fail to fetch on partial AX errors — fail closed on either signal).
+func isSecureElement(_ el: AXUIElement) -> Bool {
+    (AX.str(el, kAXRoleAttribute) ?? "") == "AXSecureTextField"
+        || (AX.str(el, kAXSubroleAttribute) ?? "") == "AXSecureTextFieldSubrole"
+}
 
 final class SessionState {
     var generation: Int = 0
@@ -149,11 +162,13 @@ final class SessionState {
                 "Element id '\(id)' is not in the current snapshot. Call get_app_state again and use a fresh id — ids expire on every snapshot.",
                 details: ["snapshot_id": snapshotId, "generation": generation])
         }
-        // Fingerprint-lite: the element's live role must still match the snapshot's,
-        // otherwise the tree moved under us — refuse rather than act on the wrong thing.
-        if let liveRole = AX.str(el, kAXRoleAttribute), !liveRole.isEmpty, liveRole != m.role {
+        // Fingerprint-lite, fail-closed: a dead/removed element reads back
+        // nil/empty role and must NOT pass (previously fell through to
+        // snapshot-coordinate clicks on whatever now occupies the spot).
+        let liveRole = AX.str(el, kAXRoleAttribute) ?? ""
+        if liveRole.isEmpty || (!m.role.isEmpty && liveRole != m.role) {
             throw ToolFailure("ELEMENT_STALE",
-                "Element '\(id)' changed role (\(m.role) -> \(liveRole)) since the snapshot. Re-snapshot with get_app_state.",
+                "Element '\(id)' no longer exists as role '\(m.role)' (live role: '\(liveRole.isEmpty ? "<gone>" : liveRole)'). Re-snapshot with get_app_state.",
                 details: ["snapshot_id": snapshotId, "generation": generation])
         }
         return (el, m)

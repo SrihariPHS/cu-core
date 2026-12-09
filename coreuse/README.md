@@ -45,7 +45,7 @@ access is requested or used.
 
 (Not auto-registered by the installer — add the snippet yourself.)
 
-## Tools (19)
+## Tools (20)
 
 Desktop (munim-compatible names/params where it matters):
 
@@ -56,7 +56,7 @@ Desktop (munim-compatible names/params where it matters):
 | `list_displays` | index, frame/visible_frame (points), scale |
 | `launch_app` | bundle_id/name/prefix/path; background-first, waits for first window; `activate:true` opts into front |
 | `activate_app` | Foreground + keyboard focus |
-| `get_app_state` | Flat AX snapshot; ephemeral `eXX` ids; interactive-only outline by default (`full=true` for all elements, `query` scans past the cap); 1.2s snapshot cache (`force_fresh=true` bypasses; invalidated by every mutating call); `detailed=true` adds frame/actions/enabled/focused/help (default walks are slim + parallel); `truncated` + `dropped_queued` counters; secure values redacted |
+| `get_app_state` | Flat AX snapshot; ephemeral `eXX` ids; interactive-only outline by default (`full=true` for all elements, `query` scans past the cap); 4s snapshot cache (`force_fresh=true` bypasses; invalidated by every mutating call); `detailed=true` adds frame/actions/enabled/focused/help (default walks are slim + parallel); `truncated` + `dropped_queued` counters; secure values redacted |
 | `click` / `right_click` | AXPress/AXShowMenu first (background-safe), CGEvent-to-pid fallback; `click_count`; checkbox readback (`TOGGLE_UNCHANGED` error); destructive titles need `confirm:true`; **`match:{query,role?,index?}` resolves the target server-side from a fresh snapshot — one call instead of snapshot+click** (same `match` param on hover/drag/scroll/set_value/select_text/type_text; `to_match` for drag target) |
 | `hover`, `drag`, `scroll` | Synthetic input to pid; drag accepts `from_x/to_x` munim aliases |
 | `set_value` | AX replace (text/checkbox/slider); falls back to focus+select-all+type; secure fields refused |
@@ -114,7 +114,7 @@ app never changes unless you call `activate_app` or pass `activate:true`.
   successes.
 
 Independent background audits (20 apps, frontmost-invariance asserted per
-call) live in `../verify-bg20/` once complete.
+call) in `../verify-bg2/` (16/20 fully background; the 3 steals found there since fixed — see `../BENCHMARKS.md`).
 
 ## Safety
 
@@ -132,14 +132,35 @@ Server-enforced (a prompt-injected client must not bypass):
 - **Audit log:** `~/.local/share/coreuse/audit.jsonl` (dir 0700, file 0600),
   redacted — typed/set text logged as lengths only, never content.
 
+### Error codes agents will hit
+
+| Code | Meaning | Next action |
+|---|---|---|
+| `ELEMENT_STALE` | id from an older snapshot, or element changed/vanished | fresh `get_app_state`, use new ids |
+| `ELEMENT_NOT_FOUND` | match found nothing in a fresh snapshot | broaden query/role, or snapshot to inspect |
+| `MATCH_AMBIGUOUS` | several equally good matches (details list candidates) | pass `match.index` |
+| `SAFETY_DENIED_APP` | target is deny-listed (Settings/Keychain/password managers) | observation tools still work; `allow_denied_app:true` overrides (audited) |
+| `SAFETY_CONFIRM_REQUIRED` | destructive title / quit chord needs confirmation | re-issue with `confirm:true` |
+| `SAFETY_SECURE_FIELD` | typing/setting a password field refused | use a non-secure field; env override is for throwaway creds only |
+| `PERMISSION_ACCESSIBILITY_REQUIRED` / `PERMISSION_SCREEN_RECORDING_REQUIRED` | TCC grant missing for this binary | grant in the settings URL in `details`, then retry |
+| `APP_NOT_FOUND` / `APP_NOT_RUNNING` | no such running app (by the identifier kind used) | `list_apps` for exact ids, or `launch_app` |
+| `WINDOW_NOT_FOUND` | bad `window_index`/`window_id` | snapshot lists windows with `index` + `window_id` |
+| `ACTION_UNSUPPORTED` | element/route cannot do that (disabled, AX set rejected, close ignored) | try another route (match click, AX set, `activate:true` where offered) |
+| `EVENT_NOT_DELIVERED` | key/typing events reached nothing (readback mismatch or no route) | re-snapshot, check focus/target, retry |
+| `TOGGLE_UNCHANGED` | checkbox/radio state did not flip after press | re-snapshot and check before retrying (may have landed late) |
+| `LAUNCH_STARTED` | `wait_seconds:0` fire-and-forget accepted, app not ready yet | poll `list_apps`/`get_app_state` |
+| `INVALID_PARAMS` | missing/unknown key/field (messages name the accepted set) | fix params and retry |
+
 ## Configuration (env)
 
 | Var | Default | Meaning |
 |---|---|---|
 | `COREUSE_AX_TIMEOUT` | `2.0` | AX messaging timeout (seconds) per element |
-| `COREUSE_AX_WORKERS` | `6` | Parallel AX fetch workers per BFS level (1 = serial) |
+| `COREUSE_AX_WORKERS` | `8` | Parallel AX fetch workers per BFS level (1 = serial) |
 | `COREUSE_WALK_TIMEOUT` | `6` | Snapshot walk wall-clock budget (seconds) |
 | `COREUSE_ALLOW_SECURE_FIELD_INPUT` | unset | `1` allows typing into secure fields (throwaway creds only) |
+| `COREUSE_NO_CURSOR` | unset | `1` disables the purple agent-cursor tag |
+| `COREUSE_TIMING` | unset | `1` enables per-segment press timing logs on stderr (diagnostics) |
 
 ## Development
 
@@ -153,47 +174,20 @@ Layout: `Sources/Coreuse/` — `main.swift` (stdio loop), `MCPServer.swift`
 `AXClient.swift` (bounded BFS AX walk + element store), `EventPoster.swift`
 (CGEvent), `KeyCodes.swift` (pure chord parser), `AppLifecycle.swift`
 (NSWorkspace), `Screenshotter.swift` (SCScreenshotManager, 14.0 API surface),
-`Safety.swift` (deny-list/confirm/audit), `Models.swift` (errors/session state).
+`Safety.swift` (deny-list/confirm/audit), `Models.swift` (errors/session state),
+`Background.swift` (SkyLight focus-without-raise window-key sessions + purple agent cursor).
 
-## Benchmarks vs munim-computer-use (same 10 apps, same tasks, this Mac)
+## Benchmarks
 
-Harness: `../bench/bench.py` (per-server adapters, identical objectives, per-call
-timing). Munim final run vs coreuse opt runs (v8/v9, two repetitions):
-
-| Category | munim (aside) | coreuse | Winner |
-|---|---|---|---|
-| Apps passed | **9/10** (Terminal: `type_text` → "app is no longer running") | **10/10** | coreuse |
-| Total wall time (10 apps) | 142.9s | 21–23s | coreuse (**6.5×**) |
-| Total tool calls | 74 | 67 | coreuse |
-| Median `get_app_state` | 59–79ms (2 runs) | 47–56ms (4 opt runs) | coreuse |
-| Median action (non-state) | 406ms | 400–403ms | coreuse (per-op below is clearer) |
-| `launch_app` median | 1495ms | 666–1140ms | coreuse |
-| `click` median | 497ms | 104–111ms | coreuse |
-| `press_key` median | 10ms | 5ms | coreuse |
-| `activate_app` median | 259ms | 130–139ms | coreuse |
-| `hover` median | 846ms | 14–16ms | coreuse |
-| `type_text` median | 22ms | 5–7ms | coreuse |
-
-Micro-benchmarks (`../bench/micro.py`, clean per-op medians): click(id) 4–5ms vs
-~297ms, press_key ~5ms vs ~60ms, repeated states 0.4–4.4ms vs 17–57ms (snapshot
-cache), cold states win 3/5 apps outright, `set_value`(id) and wait overhead are
-sub-2ms ties-to-wins. Harness `set_value` median (coreuse ~77ms vs munim 2ms) is
-an artifact: coreuse's include server-side `match` snapshots (the feature that
-saves whole calls); id-only `set_value` micro is 0.8–1.6ms vs munim 1.0–2.1ms.
-Harness `wait` median reflects requested durations, not server overhead
-(micro wait overhead: coreuse 3.0–3.9ms vs munim 1.8–4.5ms across runs).
-
-Iteration history: coreuse v1 baseline was 8/10 in 24.5s (Safari wrong-app
-Return, Clock toggle false-positive, `press_key` letter-table bug). Fixes:
-working-app defaults, idempotent toggle, full key table, slim+parallel walk,
-query-scan past cap, `match` targeting, `return_state` settle, snapshot cache,
-CGWindowList `list_apps`, lazy audit/deny paths → 10/10 with every primary
-category ahead of munim.
-
+Canonical measured comparisons live in [`../BENCHMARKS.md`](../BENCHMARKS.md):
+proper warm-protocol three-way test (aside/coreuse/agent-desktop), the
+coreuse-vs-agent-desktop re-audit after the speed fixes, micro-benchmarks,
+the background audit, methodology/caveats, charts, and filmed runs.
+Generated from the committed result JSONs by `../bench/make_benchmarks.py`.
 ## Verification (this Mac, 2026-12-09)
 
 - `swift build -c release` clean; universal lipo (x86_64+arm64, 911 KB).
-- MCP smoke: initialize, tools/list = 19, clean EOF exit.
+- MCP smoke: initialize, tools/list = 20, clean EOF exit.
 - Live AX: Finder snapshot walked; Calculator launched by name-prefix (`calc`),
   background, "7" button pressed via `ax-press`, display readback `7`, quit via
   confirmed `cmd+q`; `run_steps` with munim-style `args` + `return_state` verified.

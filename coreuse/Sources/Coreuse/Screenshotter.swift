@@ -125,7 +125,8 @@ enum Screenshotter {
         let config = SCStreamConfiguration(); config.width = w; config.height = h
         config.showsCursor = false
         let img = try captureImage(filter: filter, config: config)
-        var meta: [String: Any] = ["target": "window", "window_id": Int(win.windowID)]
+        var meta: [String: Any] = ["target": "window", "window_id": Int(win.windowID),
+                                    "window_frame": ["x": win.frame.origin.x, "y": win.frame.origin.y, "w": win.frame.width, "h": win.frame.height]]
         if let t = win.title { meta["window_title"] = t }
         return (img, meta)
     }

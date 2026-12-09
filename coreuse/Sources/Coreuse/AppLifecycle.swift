@@ -8,6 +8,7 @@ struct ResolvedApp {
     var name: String
     var isActive: Bool
     var isHidden: Bool
+    var alreadyRunning: Bool = false
 }
 
 enum AppLifecycle {
@@ -20,7 +21,7 @@ enum AppLifecycle {
     }
 
     static func frontmostPid() -> pid_t {
-        // CGWindowList-based (see Background.frontmostPid): NSWorkspace's
+        // AXFrontmost-based (see Background.frontmostPid): NSWorkspace's
         // cached value goes stale in this readLine-blocked CLI process.
         Background.frontmostPid()
     }
@@ -30,6 +31,10 @@ enum AppLifecycle {
                     bundleId: app.bundleIdentifier,
                     name: app.localizedName ?? app.bundleIdentifier ?? "pid-\(app.processIdentifier)",
                     isActive: app.isActive, isHidden: app.isHidden)
+    }
+
+    static func regularAppsCount(includeBackground: Bool) -> Int {
+        NSWorkspace.shared.runningApplications.filter { includeBackground || $0.activationPolicy == .regular }.count
     }
 
     static func list(includeBackground: Bool) -> [[String: Any]] {
@@ -102,7 +107,8 @@ enum AppLifecycle {
         else { throw Err.invalidParams("app must be a string name/bundle-id/pid or \"frontmost\".") }
 
         if s == "frontmost" {
-            guard let a = NSWorkspace.shared.frontmostApplication else {
+            let fp = Background.frontmostPid()
+            guard fp > 0, let a = runningApp(pid: fp) else {
                 throw ToolFailure("APP_NOT_FOUND", "No frontmost application.")
             }
             return describe(a)
@@ -143,11 +149,18 @@ enum AppLifecycle {
 
     /// Launch by bundle id / name / absolute .app path. Never via shell.
     static func waitForFirstWindow(pid: pid_t, timeout: Double) {
+        // CGWindowList presence (no AX round-trip to a still-starting app):
+        // agent-desktop-style early return at first window.
         guard timeout > 0 else { return }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let wins = AX.elements(AX.copyAttr(AX.appElement(pid: pid), kAXWindowsAttribute))
-            if !wins.isEmpty { return }
+            if let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+                for info in infos {
+                    let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+                    let owner = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1
+                    if layer == 0 && owner == pid { return }
+                }
+            }
             Thread.sleep(forTimeInterval: 0.025)
         }
     }
@@ -161,7 +174,7 @@ enum AppLifecycle {
         }
     }
 
-    static func launch(bundleId: String?, name: String?, path: String?, waitSeconds: Double, activate: Bool = false) throws -> ResolvedApp {
+    static func launch(bundleId: String?, name: String?, path: String?, waitSeconds: Double, activate: Bool = false, allowDenied: Bool = false) throws -> ResolvedApp {
         let ws = NSWorkspace.shared
         var url: URL? = nil
         if let path {
@@ -207,11 +220,20 @@ enum AppLifecycle {
             throw Err.invalidParams("launch_app needs one of: bundle_id, name, path (or app).")
         }
         guard let appURL = url else { throw ToolFailure("APP_NOT_FOUND", "Could not resolve app URL.") }
+        let resolvedBid = Bundle(url: appURL)?.bundleIdentifier
+        if Safety.isDenied(bundleId: resolvedBid), !allowDenied {
+            throw ToolFailure("SAFETY_DENIED_APP",
+                "Refusing to launch denied app '\(resolvedBid ?? "?")' (deny-list). Pass allow_denied_app=true to override (audited).",
+                details: ["bundle_id": resolvedBid ?? NSNull()])
+        }
 
         // Already running? (match by bundle id of the resolved URL)
-        if let bid = Bundle(url: appURL)?.bundleIdentifier,
+        if let bid = resolvedBid,
            let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
-            return describe(existing)
+            if waitSeconds > 0 {
+                waitForFirstWindow(pid: existing.processIdentifier, timeout: min(waitSeconds, 3))
+            }
+            var d = describe(existing); d.alreadyRunning = true; return d
         }
 
         let config = NSWorkspace.OpenConfiguration()
@@ -233,13 +255,11 @@ enum AppLifecycle {
         while Date() < deadline {
             if launchedPid > 0, let a = runningApp(pid: launchedPid) {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
-                waitUntilResolvable(pid: a.processIdentifier, timeout: 2)
                 return describe(a)
             }
             if let bid = cachedBid,
                let a = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
-                waitUntilResolvable(pid: a.processIdentifier, timeout: 2)
                 return describe(a)
             }
             if let e = launchError {
@@ -249,6 +269,11 @@ enum AppLifecycle {
             Thread.sleep(forTimeInterval: 0.025)
         }
         if launchedPid > 0, let a = runningApp(pid: launchedPid) { return describe(a) }
+        if waitSeconds == 0 {
+            throw ToolFailure("LAUNCH_STARTED",
+                "Launch initiated but the app is not ready yet (pid=\(launchedPid)). Poll list_apps/get_app_state instead of relaunching.",
+                details: ["pid": Int(launchedPid)])
+        }
         throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(launchedPid)).")
     }
 }

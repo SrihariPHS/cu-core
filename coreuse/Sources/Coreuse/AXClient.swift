@@ -34,7 +34,7 @@ enum AX {
         return nil
     }
     static func point(_ el: AXUIElement, _ attr: String) -> CGPoint? {
-        guard let v = copyAttr(el, attr) else { return nil }
+        guard let v = copyAttr(el, attr), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
         let axv = unsafeBitCast(v, to: AXValue.self)
         guard AXValueGetType(axv) == .cgPoint else { return nil }
         var p = CGPoint.zero
@@ -42,7 +42,7 @@ enum AX {
         return p
     }
     static func size(_ el: AXUIElement, _ attr: String) -> CGSize? {
-        guard let v = copyAttr(el, attr) else { return nil }
+        guard let v = copyAttr(el, attr), CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
         let axv = unsafeBitCast(v, to: AXValue.self)
         guard AXValueGetType(axv) == .cgSize else { return nil }
         var s = CGSize.zero
@@ -113,8 +113,8 @@ enum AX {
         return el
     }
     static func focusedElement(pid: pid_t) -> AXUIElement? {
-        guard let v = copyAttr(appElement(pid: pid), kAXFocusedUIElementAttribute) else { return nil }
-        if CFGetTypeID(v) == CFArrayGetTypeID() { return nil }
+        guard let v = copyAttr(appElement(pid: pid), kAXFocusedUIElementAttribute),
+              CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return unsafeBitCast(v, to: AXUIElement.self)
     }
 }
@@ -161,6 +161,7 @@ struct WalkOutput {
     var records: [ElementRecord] = []
     var windows: [[String: Any]] = []
     var truncated: Bool = false
+    var truncatedReason: String? = nil // scan_cap | match_limit | walk_timeout
     var dropped: Int = 0     // queued-but-unvisited lower bound when truncated
     var matched: Int = 0     // filter matches seen during walk
 }
@@ -205,13 +206,16 @@ enum AXWalk {
         for w in roots { _ = AXUIElementSetMessagingTimeout(w, AX.messagingTimeout) }
 
         var out = WalkOutput()
-        for w in roots {
+        for (wi, w) in roots.enumerated() {
             var win: [String: Any] = [:]
             if let t = AX.str(w, kAXTitleAttribute) { win["title"] = t }
             if let f = AX.frame(w) {
                 win["frame"] = ["x": f.origin.x, "y": f.origin.y, "w": f.width, "h": f.height]
             }
             if let main = AX.copyAttr(w, kAXMainAttribute) as? NSNumber { win["main"] = main.boolValue }
+            win["index"] = wi
+            let wid = Background.windowID(of: w)
+            if wid > 0 { win["window_id"] = Int(wid) }
             out.windows.append(win)
         }
 
@@ -269,17 +273,19 @@ enum AXWalk {
         // id assignment stay deterministic BFS regardless of completion order.
         while !frontier.isEmpty {
             if seq >= scanCap {
-                out.truncated = true; out.dropped = frontier.count; break
+                out.truncated = true; out.truncatedReason = "scan_cap"; out.dropped = frontier.count; break
             }
             if filterActive && matches >= matchLimit {
-                out.truncated = true; out.dropped = frontier.count; break
+                out.truncated = true; out.truncatedReason = "match_limit"; out.dropped = frontier.count; break
             }
             if seq > 0 && Date() > deadline {
-                out.truncated = true; out.dropped = frontier.count; break
+                out.truncated = true; out.truncatedReason = "walk_timeout"; out.dropped = frontier.count; break
             }
             let boxes = frontier.map { _ in NodeBox() }
             var chunkStart = 0
+            var aborted = false
             while chunkStart < frontier.count {
+                if Date() > deadline { aborted = true; break }
                 let chunkEnd = min(chunkStart + workers, frontier.count)
                 DispatchQueue.concurrentPerform(iterations: chunkEnd - chunkStart) { local in
                     let idx = chunkStart + local
@@ -299,14 +305,14 @@ enum AXWalk {
                     box.title = sv(1)
                     box.desc = sv(2)
                     box.subrole = sv(3) ?? ""
-                    let secure = box.subrole == "AXSecureTextFieldSubrole"
+                    let secure = role == "AXSecureTextField" || box.subrole == "AXSecureTextFieldSubrole"
                     if secure {
                         box.value = "••••••"
                     } else if let rv = vals.count > 4 ? vals[4] : nil {
                         if let str = rv as? String { box.value = truncated(str) }
                         else if let num = rv as? NSNumber { box.value = num.stringValue }
                     }
-                    box.enabled = bv(5, true)
+                    box.enabled = (vals.count > 5 ? vals[5] : nil).flatMap { ($0 as? NSNumber)?.boolValue }
                     box.focused = bv(6, false)
                     let posIdx = detailed ? 9 : 7
                     // Frame populated only where the output/meta use it (interactive
@@ -327,6 +333,9 @@ enum AXWalk {
                     }
                 }
                 chunkStart = chunkEnd
+            }
+            if aborted {
+                out.truncated = true; out.truncatedReason = "walk_timeout"; out.dropped = frontier.count; break
             }
             var next: [Item] = []
             var consumedAll = true
@@ -361,6 +370,7 @@ enum AXWalk {
             frontier = next
             if !consumedAll {
                 out.truncated = true
+                out.truncatedReason = out.truncatedReason ?? "scan_cap"
                 out.dropped = next.count
                 break
             }

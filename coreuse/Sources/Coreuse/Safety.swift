@@ -32,7 +32,7 @@ enum Safety {
             var prefixes = defaultDenyPrefixes
             if let text = try? String(contentsOfFile: path, encoding: .utf8) {
                 for line in text.split(separator: "\n") {
-                    let t = line.trimmingCharacters(in: .whitespaces)
+                    let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !t.isEmpty && !t.hasPrefix("#") { prefixes.append(t) }
                 }
             }
@@ -89,6 +89,10 @@ enum Audit {
     static func summary(tool: String, args: [String: Any]) -> [String: Any] {
         var s: [String: Any] = ["args_keys": Array(args.keys).sorted()]
         if tool == "type_text", let t = args["text"] as? String { s["chars"] = t.count }
+        if tool == "press_key" {
+            if let k = args["key"] as? String { s["key"] = k }
+            if let ks = args["keys"] as? [String] { s["keys"] = ks.prefix(10).map { $0 } }
+        }
         if tool == "set_value", let v = args["value"] {
             s["value_chars"] = (v as? String)?.count ?? -1
         }
@@ -124,9 +128,11 @@ enum Audit {
         if handle == nil {
             let dir = (path as NSString).deletingLastPathComponent
             if !dirEnsured {
-                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
-                                                         attributes: [.posixPermissions: 0o700])
-                dirEnsured = true
+                do {
+                    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                    dirEnsured = true
+                } catch { /* retry next record */ }
             }
             if !FileManager.default.fileExists(atPath: path) {
                 FileManager.default.createFile(atPath: path, contents: Data(), attributes: [.posixPermissions: 0o600])
@@ -134,6 +140,7 @@ enum Audit {
             handle = FileHandle(forWritingAtPath: path)
             _ = try? handle?.seekToEnd()
         }
+        _ = try? handle?.seekToEnd()
         try? handle?.write(contentsOf: Data(line.utf8))
     }
 }

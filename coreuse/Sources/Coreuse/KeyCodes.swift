@@ -35,13 +35,15 @@ enum KeyCodes {
 
     /// Parse e.g. "cmd+shift+t", "Return", "7". Returns nil for unknown tokens.
     static func parse(_ raw: String) -> (vk: UInt16, flags: CGEventFlags)? {
-        let parts = raw.split(separator: "+", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        let rawParts = raw.split(separator: "+", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        let parts = rawParts.map { $0.lowercased() }
         guard !parts.isEmpty, parts.count <= 5 else { return nil }
         var flags: CGEventFlags = []
         var keyToken: String? = nil
-        for p in parts {
+        var keyTokenRaw: String? = nil
+        for (pi, p) in parts.enumerated() {
             switch p {
             case "cmd", "command", "meta", "super": flags.insert(.maskCommand)
             case "ctrl", "control": flags.insert(.maskControl)
@@ -50,18 +52,35 @@ enum KeyCodes {
             default:
                 guard keyToken == nil else { return nil }
                 keyToken = p
+                keyTokenRaw = rawParts[pi]
             }
         }
         guard let tok = keyToken else { return nil }
         if tok.count == 1, let c = tok.first {
             if let vk = letters[c] ?? digits[c] ?? punct[c] {
                 var f = flags
-                if c.isUppercase { f.insert(.maskShift) }
+                // Uppercase detection must use the RAW token (parts are lowercased).
+                if (keyTokenRaw ?? "").contains(where: { $0.isUppercase }) { f.insert(.maskShift) }
                 return (vk, f)
             }
             return nil
         }
         if let vk = named[tok] { return (vk, flags) }
+        return nil
+    }
+
+    private static let shiftedSymbols: [Character: Character] = [
+        "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+        "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "~": "`",
+    ]
+
+    /// Map a character to (virtual keycode, needsShift) for stamped typing.
+    static func forCharacter(_ ch: Character) -> (vk: UInt16, shift: Bool)? {
+        if let v = letters[ch] ?? digits[ch] ?? punct[ch] { return (v, false) }
+        let lower = ch.lowercased()
+        if lower.count == 1, let lc = lower.first, ch.isUppercase,
+           let v = letters[lc] ?? digits[lc] ?? punct[lc] { return (v, true) }
+        if let base = shiftedSymbols[ch], let v = letters[base] ?? digits[base] ?? punct[base] { return (v, true) }
         return nil
     }
 

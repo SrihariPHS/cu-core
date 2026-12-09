@@ -44,16 +44,7 @@ enum Background {
         return axGetWindow(el, &w) == 0 ? w : 0
     }
 
-    private static var windowIDCache: [pid_t: (UInt32, Date)] = [:]
-
     static func focusedWindowID(_ pid: pid_t) -> UInt32 {
-        if let hit = windowIDCache[pid], Date().timeIntervalSince(hit.1) < 2.0 { return hit.0 }
-        let w = focusedWindowIDUncached(pid)
-        windowIDCache[pid] = (w, Date())
-        return w
-    }
-
-    private static func focusedWindowIDUncached(_ pid: pid_t) -> UInt32 {
         let a = AX.appElement(pid: pid)
         var target: AXUIElement? = nil
         if let v = AX.copyAttr(a, kAXFocusedWindowAttribute) {
