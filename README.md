@@ -34,15 +34,26 @@ cu-core cuts turns:
 
 ## Benchmark
 
-Calculator, 12345 × 6789, same Mac (M-series, macOS 27), warm servers, median of 5-7 runs:
+Measured on this Mac (2026-12-09), proper warm-protocol test — warm-up pass discarded,
+fresh restart, recorded pass, medians only. Same 10 long tasks for every server.
+Full tables, charts, methodology and filmed runs: [BENCHMARKS.md](BENCHMARKS.md).
 
-| | cu-core | Munim 0.17 | Cua Driver 0.73 | Peekaboo 4.9 |
-|---|---|---|---|---|
-| tool calls an agent needs | **2** | 13 | 13 | 13 |
-| task time | **87 ms** | 2,750 ms | 9,850 ms | 1,695 ms |
-| one click | **1.8 ms** (50 ms with change report) | 76 ms | 487 ms | reports failure even when it lands |
-| read Calculator UI | 16 ms, 1.3 KB | 10.5 ms, 2.2 KB | 15-18 ms, 5.7 KB | 34 ms, ~8 KB |
-| result readable without screenshot | yes | yes | yes | no |
+![Proper 3-way test — wall time per app](benchmarks-assets/wall-3way.png)
+
+| | aside (munim) | coreuse | agent-desktop |
+|---|---|---|---|
+| pass | 9/10 | **10/10** | 9/10 |
+| total wall (10 apps) | 177.1s* | 68.0s | **54.2s** |
+| snapshot median | 40ms | **33ms** | 245ms |
+| click median | 643ms | **264ms** | 523ms |
+| launch median | 340ms steady-state* | 2536ms | **1119ms** |
+
+\* Aside's total includes five 26–29s first-launch-per-app waits (server-internal;
+already-running retries take 18–47ms). Details, outliers and caveats:
+[BENCHMARKS.md](BENCHMARKS.md), [`verify-final/VERDICT_FINAL.md`](verify-final/VERDICT_FINAL.md).
+
+> The cu daemon's original micro-benchmarks vs Munim/Cua Driver/Peekaboo
+> (Calculator 12345×6789) predate this testing and were not re-verified here.
 
 ## Install
 
