@@ -149,7 +149,7 @@ enum Background {
             return try body()
         }
         moveKeyFocus(from: userPid, to: pid)
-        Thread.sleep(forTimeInterval: 0.01)
+        Thread.sleep(forTimeInterval: 0.005)
         defer { moveKeyFocus(from: pid, to: userPid) }
         return try body()
     }

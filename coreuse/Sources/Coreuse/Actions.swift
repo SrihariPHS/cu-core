@@ -51,7 +51,7 @@ func resolveTarget(_ a: [String: Any], session: SessionState) throws -> (String,
     } else {
         throw Err.invalidParams("match needs app/pid/bundle_id, or a prior get_app_state in this session to target its app.")
     }
-    var snapArgs: [String: Any] = ["max_elements": a.int("max_elements") ?? 800]
+    var snapArgs: [String: Any] = ["max_elements": a.int("max_elements") ?? 120]
     if !q.isEmpty { snapArgs["query"] = q }
     let snap = snapshotObject(session: session, app: app, a: snapArgs, forceFresh: true)
     let elems = (snap["elements"] as? [[String: Any]]) ?? []

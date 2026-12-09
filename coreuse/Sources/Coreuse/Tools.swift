@@ -210,11 +210,17 @@ func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
     let r = try AppLifecycle.launch(bundleId: isBundle ? appStr : nil,
                                     name: isBundle ? nil : (a.str("path") == nil ? appStr : nil),
                                     path: a.str("path"), waitSeconds: wait, activate: a.bool("activate"))
-    // Warm the snapshot cache now (cost lands in launch, not first state):
-    // munim's launch builds its tree observer-side during the launch wait,
-    // so its first get_app_state is a cache render. Mirror that here.
+    // Warm the snapshot cache ASYNC (munim builds its tree observer-side during
+    // the launch wait; we mirror that off the caller's thread so launch_app
+    // itself stays fast). snapshotObject is lock-serialized per session, so a
+    // state call issued immediately after launch queues behind the warm walk
+    // and then cache-hits.
     if wait > 0 {
-        _ = snapshotObject(session: sessionOf(a), app: r, a: ["max_elements": 800])
+        let sess = sessionOf(a)
+        let appCopy = r
+        DispatchQueue.global(qos: .utility).async {
+            _ = snapshotObject(session: sess, app: appCopy, a: ["max_elements": 800])
+        }
     }
     var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": r.isActive, "running": true]
     if let b = r.bundleId { o["bundle_id"] = b }
@@ -232,6 +238,7 @@ func handleActivateApp(_ a: [String: Any]) throws -> ToolOutcome {
 // MARK: - Observation
 
 func snapshotObject(session: SessionState, app: ResolvedApp, a: [String: Any], forceFresh: Bool = false) -> [String: Any] {
+    session.snapLock.lock(); defer { session.snapLock.unlock() }
     let maxElements = min(max(a.int("max_elements") ?? 800, 1), 5000)
     let maxDepth = min(max(a.int("max_depth") ?? 14, 1), 20)
     let prune = a.bool("prune_layout")
@@ -320,9 +327,9 @@ func appendReturnState(_ a: [String: Any], session: SessionState,
     let desc = AppLifecycle.describe(rna)
     var snapArgs: [String: Any] = ["max_elements": a["max_elements"] ?? 800]
     if let q = a.str("state_query") { snapArgs["query"] = q }
-    // Short settle so async UI can react (munim waits up to 2s; we default 200ms,
+    // Short settle so async UI can react (munim waits up to 2s; we default 80ms,
     // with up to 2 re-checks when a state_query is given and hasn't matched yet).
-    let settleMs = min(max(a.double("settle_ms") ?? 200, 0), 2000)
+    let settleMs = min(max(a.double("settle_ms") ?? 80, 0), 2000)
     if settleMs > 0 { Thread.sleep(forTimeInterval: settleMs / 1000.0) }
     var snap = snapshotObject(session: session, app: desc, a: snapArgs, forceFresh: true)
     if let q = a.str("state_query") {

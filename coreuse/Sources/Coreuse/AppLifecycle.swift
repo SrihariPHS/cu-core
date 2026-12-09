@@ -224,13 +224,12 @@ enum AppLifecycle {
             launchError = error
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + (waitSeconds == 0 ? 0.5 : waitSeconds + 2))
-        if let e = launchError {
-            throw ToolFailure("APP_NOT_FOUND", "Launch failed: \(e.localizedDescription)")
-        }
-        // Poll for the pid if the completion raced / returned nil app.
+        // Don't block on the LS completion callback (it fires late, when the
+        // app is fully ready); poll for pid+window instead and return at
+        // first window — agent-desktop-style launch latency.
+        _ = sem.wait(timeout: .now() + 0.3)
         let cachedBid = Bundle(url: appURL)?.bundleIdentifier
-        let deadline = Date().addingTimeInterval(max(waitSeconds, 0))
+        let deadline = Date().addingTimeInterval(max(waitSeconds, 0.3))
         while Date() < deadline {
             if launchedPid > 0, let a = runningApp(pid: launchedPid) {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
@@ -242,6 +241,9 @@ enum AppLifecycle {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
                 waitUntilResolvable(pid: a.processIdentifier, timeout: 2)
                 return describe(a)
+            }
+            if let e = launchError {
+                throw ToolFailure("APP_NOT_FOUND", "Launch failed: \(e.localizedDescription)")
             }
             if waitSeconds == 0 { break }
             Thread.sleep(forTimeInterval: 0.025)

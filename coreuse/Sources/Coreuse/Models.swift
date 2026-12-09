@@ -130,6 +130,9 @@ final class SessionState {
     var lastPid: pid_t = 0
     var lastBundleId: String? = nil
     var snapCache: [String: SnapCacheEntry] = [:]
+    /// Serializes snapshotObject (store replacement + walk + cache) so the
+    /// async launch warm-up can populate the cache off the caller's thread.
+    let snapLock = NSLock()
     var snapshotId: String { "\(lastPid)-\(generation)" }
 
     func replaceSnapshot(pid: pid_t, bundleId: String?) {
@@ -140,6 +143,7 @@ final class SessionState {
         lastBundleId = bundleId
     }
     func lookup(_ id: String) throws -> (AXUIElement, ElementMeta) {
+        snapLock.lock(); defer { snapLock.unlock() }
         guard let el = elements[id], let m = meta[id] else {
             throw ToolFailure("ELEMENT_STALE",
                 "Element id '\(id)' is not in the current snapshot. Call get_app_state again and use a fresh id — ids expire on every snapshot.",
