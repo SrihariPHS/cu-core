@@ -86,6 +86,13 @@ func strippedOccurrences(_ haystack: String, needle: String) -> Int {
     }
     return count
 }
+/// Strip trailing whitespace/newlines (scrollback padding after the
+/// prompt line must not defeat suffix comparison).
+func strippingTrailingWhitespace(_ s: String) -> String {
+    var t = Substring(s)
+    while let last = t.last, last.isWhitespace { t = t.dropLast() }
+    return String(t)
+}
 /// Append-field landing test: the same element's value must have CHANGED
 /// from `before` and CONTAIN the expected text (marks stripped; equals
 /// is subsumed by contains). Contains alone suffices for append-only
@@ -99,15 +106,23 @@ func typingLanded(beforeRaw: String?, beforeStripped: String?, want: String, cur
     guard curS.contains(want) else { return false }
     guard let beforeRaw else { return true }
     if current == beforeRaw { return false }
-    // Pure-append region (before is a prefix of current): landed text
-    // must be a SUFFIX of the stripped current — contains alone accepts
-    // transpositions whose characters still appear in order multiset
-    // but not sequence (cand22 space moved to before "123").
-    if current.hasPrefix(beforeRaw) {
-        return curS.hasSuffix(want)
+    let beforeS = beforeStripped ?? strippedForVerification(beforeRaw)
+    let curT = strippingTrailingWhitespace(curS)
+    let beforeT = strippingTrailingWhitespace(beforeS)
+    // New landing at the end (append / prompt-redraw growth): accept iff
+    // trailing-stripped after ends with expected and that ending is new
+    // (before did not already end with it, or occurrences increased).
+    // Redraw growth (delta > expected, cand23) passes; transpositions
+    // (cand22) fail hasSuffix. Pure-append without suffix landing is a
+    // garble/transposition — reject. Mid-text insertions fall through
+    // to the occurrence rule below.
+    if curT.hasSuffix(want) {
+        return !beforeT.hasSuffix(want)
+            || strippedOccurrences(curT, needle: want) > strippedOccurrences(beforeT, needle: want)
     }
-    if let beforeStripped, beforeStripped.contains(want) {
-        return strippedOccurrences(curS, needle: want) > strippedOccurrences(beforeStripped, needle: want)
+    if current.hasPrefix(beforeRaw) || curS.hasPrefix(beforeS) { return false }
+    if beforeS.contains(want) {
+        return strippedOccurrences(curS, needle: want) > strippedOccurrences(beforeS, needle: want)
     }
     return true
 }
@@ -2098,10 +2113,10 @@ func typeTextKeyWindowLadder(_ text: String, pid: pid_t, target: AXUIElement?, b
         if want.isEmpty { return true }
         for delay in [0.0, 0.03, 0.07] {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-            guard let cur = AX.valueString(target),
-                  typingLanded(beforeRaw: before, beforeStripped: beforeStripped, want: want, current: cur) else { continue }
-            if let before, cur.count - before.count != cumulativeText.count { continue }
-            return true
+            guard let cur = AX.valueString(target) else { continue }
+            if typingLanded(beforeRaw: before, beforeStripped: beforeStripped, want: want, current: cur) { return true }
+            if let before, cur.count - before.count == cumulativeText.count,
+               strippedForVerification(cur).contains(want) { return true }
         }
         return false
     }
