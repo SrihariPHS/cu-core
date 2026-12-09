@@ -65,7 +65,7 @@ enum MCPServer {
             stampOutcome(&outcome, session: serverState.session(sessionId))
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: name, args: args, ok: true, ms: ms)
-            if mutatingTools.contains(name), name != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(name), name != "launch_app" { clearSnapCachePreserving(serverState.session(sessionId), preserving: outcome.preservedSnapshots) }
             var content: [[String: Any]] = []
             var textObj = outcome.object
             if outcome.imageData != nil { textObj.merge(outcome.imageMeta) { _, new in new } }

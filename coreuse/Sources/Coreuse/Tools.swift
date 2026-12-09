@@ -227,7 +227,8 @@ func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
             _ = snapshotObject(session: sess, app: appCopy, a: ["max_elements": 800])
         }
     }
-    var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": r.isActive, "running": true]
+    var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": r.isActive, "running": true,
+                            "alreadyRunning": r.alreadyRunning, "windowSeen": r.windowSeen, "waitedMs": r.waitedMs]
     if let b = r.bundleId { o["bundle_id"] = b }
     return ToolOutcome(object: o)
 }
@@ -246,6 +247,18 @@ func handleActivateApp(_ a: [String: Any]) throws -> ToolOutcome {
 
 // MARK: - Observation
 
+/// Cache key for a snapshot of `pid` under args `a`. Shared by
+/// snapshotObject and return_state preservation so the preserved key
+/// always matches the key snapshotObject stored under.
+func snapCacheKey(pid: pid_t, a: [String: Any]) -> String {
+    let maxElements = min(max(a.int("max_elements") ?? 800, 1), 5000)
+    let maxDepth = min(max(a.int("max_depth") ?? 14, 1), 20)
+    let query0 = a.str("query")
+    let interactiveOnly = a.bool("interactive_only") || (query0 == nil && !a.bool("full"))
+    let rootIndex = a.int("window_index") ?? a.int("window") ?? -1
+    return "\(pid)|\(rootIndex)|\(query0 ?? "")|\(interactiveOnly)|\(a.bool("detailed"))|\(a.bool("prune_layout"))|\(maxElements)|\(maxDepth)"
+}
+
 func snapshotObject(session: SessionState, app: ResolvedApp, a: [String: Any], forceFresh: Bool = false) -> [String: Any] {
     session.snapLock.lock(); defer { session.snapLock.unlock() }
     let maxElements = min(max(a.int("max_elements") ?? 800, 1), 5000)
@@ -254,8 +267,7 @@ func snapshotObject(session: SessionState, app: ResolvedApp, a: [String: Any], f
     let query0 = a.str("query")
     // Interactive-only outline by default (munim parity); query or full=true override.
     let interactiveOnly = a.bool("interactive_only") || (query0 == nil && !a.bool("full"))
-    let rootIndex0 = a.int("window_index") ?? a.int("window")
-    let cacheKey = "\(app.pid)|\(rootIndex0 ?? -1)|\(query0 ?? "")|\(interactiveOnly)|\(a.bool("detailed"))|\(prune)|\(maxElements)|\(maxDepth)"
+    let cacheKey = snapCacheKey(pid: app.pid, a: a)
     // Snapshot cache (munim caches its tree via AX observers; we approximate
     // with a 4s TTL + invalidation on every mutating tool call).
     // return_state / match-resolution snapshots always pass forceFresh.
@@ -348,6 +360,57 @@ func stampOutcome(_ outcome: inout ToolOutcome, session: SessionState) {
     }
 }
 
+/// Conditional settle (replaces the fixed return_state sleep): poll a cheap
+/// AX fingerprint of `pid` every 20ms and return once two consecutive probes
+/// agree (the shallow tree — window count/titles/child counts plus the
+/// focused element — unchanged over ~40ms), or when the budget expires.
+/// Indeterminate probes (AX unreadable) never count as settled, so an
+/// explicit settle_ms still waits out its budget in that case. The session
+/// generation is sampled too: a snapshot landing during settle (e.g. the
+/// async launch warm-up) resets stability. Budget semantics unchanged:
+/// settle_ms is a cap (default 80ms, max 2000ms), no longer a fixed sleep.
+/// This is a shallow probe, not a walk: deep changes leaving windows/focus
+/// untouched can still settle early — the state_query retries in
+/// appendReturnState remain the guard for "wait until X appears".
+func conditionalSettle(pid: pid_t, session: SessionState, settleMs: Double) {
+    guard settleMs > 0 else { return }
+    let deadline = Date().addingTimeInterval(settleMs / 1000.0)
+    func fingerprint() -> String? {
+        let appEl = AX.appElement(pid: pid)
+        guard let raw = AX.copyAttr(appEl, kAXWindowsAttribute) else { return nil }
+        let wins = AX.elements(raw)
+        var parts = ["w\(wins.count)"]
+        for w in wins.prefix(8) {
+            parts.append(AX.str(w, kAXTitleAttribute) ?? "")
+            parts.append("c\(AX.children(w).count)")
+        }
+        if let f = AX.focusedElement(pid: pid) {
+            let v = AX.valueString(f) ?? ""
+            parts.append(AX.str(f, kAXRoleAttribute) ?? "")
+            parts.append("v\(v.count):\(v.prefix(200))")
+        }
+        return parts.joined(separator: "|")
+    }
+    var prev = fingerprint()
+    var prevGen = session.generation
+    var stable = 0
+    while Date() < deadline {
+        let remaining = deadline.timeIntervalSinceNow
+        if remaining <= 0 { break }
+        Thread.sleep(forTimeInterval: min(0.02, remaining))
+        let gen = session.generation
+        let cur = fingerprint()
+        if gen == prevGen, let cur = cur, cur == prev {
+            stable += 1
+            if stable >= 2 { return }
+        } else {
+            stable = 0
+        }
+        prev = cur
+        prevGen = gen
+    }
+}
+
 /// munim-style return_state: fresh snapshot of `pid` stored under "state".
 func appendReturnState(_ a: [String: Any], session: SessionState,
                        into outcome: inout ToolOutcome, pid: pid_t, bundleId: String?) {
@@ -356,10 +419,11 @@ func appendReturnState(_ a: [String: Any], session: SessionState,
     let desc = AppLifecycle.describe(rna)
     var snapArgs: [String: Any] = ["max_elements": a["max_elements"] ?? 800]
     if let q = a.str("state_query") { snapArgs["query"] = q }
-    // Short settle so async UI can react (munim waits up to 2s; we default 80ms,
-    // with up to 2 re-checks when a state_query is given and hasn't matched yet).
+    // Conditional settle so async UI can react (munim waits up to 2s; we
+    // default to an 80ms budget, poll-probed by conditionalSettle, with up
+    // to 2 re-checks when a state_query is given and hasn't matched yet).
     let settleMs = min(max(a.double("settle_ms") ?? 80, 0), 2000)
-    if settleMs > 0 { Thread.sleep(forTimeInterval: settleMs / 1000.0) }
+    conditionalSettle(pid: desc.pid, session: session, settleMs: settleMs)
     var snap = snapshotObject(session: session, app: desc, a: snapArgs, forceFresh: true)
     if let q = a.str("state_query") {
         func contains(_ snap: [String: Any]) -> Bool {
@@ -377,6 +441,17 @@ func appendReturnState(_ a: [String: Any], session: SessionState,
             snap = snapshotObject(session: session, app: desc, a: snapArgs, forceFresh: true)
         }
     }
+    // Preserve this post-action snapshot across the mutating-cache clear
+    // that dispatch performs after this handler returns (MCPServer /
+    // run_steps), generation-pinned: snapshotObject's hit check still
+    // requires entry.generation == session.generation, and a later
+    // mutating call without return_state clears without reinserting.
+    let key = snapCacheKey(pid: desc.pid, a: snapArgs)
+    session.snapLock.lock()
+    if let entry = session.snapCache[key], entry.generation == session.generation {
+        outcome.preservedSnapshots = [(key: key, entry: entry)]
+    }
+    session.snapLock.unlock()
     outcome.object["state"] = snap
     _ = bundleId
 }
@@ -487,7 +562,7 @@ func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
             stampOutcome(&outcome, session: serverState.session(sessionId))
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: true, ms: ms)
-            if mutatingTools.contains(tool), tool != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(tool), tool != "launch_app" { clearSnapCachePreserving(serverState.session(sessionId), preserving: outcome.preservedSnapshots) }
             var r: [String: Any] = ["index": i, "tool": tool, "ok": true, "result": outcome.object]
             if outcome.imageData != nil {
                 r["result"] = ["image_omitted_in_run_steps": true, "meta": outcome.imageMeta]
@@ -513,12 +588,26 @@ func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
     }
     var o: [String: Any] = ["results": results, "completed_steps": completed, "total_steps": steps.count]
     let session = serverState.session(sessionId)
+    var preservedTop: PreservedSnapshots = []
     if a.bool("return_state"), session.lastPid > 0,
        let rna = AppLifecycle.runningApp(pid: session.lastPid), completed > 0 {
         var snapArgs: [String: Any] = ["max_elements": a["max_elements"] ?? 1000]
         if let q = a.str("state_query") { snapArgs["query"] = q }
-        o["state"] = snapshotObject(session: session, app: AppLifecycle.describe(rna), a: snapArgs, forceFresh: true)
+        // Same conditional settle as appendReturnState (was: snapshot with
+        // no settle at all, inconsistent with single-tool return_state).
+        let settleMs = min(max(a.double("settle_ms") ?? 80, 0), 2000)
+        conditionalSettle(pid: session.lastPid, session: session, settleMs: settleMs)
+        let desc = AppLifecycle.describe(rna)
+        o["state"] = snapshotObject(session: session, app: desc, a: snapArgs, forceFresh: true)
+        let key = snapCacheKey(pid: desc.pid, a: snapArgs)
+        session.snapLock.lock()
+        if let entry = session.snapCache[key], entry.generation == session.generation {
+            preservedTop = [(key: key, entry: entry)]
+        }
+        session.snapLock.unlock()
     }
     if session.generation > 0 { o["snapshot_id"] = session.snapshotId }
-    return ToolOutcome(object: o)
+    var topOutcome = ToolOutcome(object: o)
+    topOutcome.preservedSnapshots = preservedTop
+    return topOutcome
 }

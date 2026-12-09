@@ -9,6 +9,8 @@ struct ResolvedApp {
     var isActive: Bool
     var isHidden: Bool
     var alreadyRunning: Bool = false
+    var windowSeen: Bool = false   // a CG window was seen during the launch wait (waitSeconds>0 paths)
+    var waitedMs: Int = 0          // wall time spent inside launch() until return
 }
 
 enum AppLifecycle {
@@ -148,21 +150,25 @@ enum AppLifecycle {
     }
 
     /// Launch by bundle id / name / absolute .app path. Never via shell.
-    static func waitForFirstWindow(pid: pid_t, timeout: Double) {
+    /// Returns true iff a layer-0 CG window owned by `pid` was seen before
+    /// the timeout (false on timeout or when timeout <= 0, without probing).
+    @discardableResult
+    static func waitForFirstWindow(pid: pid_t, timeout: Double) -> Bool {
         // CGWindowList presence (no AX round-trip to a still-starting app):
         // agent-desktop-style early return at first window.
-        guard timeout > 0 else { return }
+        guard timeout > 0 else { return false }
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
                 for info in infos {
                     let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
                     let owner = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1
-                    if layer == 0 && owner == pid { return }
+                    if layer == 0 && owner == pid { return true }
                 }
             }
             Thread.sleep(forTimeInterval: 0.025)
         }
+        return false
     }
 
     static func waitUntilResolvable(pid: pid_t, timeout: Double) {
@@ -175,6 +181,8 @@ enum AppLifecycle {
     }
 
     static func launch(bundleId: String?, name: String?, path: String?, waitSeconds: Double, activate: Bool = false, allowDenied: Bool = false) throws -> ResolvedApp {
+        let launchStart = Date()
+        func waitedMs() -> Int { Int(Date().timeIntervalSince(launchStart) * 1000) }
         let ws = NSWorkspace.shared
         var url: URL? = nil
         if let path {
@@ -230,10 +238,11 @@ enum AppLifecycle {
         // Already running? (match by bundle id of the resolved URL)
         if let bid = resolvedBid,
            let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
+            var seen = false
             if waitSeconds > 0 {
-                waitForFirstWindow(pid: existing.processIdentifier, timeout: min(waitSeconds, 3))
+                seen = waitForFirstWindow(pid: existing.processIdentifier, timeout: min(waitSeconds, 3))
             }
-            var d = describe(existing); d.alreadyRunning = true; return d
+            var d = describe(existing); d.alreadyRunning = true; d.windowSeen = seen; d.waitedMs = waitedMs(); return d
         }
 
         let config = NSWorkspace.OpenConfiguration()
@@ -263,13 +272,13 @@ enum AppLifecycle {
         while Date() < deadline {
             let (launchedPid, launchError) = snapshotBox()
             if launchedPid > 0, let a = runningApp(pid: launchedPid) {
-                waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
-                return describe(a)
+                let seen = waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
+                var d = describe(a); d.windowSeen = seen; d.waitedMs = waitedMs(); return d
             }
             if let bid = cachedBid,
                let a = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
-                waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
-                return describe(a)
+                let seen = waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
+                var d = describe(a); d.windowSeen = seen; d.waitedMs = waitedMs(); return d
             }
             if let e = launchError {
                 throw ToolFailure("APP_NOT_FOUND", "Launch failed: \(e.localizedDescription)")
@@ -278,12 +287,15 @@ enum AppLifecycle {
             Thread.sleep(forTimeInterval: 0.025)
         }
         let (finalPid, _) = snapshotBox()
-        if finalPid > 0, let a = runningApp(pid: finalPid) { return describe(a) }
+        if finalPid > 0, let a = runningApp(pid: finalPid) {
+            var d = describe(a); d.waitedMs = waitedMs(); return d
+        }
         if waitSeconds == 0 {
             throw ToolFailure("LAUNCH_STARTED",
                 "Launch initiated but the app is not ready yet (pid=\(snapshotBox().0)). Poll list_apps/get_app_state instead of relaunching.",
-                details: ["pid": Int(snapshotBox().0)])
+                details: ["pid": Int(snapshotBox().0), "waitedMs": waitedMs(), "windowSeen": false])
         }
-        throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(snapshotBox().0)).")
+        throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(snapshotBox().0)).",
+                          details: ["pid": Int(snapshotBox().0), "waitedMs": waitedMs(), "windowSeen": false])
     }
 }

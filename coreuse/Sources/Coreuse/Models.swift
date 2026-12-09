@@ -43,6 +43,9 @@ struct ToolOutcome {
     var imageData: Data? = nil          // PNG or JPEG bytes
     var imageMime: String = "image/png"
     var imageMeta: [String: Any] = [:]  // merged into the text block alongside the image
+    // Post-action return_state snapshot entries to reinsert after this
+    // call's mutating-cache invalidation (see clearSnapCachePreserving).
+    var preservedSnapshots: PreservedSnapshots = []
 }
 
 // MARK: - JSON helpers
@@ -124,9 +127,25 @@ let mutatingTools: Set<String> = ["click", "right_click", "hover", "drag", "scro
                                   "set_value", "select_text", "type_text", "press_key",
                                   "activate_app", "launch_app", "close_window"]
 
-func clearSnapCache(_ s: SessionState) {
+/// Cache entries captured post-action (return_state snapshots) that must
+/// survive the invalidation their own mutating call triggers. Entries are
+/// reinserted only when their generation still matches the session's, so
+/// element targeting stays fail-closed: a later snapshot bumps generation
+/// and any carried entry then misses instead of resurrecting stale ids.
+/// A subsequent mutating call without return_state carries no entries, so
+/// its clear wipes the preserved entry like any other.
+typealias PreservedSnapshots = [(key: String, entry: SnapCacheEntry)]
+
+func clearSnapCachePreserving(_ s: SessionState, preserving preserved: PreservedSnapshots) {
     s.snapLock.lock(); defer { s.snapLock.unlock() }
     s.snapCache.removeAll()
+    for p in preserved where p.entry.generation == s.generation {
+        s.snapCache[p.key] = p.entry
+    }
+}
+
+func clearSnapCache(_ s: SessionState) {
+    clearSnapCachePreserving(s, preserving: [])
 }
 
 /// Live secure check for an element (role is sufficient evidence; subrole may
