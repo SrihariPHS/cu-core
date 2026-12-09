@@ -1208,6 +1208,46 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
 
 // MARK: - type_text
 
+/// Send text to a background pid as window-stamped unicode batches
+/// (<=20 UTF-16 units, surrogate-safe) for use inside a key-window
+/// session. Replaces per-char vk-only stamped typing on this path:
+/// per-char events forced target-side layout translation (chars="")
+/// and discarded pressKeyStamped failures, so a transient window-id
+/// lookup failure silently dropped a character. Batch unicode posts
+/// the exact characters; a failed stamp falls back to plain unicode
+/// posting for that chunk instead of dropping it.
+func typeTextStampedUnicode(_ text: String, pid: pid_t) {
+    func sendChunk(_ chunk: String) {
+        if EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chunk) { return }
+        EventPoster.typeUnicode(chunk, pid: pid)
+    }
+    func sendSegment(_ segment: String) {
+        var chunk = ""
+        var chunkUnits = 0
+        for ch in segment {
+            let cost = String(ch).utf16.count
+            if chunkUnits + cost > 20, !chunk.isEmpty {
+                sendChunk(chunk)
+                Thread.sleep(forTimeInterval: 0.002)
+                chunk = ""
+                chunkUnits = 0
+            }
+            chunk.append(ch)
+            chunkUnits += cost
+        }
+        if !chunk.isEmpty { sendChunk(chunk) }
+    }
+    let segments = text.split(separator: "\n", omittingEmptySubsequences: false)
+    for (idx, seg) in segments.enumerated() {
+        if idx > 0 {
+            if !EventPoster.pressKeyStamped(vk: 36, flags: [], pid: pid, chars: "\r") {
+                EventPoster.pressKey(vk: 36, flags: [], pid: pid)
+            }
+        }
+        sendSegment(String(seg))
+    }
+}
+
 func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
     try requireAX()
     let session = sessionOf(a)
@@ -1279,7 +1319,19 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
         let beforeVal = insertTarget.flatMap { AX.valueString($0) }
         Background.withKeyWindow(pid) {
             if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
-            EventPoster.typeKeysStamped(text, pid: pid)
+            // Stamp+focus settle before the first character: withKeyWindow's
+            // SkyLight records get only 5ms (Background.swift:143) before
+            // this closure runs, and the AX focus set needs IPC time too —
+            // under load the first event can beat both and drop. Poll the
+            // focused-element verification (min 50ms, cap 150ms) instead.
+            let settleDeadline = Date().addingTimeInterval(0.15)
+            while Date() < settleDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+                if let insertTarget {
+                    if sliderIsFocused(insertTarget, pid: pid) { break }
+                } else if Background.focusedWindowID(pid) > 0 { break }
+            }
+            typeTextStampedUnicode(text, pid: pid)
         }
         via = "key-window"
         if let insertTarget {
