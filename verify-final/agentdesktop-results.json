@@ -1,0 +1,1324 @@
+{
+  "server": "agent-desktop",
+  "binary": "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop",
+  "version": "1.4.0",
+  "protocol": "warmup+restart+recorded",
+  "revision_note": "rev3: micro launch activate=True removed (rev1 micro invalid: activate launch ok=False, Calculator/TextEdit never started); micro (v) desktop_type now does untimed desktop_focus prep (rev2 type reps were POLICY_DENIED fast fails: TypeText action appears only after focus). Superseded: rev1 under verify-final/superseded-run2/, rev2 under verify-final/superseded-run3/.",
+  "generated_at": "2026-12-09T06:55:53.687530+00:00",
+  "phase": "micro",
+  "server_info": {
+    "name": "agent-desktop",
+    "version": "1.4.0",
+    "protocolVersion": "2024-11-05",
+    "binary": "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"
+  },
+  "handshakes": [
+    {
+      "pid": 10259,
+      "handshake_ms": 10.6,
+      "tools": 75,
+      "at": "2026-12-09T06:53:17.053603+00:00"
+    },
+    {
+      "pid": 10619,
+      "handshake_ms": 9.2,
+      "tools": 75,
+      "at": "2026-12-09T06:54:18.952677+00:00"
+    }
+  ],
+  "tools": {
+    "count": 75,
+    "names": [
+      "desktop_snapshot",
+      "desktop_find",
+      "desktop_screenshot",
+      "desktop_get",
+      "desktop_is",
+      "desktop_click",
+      "desktop_double_click",
+      "desktop_triple_click",
+      "desktop_right_click",
+      "desktop_type",
+      "desktop_set_value",
+      "desktop_clear",
+      "desktop_focus",
+      "desktop_select",
+      "desktop_toggle",
+      "desktop_check",
+      "desktop_uncheck",
+      "desktop_expand",
+      "desktop_collapse",
+      "desktop_scroll",
+      "desktop_scroll_to",
+      "desktop_press",
+      "desktop_key_down",
+      "desktop_key_up",
+      "desktop_hover",
+      "desktop_drag",
+      "desktop_mouse_move",
+      "desktop_mouse_click",
+      "desktop_mouse_down",
+      "desktop_mouse_up",
+      "desktop_mouse_wheel",
+      "desktop_launch",
+      "desktop_close_app",
+      "desktop_list_windows",
+      "desktop_list_displays",
+      "desktop_list_apps",
+      "desktop_focus_window",
+      "desktop_resize_window",
+      "desktop_move_window",
+      "desktop_minimize",
+      "desktop_maximize",
+      "desktop_restore",
+      "desktop_list_surfaces",
+      "desktop_open_system_surface",
+      "desktop_list_notifications",
+      "desktop_dismiss_notification",
+      "desktop_dismiss_all_notifications",
+      "desktop_notification_action",
+      "desktop_clipboard_get",
+      "desktop_clipboard_set",
+      "desktop_clipboard_clear",
+      "desktop_wait",
+      "desktop_status",
+      "desktop_permissions",
+      "desktop_version",
+      "desktop_batch",
+      "desktop_skills_list",
+      "desktop_skills_get",
+      "desktop_skills_path",
+      "desktop_session_start",
+      "desktop_session_end",
+      "desktop_session_list",
+      "desktop_session_gc",
+      "desktop_cursor_overlay_enable",
+      "desktop_cursor_overlay_disable",
+      "desktop_trace_show",
+      "desktop_trace_export",
+      "desktop_sandbox_install",
+      "desktop_sandbox_create",
+      "desktop_sandbox_start",
+      "desktop_sandbox_stop",
+      "desktop_sandbox_status",
+      "desktop_sandbox_list",
+      "desktop_sandbox_rm",
+      "desktop_sandbox_exec"
+    ],
+    "hover_available": true,
+    "press_available": true,
+    "batch_available": true,
+    "set_value_available": true
+  },
+  "warmup_notes": [
+    {
+      "name": "Calculator",
+      "pass": true,
+      "detail": "launch ok=True; refs={'7': '@sp2p0scpb6nr1:e7', 'Add': '@sp2p0scpb6nr1:e18', '8': '@sp2p0scpb6nr1:e8', 'Equals': '@sp2p0scpb6nr1:e22'}; batch ok=True completed=4/4 elapsed_ms=1254 all_entries_ok=True err=; display statictexts=['7+8', '15'] has15=True; close_app ok=True"
+    },
+    {
+      "name": "TextEdit",
+      "pass": true,
+      "detail": "marker=final-GElD; launch ok=True ; initial window title='Open'; press cmd+n ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"message\": \"The target appl; New Document button click ok=True err=; doc field ref=@s25n6ft84qakub:e97 role=textfield actions=['Click', 'RightClick', 'SetValue', 'SetFocus']; marker verified in fresh snapshot; close_app ok=True; post-close snapshot APP_NOT_FOUND (process exited, no save dialog)"
+    },
+    {
+      "name": "Finder",
+      "pass": true,
+      "detail": "launch ok=True data={\"command\": \"launch\", \"data\": {\"app\": \"Finder\", \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"pid\": 89381, \"process_instance\": \"macos-proc-v1:1796795241:668600\"}, \"ok\": true, \"version\": \"2.7\", \"_mcp_is_error\": false, \"_ms\": 680.3}; list_windows ok=True count=2 titles=['Recent', 'motomirror']; scoped window_id=w-8592; unscoped snapshot ok=False code=AMBIGUOUS_TARGET; scoped snapshot ok=True code=None; desktop_hover('back') ok=False code=POLICY_DENIED retry=safe snippet={\"command\": \"hover\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"effect\": \"cursor_move\"}, \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"message\": \"hover moves the pointer, which the interaction policy does not allow\", \"recovery\"; second scoped snapshot ok=True; close_app attempt ok=False code=INVALID_ARGS (Finder is a protected system process; not closed)"
+    },
+    {
+      "name": "Safari",
+      "pass": true,
+      "detail": "launch ok=True; address field ref=@s13zwnoki21csn:e32 name='smart search field' role=textfield; set_value ok=True code=None; press return ok=True code=None; poll0: 'Example' found: 'School — Example Domain SafariWindow?IsSecure=true&UUID=2AEE5F1F-71D3-4F38-B446-386D7899AD86'; example_verified=True; close_app ok=True"
+    },
+    {
+      "name": "Terminal",
+      "pass": true,
+      "detail": "launch ok=True; windows=1; shell ref=@s2tpp93eczeli:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=18/18 elapsed_ms=1813; marker_verified=True shell_tail='Last login: Wed Dec  9 17:51:36 on ttys002\\nYou have new mail.\\nsrihari@Sriharis-Mac-mini ~ % echo final-marker\\nfinal-marker\\nsrihari@Sriharis-Mac-mini ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=17/17; close_app ok=True"
+    },
+    {
+      "name": "Calendar",
+      "pass": true,
+      "detail": "launch ok=True; Today click ok=True err=; verify snapshot ok=True; windows=1; close_app ok=True"
+    },
+    {
+      "name": "Clock",
+      "pass": true,
+      "detail": "launch ok=True; World Clock node ref=@s2wvpb1c4o7hw4:e12 value='1' role=radiobutton; click ok=True err=; verify snapshot ok=True; World Clock value after='1'; close_app ok=True"
+    },
+    {
+      "name": "Dictionary",
+      "pass": true,
+      "detail": "launch ok=True; search field ref=@s35jyrtwgf0g12:e48 role=textfield initial_value='apple'; set_value ok=True code=None; press return ok=True code=None; apple_verified=True evidence=[\"webarea name='apple'\", 'used in names of unrelated fruits or other plant growths that resemble apples in some way, e.g. custard apple, oak apple. used in names of u'] snapshot_ok=True; close_app ok=True"
+    },
+    {
+      "name": "System Settings",
+      "pass": true,
+      "detail": "launch ok=True; snapshot ok=True code=None; windows=2 titles=['Screen & System Audio Recording', 'Open']; snapshot nodes=329; close_app ok=False code=ACTION_FAILED"
+    },
+    {
+      "name": "Reminders",
+      "pass": false,
+      "detail": "launch ok=True; Today node='Today, 0 reminders, Selected' actions=['RightClick']; direct Today button click ok=False code=POLICY_DENIED message='Target is not actionable: supported_action (direct semantic delivery is unavailable and physical fallback is denied)' {\"command\": \"click\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"stable\", \"stability\": {\"samples\": 1, \"span_ms\": 0}, \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"supported_action\", \"reason\": \"direct semantic delivery is unavailable and physical fallback is denied\", \"status\": \"fail\"}, {\"check\": \"policy\", \"status\": \"pass\"}], \"observed_bounds_hash\": 10375484718597608314}, \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"message\": \"Target is not actionable: supported_action; clickable ancestors=[('cell', '@s11e22beis5pxa:e4'), ('treeitem', '@s11e22beis5pxa:e3'), ('outline', '@s11e22beis5pxa:e2')]; ancestor click ok=False code=ACTION_FAILED message='Selection was delivered but its effect could not be verified' {\"command\": \"click\", \"error\": {\"code\": \"ACTION_FAILED\", \"disposition\": {\"delivery\": \"delivered_unverified\", \"retry\": \"unsafe\"}, \"message\": \"Selection was delivered but its effect could not be verified\", \"suggestion\": \"Inspect the selection before deciding whether to act again.\"}, \"ok\": false, \"version\": \"2.7\", \"_mcp_is_error\": true, \"_ms\": 676.8}; verify snapshot ok=True Today after='Today, 0 reminders, Selected' clicked=False last_err={\"command\": \"click\", \"error\": {\"code\": \"ACTION_FAILED\", \"disposition\": {\"delivery\": \"delivered_unverified\", \"retry\": \"unsafe\"}, \"message\": \"Selection was delivered but its effect could not be verified\", \"suggestion\": \"Inspect the selection before deciding whether to act again.\"}, \"ok\": false, \"version\": \"2.7\", \"_mcp_is_error\": true, \"_ms\": 676.8}; close_app ok=True"
+    }
+  ],
+  "apps": [
+    {
+      "name": "Calculator",
+      "pass": true,
+      "detail": "launch ok=True; refs={'7': '@s1hagsa2pv9h3u:e7', 'Add': '@s1hagsa2pv9h3u:e18', '8': '@s1hagsa2pv9h3u:e8', 'Equals': '@s1hagsa2pv9h3u:e22'}; batch ok=True completed=4/4 elapsed_ms=1259 all_entries_ok=True err=; display statictexts=['7+8', '15'] has15=True; close_app ok=True",
+      "wall_ms": 6252,
+      "calls": 5,
+      "mechanisms": [
+        "desktop_snapshot(interactive_only) refs -> desktop_batch[{click 7,click Add,click 8,click Equals}]"
+      ]
+    },
+    {
+      "name": "TextEdit",
+      "pass": true,
+      "detail": "marker=final-GElD; launch ok=True ; initial window title='Open'; press cmd+n ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"message\": \"The target appl; New Document button click ok=True err=; doc field ref=@s3oz7t242gar63:e2 role=textfield actions=['RightClick', 'SetValue', 'SetFocus', 'TypeText']; marker verified in fresh snapshot; close_app ok=True; post-close snapshot APP_NOT_FOUND (process exited, no save dialog)",
+      "wall_ms": 9053,
+      "calls": 10,
+      "mechanisms": [
+        "desktop_press cmd+n attempted: ok=False code=ACTION_FAILED retry=safe",
+        "fallback: click 'New Document' button in Open picker (preferred role=button over image; fresh snapshot on STALE_REF)",
+        "desktop_set_value on document textfield"
+      ]
+    },
+    {
+      "name": "Finder",
+      "pass": true,
+      "detail": "launch ok=True data={\"command\": \"launch\", \"data\": {\"app\": \"Finder\", \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"pid\": 89381, \"process_instance\": \"macos-proc-v1:1796795241:668600\"}, \"ok\": true, \"version\": \"2.7\", \"_mcp_is_error\": false, \"_ms\": 684.1}; list_windows ok=True count=2 titles=['Recent', 'motomirror']; scoped window_id=w-8592; unscoped snapshot ok=False code=AMBIGUOUS_TARGET; scoped snapshot ok=True code=None; desktop_hover('back') ok=False code=POLICY_DENIED retry=safe snippet={\"command\": \"hover\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"effect\": \"cursor_move\"}, \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"message\": \"hover moves the pointer, which the interaction policy does not allow\", \"recovery\"; second scoped snapshot ok=True; close_app attempt ok=False code=INVALID_ARGS (Finder is a protected system process; not closed)",
+      "wall_ms": 1772,
+      "calls": 7,
+      "mechanisms": [
+        "desktop_snapshot window_id-scoped (unscoped is AMBIGUOUS_TARGET with >1 Finder window)",
+        "hover tool exists but requires --headed in headless mode (see detail); recorded, not faked",
+        "no Finder quit (protected process); windows read via list_windows + window_id-scoped snapshots"
+      ]
+    },
+    {
+      "name": "Safari",
+      "pass": true,
+      "detail": "launch ok=True; address field ref=@somhlunb8ub4j:e32 name='smart search field' role=textfield; set_value ok=True code=None; press return ok=True code=None; poll0: 'Example' found: 'School — Example Domain SafariWindow?IsSecure=true&UUID=C535EC99-25E4-4391-A06F-D3F1E78B18AB'; example_verified=True; close_app ok=True",
+      "wall_ms": 6669,
+      "calls": 6,
+      "mechanisms": [
+        "desktop_set_value on Safari smart search field (cmd+l chord avoided: modifier chords to background apps fail process_focus by design)",
+        "desktop_press return (non-modifier; AXConfirm)"
+      ]
+    },
+    {
+      "name": "Terminal",
+      "pass": true,
+      "detail": "launch ok=True; windows=1; shell ref=@s33ojzxb3s8w2x:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=18/18 elapsed_ms=1685; marker_verified=True shell_tail='Last login: Wed Dec  9 17:53:45 on ttys002\\nYou have new mail.\\nsrihari@Sriharis-Mac-mini ~ % echo final-marker\\nfinal-marker\\nsrihari@Sriharis-Mac-mini ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=17/17; close_app ok=True",
+      "wall_ms": 7635,
+      "calls": 9,
+      "mechanisms": [
+        "desktop_press ctrl+c attempted: ok=False code=ACTION_FAILED (background_chord/process_focus)",
+        "desktop_type on shell ref attempted: ok=False code=POLICY_DENIED",
+        "desktop_set_value on shell ref attempted: ok=False code=ACTION_NOT_SUPPORTED",
+        "desktop_batch[press x18 chars + press return] (CGEventPostToPid to Terminal pid, background-safe)"
+      ]
+    },
+    {
+      "name": "Calendar",
+      "pass": true,
+      "detail": "launch ok=True; Today click ok=True err=; verify snapshot ok=True; windows=1; close_app ok=True",
+      "wall_ms": 6230,
+      "calls": 6,
+      "mechanisms": [
+        "fresh snapshot + desktop_click 'Today' button"
+      ]
+    },
+    {
+      "name": "Clock",
+      "pass": true,
+      "detail": "launch ok=True; World Clock node ref=@s3pa1hf7h6dq1e:e12 value='1' role=radiobutton; click ok=True err=; verify snapshot ok=True; World Clock value after='1'; close_app ok=True",
+      "wall_ms": 5450,
+      "calls": 5,
+      "mechanisms": [
+        "fresh snapshot + desktop_click 'World Clock' radiobutton"
+      ]
+    },
+    {
+      "name": "Dictionary",
+      "pass": true,
+      "detail": "launch ok=True; search field ref=@s10mpx1hfowp6j:e48 role=textfield initial_value='apple'; set_value ok=True code=None; press return ok=True code=None; apple_verified=True evidence=[\"webarea name='apple'\", 'used in names of unrelated fruits or other plant growths that resemble apples in some way, e.g. custard apple, oak apple. used in names of u'] snapshot_ok=True; close_app ok=True",
+      "wall_ms": 5498,
+      "calls": 6,
+      "mechanisms": [
+        "desktop_set_value(search field, 'apple')",
+        "desktop_press return (non-modifier)"
+      ]
+    },
+    {
+      "name": "System Settings",
+      "pass": true,
+      "detail": "launch ok=True; snapshot ok=True code=None; windows=2 titles=['Screen & System Audio Recording', 'Open']; snapshot nodes=329; close_app ok=False code=ACTION_FAILED",
+      "wall_ms": 2190,
+      "calls": 4,
+      "mechanisms": [
+        "desktop_launch + desktop_list_windows + desktop_snapshot (read-only; no clicks/changes)",
+        "desktop_close_app graceful (read-only session in System Settings; nothing changed)"
+      ]
+    },
+    {
+      "name": "Reminders",
+      "pass": false,
+      "detail": "launch ok=True; Today node='Today, 0 reminders, Selected' actions=['RightClick']; direct Today button click ok=False code=POLICY_DENIED message='Target is not actionable: supported_action (direct semantic delivery is unavailable and physical fallback is denied)' {\"command\": \"click\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"stable\", \"stability\": {\"samples\": 1, \"span_ms\": 0}, \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"supported_action\", \"reason\": \"direct semantic delivery is unavailable and physical fallback is denied\", \"status\": \"fail\"}, {\"check\": \"policy\", \"status\": \"pass\"}], \"observed_bounds_hash\": 10375484718597608314}, \"disposition\": {\"delivery\": \"not_delivered\", \"retry\": \"safe\"}, \"message\": \"Target is not actionable: supported_action; clickable ancestors=[('cell', '@s2p3x9uzi8gy4m:e4'), ('treeitem', '@s2p3x9uzi8gy4m:e3'), ('outline', '@s2p3x9uzi8gy4m:e2')]; ancestor click ok=False code=ACTION_FAILED message='Selection was delivered but its effect could not be verified' {\"command\": \"click\", \"error\": {\"code\": \"ACTION_FAILED\", \"disposition\": {\"delivery\": \"delivered_unverified\", \"retry\": \"unsafe\"}, \"message\": \"Selection was delivered but its effect could not be verified\", \"suggestion\": \"Inspect the selection before deciding whether to act again.\"}, \"ok\": false, \"version\": \"2.7\", \"_mcp_is_error\": true, \"_ms\": 677.0}; verify snapshot ok=True Today after='Today, 0 reminders, Selected' clicked=False last_err={\"command\": \"click\", \"error\": {\"code\": \"ACTION_FAILED\", \"disposition\": {\"delivery\": \"delivered_unverified\", \"retry\": \"unsafe\"}, \"message\": \"Selection was delivered but its effect could not be verified\", \"suggestion\": \"Inspect the selection before deciding whether to act again.\"}, \"ok\": false, \"version\": \"2.7\", \"_mcp_is_error\": true, \"_ms\": 677.0}; close_app ok=True",
+      "wall_ms": 3472,
+      "calls": 6,
+      "mechanisms": [
+        "fresh snapshot + desktop_click Today button (attempted first)",
+        "fallback desktop_click nearest clickable ancestor (cell @s2p3x9uzi8gy4m:e4, Today row cell)"
+      ]
+    }
+  ],
+  "totals": {
+    "pass_count": 9,
+    "total": 10,
+    "total_wall_ms": 54221,
+    "total_calls": 64,
+    "outliers_count": 0,
+    "outliers_unexplained": 0,
+    "server_restarts": 1,
+    "protocol_restarts": 1
+  },
+  "tool_latencies": {
+    "desktop_launch": [
+      1178.3,
+      1410.7,
+      684.1,
+      1643.5,
+      1008.8,
+      1833.4,
+      1230.4,
+      1058.7,
+      685.4,
+      1058.9
+    ],
+    "desktop_snapshot": [
+      2341.1,
+      223.2,
+      2691.5,
+      385.0,
+      221.5,
+      231.1,
+      92.0,
+      173.4,
+      329.0,
+      336.9,
+      2305.0,
+      225.3,
+      2292.8,
+      205.2,
+      2355.0,
+      244.2,
+      2316.4,
+      219.2,
+      2348.0,
+      234.8,
+      672.3,
+      245.0,
+      226.9
+    ],
+    "desktop_batch": [
+      1321.8,
+      1753.2
+    ],
+    "desktop_close_app": [
+      782.4,
+      776.3,
+      66.3,
+      1184.5,
+      859.1,
+      768.5,
+      755.5,
+      770.6,
+      738.2,
+      764.7
+    ],
+    "desktop_press": [
+      197.0,
+      201.7,
+      179.3,
+      178.5
+    ],
+    "desktop_click": [
+      926.6,
+      519.5,
+      523.0,
+      94.0,
+      677.0
+    ],
+    "desktop_set_value": [
+      109.9,
+      104.3,
+      99.6,
+      102.2
+    ],
+    "desktop_list_windows": [
+      117.2,
+      133.4,
+      104.9,
+      94.1
+    ],
+    "desktop_hover": [
+      64.7
+    ],
+    "desktop_type": [
+      102.7
+    ]
+  },
+  "medians": {
+    "snapshot": 245.0,
+    "desktop_snapshot": 245.0,
+    "click": 523.0,
+    "desktop_click": 523.0,
+    "launch": 1118.6,
+    "desktop_launch": 1118.6,
+    "press": 188.2,
+    "desktop_press": 188.2,
+    "set_value": 103.3,
+    "desktop_set_value": 103.3,
+    "type": 102.7,
+    "desktop_type": 102.7
+  },
+  "micro": [
+    {
+      "name": "(i) desktop_snapshot Calculator timeout_ms=15000 interactive_only=true",
+      "tool": "desktop_snapshot",
+      "median_ms": 220.7,
+      "median": 220.7,
+      "min_ms": 213.2,
+      "max_ms": 2346.3,
+      "reps_ms": [
+        2346.3,
+        223.2,
+        222.5,
+        220.7,
+        219.0,
+        218.3,
+        213.2
+      ],
+      "reps_attempted": 7,
+      "ok_count": 7,
+      "detail": "7 reps desktop_snapshot on Calculator with timeout_ms=15000 interactive_only=true; launch ok=True"
+    },
+    {
+      "name": "(ii) desktop_click Calculator digit '7' by ref",
+      "tool": "desktop_click",
+      "median_ms": 441.3,
+      "median": 441.3,
+      "min_ms": 424.6,
+      "max_ms": 477.2,
+      "reps_ms": [
+        477.2,
+        424.6,
+        449.5,
+        436.1,
+        439.7,
+        441.3,
+        444.8
+      ],
+      "reps_attempted": 7,
+      "ok_count": 7,
+      "detail": "7 reps desktop_click on Calculator digit '7' by ref (fresh snapshot per rep to obtain the ref); "
+    },
+    {
+      "name": "(iii) desktop_press Return frontmost Calculator",
+      "tool": "desktop_press",
+      "median_ms": 215.2,
+      "median": 215.2,
+      "min_ms": 67.3,
+      "max_ms": 236.7,
+      "reps_ms": [
+        67.3,
+        231.3,
+        236.7,
+        216.3,
+        211.6,
+        214.4,
+        215.2
+      ],
+      "reps_attempted": 7,
+      "ok_count": 6,
+      "detail": "7 reps desktop_press Return; mode=app-targeted (frontmost no-app press failed on rep 1); rep1 frontmost failed code=POLICY_DENIED message='press without --app or --window-id takes key focus or raises a window, which the interaction policy does not allow'; remaining reps used app=Calculator; "
+    },
+    {
+      "name": "(iv) desktop_set_value TextEdit text area by ref",
+      "tool": "desktop_set_value",
+      "median_ms": 94.1,
+      "median": 94.1,
+      "min_ms": 85.6,
+      "max_ms": 97.5,
+      "reps_ms": [
+        95.7,
+        93.7,
+        97.5,
+        94.1,
+        89.7,
+        85.6,
+        97.2
+      ],
+      "reps_attempted": 7,
+      "ok_count": 7,
+      "detail": "7 reps desktop_set_value on TextEdit text area by ref (fresh snapshot per rep); doc: already in a document window"
+    },
+    {
+      "name": "(v) desktop_type 20 chars into TextEdit",
+      "tool": "desktop_type",
+      "median_ms": 91.6,
+      "median": 91.6,
+      "min_ms": 87.8,
+      "max_ms": 101.6,
+      "reps_ms": [
+        101.6,
+        101.6,
+        91.6,
+        90.2,
+        87.8,
+        96.7,
+        88.4
+      ],
+      "reps_attempted": 7,
+      "ok_count": 7,
+      "detail": "7 reps desktop_type 20 chars into TextEdit by ref (fresh snapshot per rep); text='0123456789abcdefghij' len=20; "
+    }
+  ],
+  "micro_note": "Micro medians excluded from per-app walls and from recorded tool_latencies (RECORDING off during micro).",
+  "outliers": [],
+  "reminders_exact_error": {
+    "code": "ACTION_FAILED",
+    "message": "Selection was delivered but its effect could not be verified"
+  },
+  "call_log_recorded": [
+    {
+      "seq": 65,
+      "tool": "desktop_launch",
+      "app": "Calculator",
+      "ms": 1178.3,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Calculator"
+      }
+    },
+    {
+      "seq": 66,
+      "tool": "desktop_snapshot",
+      "app": "Calculator",
+      "ms": 2341.1,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Calculator",
+        "timeout_ms": "15000",
+        "interactive_only": "True"
+      }
+    },
+    {
+      "seq": 67,
+      "tool": "desktop_batch",
+      "app": "Calculator",
+      "ms": 1321.8,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "commands_json": "[{\"command\": \"click\", \"args\": {\"ref_id\": \"@s1hagsa2pv9h3u:e7\"}}, {\"command\": \"click\", \"args\": {\"ref_id\": \"@s1hagsa2pv9h3",
+        "stop_on_error": "True",
+        "timeout_ms": "30000"
+      }
+    },
+    {
+      "seq": 68,
+      "tool": "desktop_snapshot",
+      "app": "Calculator",
+      "ms": 223.2,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Calculator",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 69,
+      "tool": "desktop_close_app",
+      "app": "Calculator",
+      "ms": 782.4,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Calculator"
+      }
+    },
+    {
+      "seq": 70,
+      "tool": "desktop_launch",
+      "app": "TextEdit",
+      "ms": 1410.7,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "TextEdit"
+      }
+    },
+    {
+      "seq": 71,
+      "tool": "desktop_snapshot",
+      "app": "TextEdit",
+      "ms": 2691.5,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "TextEdit",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 72,
+      "tool": "desktop_press",
+      "app": "TextEdit",
+      "ms": 197.0,
+      "ok": false,
+      "error_code": "ACTION_FAILED",
+      "retry": "safe",
+      "args_summary": {
+        "combo": "cmd+n",
+        "app": "TextEdit"
+      }
+    },
+    {
+      "seq": 73,
+      "tool": "desktop_snapshot",
+      "app": "TextEdit",
+      "ms": 385.0,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "TextEdit",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 74,
+      "tool": "desktop_click",
+      "app": "TextEdit",
+      "ms": 926.6,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@s1ajoj4qr74xu4:e99"
+      }
+    },
+    {
+      "seq": 75,
+      "tool": "desktop_snapshot",
+      "app": "TextEdit",
+      "ms": 221.5,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "TextEdit",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 76,
+      "tool": "desktop_set_value",
+      "app": "TextEdit",
+      "ms": 109.9,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@s3oz7t242gar63:e2",
+        "value": "final-GElD"
+      }
+    },
+    {
+      "seq": 77,
+      "tool": "desktop_snapshot",
+      "app": "TextEdit",
+      "ms": 231.1,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "TextEdit",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 78,
+      "tool": "desktop_close_app",
+      "app": "TextEdit",
+      "ms": 776.3,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "TextEdit"
+      }
+    },
+    {
+      "seq": 79,
+      "tool": "desktop_snapshot",
+      "app": "TextEdit",
+      "ms": 92.0,
+      "ok": false,
+      "error_code": "APP_NOT_FOUND",
+      "retry": "safe",
+      "args_summary": {
+        "app": "TextEdit",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 80,
+      "tool": "desktop_launch",
+      "app": "Finder",
+      "ms": 684.1,
+      "ok": true,
+      "error_code": null,
+      "retry": "safe",
+      "args_summary": {
+        "app": "Finder"
+      }
+    },
+    {
+      "seq": 81,
+      "tool": "desktop_list_windows",
+      "app": "Finder",
+      "ms": 117.2,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Finder"
+      }
+    },
+    {
+      "seq": 82,
+      "tool": "desktop_snapshot",
+      "app": "Finder",
+      "ms": 173.4,
+      "ok": false,
+      "error_code": "AMBIGUOUS_TARGET",
+      "retry": "safe",
+      "args_summary": {
+        "app": "Finder",
+        "timeout_ms": "8000"
+      }
+    },
+    {
+      "seq": 83,
+      "tool": "desktop_snapshot",
+      "app": "Finder",
+      "ms": 329.0,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Finder",
+        "timeout_ms": "15000",
+        "window_id": "w-8592"
+      }
+    },
+    {
+      "seq": 84,
+      "tool": "desktop_hover",
+      "app": "Finder",
+      "ms": 64.7,
+      "ok": false,
+      "error_code": "POLICY_DENIED",
+      "retry": "safe",
+      "args_summary": {
+        "ref_id": "@s34sivpcgyftri:e68"
+      }
+    },
+    {
+      "seq": 85,
+      "tool": "desktop_snapshot",
+      "app": "Finder",
+      "ms": 336.9,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Finder",
+        "timeout_ms": "15000",
+        "window_id": "w-8592"
+      }
+    },
+    {
+      "seq": 86,
+      "tool": "desktop_close_app",
+      "app": "Finder",
+      "ms": 66.3,
+      "ok": false,
+      "error_code": "INVALID_ARGS",
+      "retry": "safe",
+      "args_summary": {
+        "app": "Finder"
+      }
+    },
+    {
+      "seq": 87,
+      "tool": "desktop_launch",
+      "app": "Safari",
+      "ms": 1643.5,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Safari"
+      }
+    },
+    {
+      "seq": 88,
+      "tool": "desktop_snapshot",
+      "app": "Safari",
+      "ms": 2305.0,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Safari",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 89,
+      "tool": "desktop_set_value",
+      "app": "Safari",
+      "ms": 104.3,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@somhlunb8ub4j:e32",
+        "value": "https://example.com"
+      }
+    },
+    {
+      "seq": 90,
+      "tool": "desktop_press",
+      "app": "Safari",
+      "ms": 201.7,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "combo": "return",
+        "app": "Safari"
+      }
+    },
+    {
+      "seq": 91,
+      "tool": "desktop_snapshot",
+      "app": "Safari",
+      "ms": 225.3,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Safari",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 92,
+      "tool": "desktop_close_app",
+      "app": "Safari",
+      "ms": 1184.5,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Safari"
+      }
+    },
+    {
+      "seq": 93,
+      "tool": "desktop_launch",
+      "app": "Terminal",
+      "ms": 1008.8,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Terminal"
+      }
+    },
+    {
+      "seq": 94,
+      "tool": "desktop_snapshot",
+      "app": "Terminal",
+      "ms": 2292.8,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Terminal",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 95,
+      "tool": "desktop_list_windows",
+      "app": "Terminal",
+      "ms": 133.4,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Terminal"
+      }
+    },
+    {
+      "seq": 96,
+      "tool": "desktop_press",
+      "app": "Terminal",
+      "ms": 179.3,
+      "ok": false,
+      "error_code": "ACTION_FAILED",
+      "retry": "safe",
+      "args_summary": {
+        "combo": "ctrl+c",
+        "app": "Terminal"
+      }
+    },
+    {
+      "seq": 97,
+      "tool": "desktop_type",
+      "app": "Terminal",
+      "ms": 102.7,
+      "ok": false,
+      "error_code": "POLICY_DENIED",
+      "retry": "safe",
+      "args_summary": {
+        "ref_id": "@s33ojzxb3s8w2x:e2",
+        "text": "echo final-marker"
+      }
+    },
+    {
+      "seq": 98,
+      "tool": "desktop_set_value",
+      "app": "Terminal",
+      "ms": 99.6,
+      "ok": false,
+      "error_code": "ACTION_NOT_SUPPORTED",
+      "retry": "safe",
+      "args_summary": {
+        "ref_id": "@s33ojzxb3s8w2x:e2",
+        "value": "echo final-marker"
+      }
+    },
+    {
+      "seq": 99,
+      "tool": "desktop_batch",
+      "app": "Terminal",
+      "ms": 1753.2,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "commands_json": "[{\"command\": \"press\", \"args\": {\"combo\": \"e\", \"app\": \"Terminal\"}}, {\"command\": \"press\", \"args\": {\"combo\": \"c\", \"app\": \"Te",
+        "stop_on_error": "True",
+        "timeout_ms": "40000"
+      }
+    },
+    {
+      "seq": 100,
+      "tool": "desktop_snapshot",
+      "app": "Terminal",
+      "ms": 205.2,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Terminal",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 101,
+      "tool": "desktop_close_app",
+      "app": "Terminal",
+      "ms": 859.1,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Terminal"
+      }
+    },
+    {
+      "seq": 102,
+      "tool": "desktop_launch",
+      "app": "Calendar",
+      "ms": 1833.4,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Calendar"
+      }
+    },
+    {
+      "seq": 103,
+      "tool": "desktop_snapshot",
+      "app": "Calendar",
+      "ms": 2355.0,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Calendar",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 104,
+      "tool": "desktop_click",
+      "app": "Calendar",
+      "ms": 519.5,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@s343yh1finfowk:e52"
+      }
+    },
+    {
+      "seq": 105,
+      "tool": "desktop_snapshot",
+      "app": "Calendar",
+      "ms": 244.2,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Calendar",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 106,
+      "tool": "desktop_list_windows",
+      "app": "Calendar",
+      "ms": 104.9,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Calendar"
+      }
+    },
+    {
+      "seq": 107,
+      "tool": "desktop_close_app",
+      "app": "Calendar",
+      "ms": 768.5,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Calendar"
+      }
+    },
+    {
+      "seq": 108,
+      "tool": "desktop_launch",
+      "app": "Clock",
+      "ms": 1230.4,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Clock"
+      }
+    },
+    {
+      "seq": 109,
+      "tool": "desktop_snapshot",
+      "app": "Clock",
+      "ms": 2316.4,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Clock",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 110,
+      "tool": "desktop_click",
+      "app": "Clock",
+      "ms": 523.0,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@s3pa1hf7h6dq1e:e12"
+      }
+    },
+    {
+      "seq": 111,
+      "tool": "desktop_snapshot",
+      "app": "Clock",
+      "ms": 219.2,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Clock",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 112,
+      "tool": "desktop_close_app",
+      "app": "Clock",
+      "ms": 755.5,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Clock"
+      }
+    },
+    {
+      "seq": 113,
+      "tool": "desktop_launch",
+      "app": "Dictionary",
+      "ms": 1058.7,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Dictionary"
+      }
+    },
+    {
+      "seq": 114,
+      "tool": "desktop_snapshot",
+      "app": "Dictionary",
+      "ms": 2348.0,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Dictionary",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 115,
+      "tool": "desktop_set_value",
+      "app": "Dictionary",
+      "ms": 102.2,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@s10mpx1hfowp6j:e48",
+        "value": "apple"
+      }
+    },
+    {
+      "seq": 116,
+      "tool": "desktop_press",
+      "app": "Dictionary",
+      "ms": 178.5,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "combo": "return",
+        "app": "Dictionary"
+      }
+    },
+    {
+      "seq": 117,
+      "tool": "desktop_snapshot",
+      "app": "Dictionary",
+      "ms": 234.8,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Dictionary",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 118,
+      "tool": "desktop_close_app",
+      "app": "Dictionary",
+      "ms": 770.6,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Dictionary"
+      }
+    },
+    {
+      "seq": 119,
+      "tool": "desktop_launch",
+      "app": "System Settings",
+      "ms": 685.4,
+      "ok": true,
+      "error_code": null,
+      "retry": "safe",
+      "args_summary": {
+        "app": "System Settings"
+      }
+    },
+    {
+      "seq": 120,
+      "tool": "desktop_snapshot",
+      "app": "System Settings",
+      "ms": 672.3,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "System Settings",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 121,
+      "tool": "desktop_list_windows",
+      "app": "System Settings",
+      "ms": 94.1,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "System Settings"
+      }
+    },
+    {
+      "seq": 122,
+      "tool": "desktop_close_app",
+      "app": "System Settings",
+      "ms": 738.2,
+      "ok": false,
+      "error_code": "ACTION_FAILED",
+      "retry": "safe",
+      "args_summary": {
+        "app": "System Settings"
+      }
+    },
+    {
+      "seq": 123,
+      "tool": "desktop_launch",
+      "app": "Reminders",
+      "ms": 1058.9,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Reminders"
+      }
+    },
+    {
+      "seq": 124,
+      "tool": "desktop_snapshot",
+      "app": "Reminders",
+      "ms": 245.0,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Reminders",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 125,
+      "tool": "desktop_click",
+      "app": "Reminders",
+      "ms": 94.0,
+      "ok": false,
+      "error_code": "POLICY_DENIED",
+      "retry": "safe",
+      "args_summary": {
+        "ref_id": "@s2p3x9uzi8gy4m:e5"
+      }
+    },
+    {
+      "seq": 126,
+      "tool": "desktop_click",
+      "app": "Reminders",
+      "ms": 677.0,
+      "ok": false,
+      "error_code": "ACTION_FAILED",
+      "retry": "unsafe",
+      "args_summary": {
+        "ref_id": "@s2p3x9uzi8gy4m:e4"
+      }
+    },
+    {
+      "seq": 127,
+      "tool": "desktop_snapshot",
+      "app": "Reminders",
+      "ms": 226.9,
+      "ok": true,
+      "error_code": null,
+      "retry": null,
+      "args_summary": {
+        "app": "Reminders",
+        "timeout_ms": "15000"
+      }
+    },
+    {
+      "seq": 128,
+      "tool": "desktop_close_app",
+      "app": "Reminders",
+      "ms": 764.7,
+      "ok": true,
+      "error_code": null,
+      "retry": "unsafe",
+      "args_summary": {
+        "app": "Reminders"
+      }
+    }
+  ],
+  "quirks": [
+    "start pkill Safari: pkill: signalling pid 8332: Operation not permitted",
+    "pre-app pkill Safari: pkill: signalling pid 8332: Operation not permitted",
+    "server restart #1: protocol restart between warmup and recorded pass",
+    "recorded-pass start pkill Safari: pkill: signalling pid 8332: Operation not permitted",
+    "pre-app pkill Safari: pkill: signalling pid 8332: Operation not permitted"
+  ],
+  "start_pkill_notes": [
+    "pkill Safari: pkill: signalling pid 8332: Operation not permitted"
+  ],
+  "textedit_marker": "final-GElD",
+  "terminal_text": "echo final-marker",
+  "server_shutdown": {
+    "own_pid": 10619,
+    "alive_before_stop": true,
+    "alive_after_stop": false,
+    "stderr_tail": [],
+    "elapsed_s": 157.7
+  }
+}

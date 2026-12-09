@@ -1,9 +1,33 @@
 # Benchmarks — coreuse vs aside vs agent-desktop
 
-All numbers below are generated from the committed result files by
-[`bench/make_benchmarks.py`](bench/make_benchmarks.py) — the tables and charts update
-when the JSONs do. Raw evidence: [`bench/results-*.json`](bench/), [`verify-20/`](verify-20/),
-[`verify-2way/`](verify-2way/), [`verify-bg2/`](verify-bg2/), [`bench/micro-results.json`](bench/micro-results.json).
+Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
+Primary evidence: the proper warm-protocol three-way test in [`verify-final/`](verify-final/)
+(warm-up pass discarded, fresh restart, recorded pass, micro-medians, every >5s call
+investigated). Earlier suites (10-app harness, 20-app verification, 2-way) are retained
+as raw evidence under [`bench/`](bench/), [`verify-20/`](verify-20/), [`verify-2way/`](verify-2way/)
+but are **superseded** below — their cold-start/driver artifacts produced misleading
+cliff numbers that this protocol was designed to remove.
+
+## Headline (proper 3-way test, same 10 tasks for every server)
+
+| Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
+|---|---|---|---|---|---|---|
+| aside (munim-computer-use 0.17.0) | 9/10 | 177.1s | 69 | 40ms | 643ms | 340ms steady-state* |
+| **coreuse 1.0.0** | **10/10** | **68.0s** | **64** | **33.3ms** | **264.03ms** | 2535.8ms |
+| agent-desktop 1.4.0 | 9/10 | **54.2s** | 64 | 245.0ms | 523.0ms | **1118.6ms** |
+
+\* Aside's launch is bimodal: steady-state/already-running launches median 340ms,
+but five first-launches-per-app in the recorded pass took **26.3–29.4s each** (server-internal
+wait; immediate retries report "already running" in 18–47ms). Those five cliffs sum to
+140.6s of aside's 177.1s total. Warm-up did not wash them out — the process
+restart before recording re-arms them. Excluding first-launch cliffs (hypothetical, not the
+recorded result), aside's recorded wall would be ~36.6s. Full outlier report:
+[`verify-final/VERDICT_FINAL.md`](verify-final/VERDICT_FINAL.md).
+
+Ranking for headless background agent work: **1) coreuse** (only 10/10, cheapest snapshots),
+**2) agent-desktop** (fastest total wall, tightest tail, dearer per call, no background
+modifier chords by design), **3) aside** (cheapest steady-state primitives, destroyed by
+first-launch cliffs; Reminders Today rejected as covered).
 
 ## Watch it work
 
@@ -20,149 +44,92 @@ background Safari + Terminal behind Finder. **33 seconds total.**
 _Scripted 5-app foreground/background recordings are in the same folder
 (`coreuse-foreground.mp4`, `coreuse-background.mp4`); driver: [`bench/video_test.py`](bench/video_test.py)._
 
-## Headline
+## Proper three-way results (per app)
 
-| Suite | aside (munim) | coreuse | agent-desktop |
+![Proper 3-way wall times](benchmarks-assets/wall-3way.png)
+
+| App | aside | calls | coreuse | calls | agent-desktop | calls |
+|---|---|---|---|---|---|---|
+| Calculator | ✅ 5.7s | 12 | ✅ 6.6s | 9 | ✅ 6.3s | 5 |
+| TextEdit | ✅ 29.4s | 8 | ✅ 11.9s | 9 | ✅ 9.1s | 10 |
+| Finder | ✅ 2.3s | 4 | ✅ 2.0s | 5 | ✅ 1.8s | 7 |
+| Safari | ✅ 33.3s | 7 | ✅ 9.5s | 7 | ✅ 6.7s | 6 |
+| Terminal | ✅ 5.2s | 9 | ✅ 6.7s | 7 | ✅ 7.6s | 9 |
+| Calendar | ✅ 31.5s | 6 | ✅ 6.2s | 5 | ✅ 6.2s | 6 |
+| Clock | ✅ 31.7s | 6 | ✅ 6.1s | 5 | ✅ 5.5s | 5 |
+| Dictionary | ✅ 32.1s | 7 | ✅ 6.9s | 6 | ✅ 5.5s | 6 |
+| System Settings | ✅ 1.1s | 2 | ✅ 6.0s | 5 | ✅ 2.2s | 4 |
+| Reminders | ❌ 4.9s | 8 | ✅ 6.1s | 6 | ❌ 3.5s | 6 |
+| **Total** | **9/10 · 177.1s** | **69** | **10/10 · 68.0s** | **64** | **9/10 · 54.2s** | **64** |
+
+Failures: aside Reminders (Today rejected covered/out-of-view, nothing pressed);
+agent-desktop Reminders (`POLICY_DENIED` — Today node exposes only RightClick headless);
+coreuse: none.
+
+## Median latencies (recorded pass)
+
+![Median latencies](benchmarks-assets/medians-3way.png)
+
+| Operation median | aside | coreuse | agent-desktop |
 |---|---|---|---|
-| 10-app wall | 142.9s (9/10, 74 calls) | **21.0s (10/10, 67 calls)** | — |
-| 20-app independent wall | 417.7s (18/20, 243 calls) | **110.6s (17/20 nominal\*, 226 calls)** | — |
-| 2-way wall | — | **84.9s (10/10, 64 calls)** | 115.6s (9/10, 64 calls) |
+| snapshot / state | 40ms | 33.3ms | 245.0ms |
+| click | 643ms | 264.03ms | 523.0ms |
+| launch (steady-state) | 340ms* | 2535.8ms | 1118.6ms |
+| press_key | 11ms | 25.77ms | 188.2ms |
+| set_value | 7ms | 0.54ms (n=1) | 103.3ms |
+| type_text / type | 76ms | 43.28ms | 102.7ms |
 
-\* Coreuse's 20-app "fails" are a driver bug (Image Capture bundle-id) and a Notes
-delete contaminated by aside's leftover note; the only clean failures (Notes delete,
-Stickies close) hit **both** servers. See [`verify-20/VERDICT.md`](verify-20/VERDICT.md).
+\* Aside launch median excludes its bimodal first-launch cliffs (26–29s each, see headline).
 
-## 10-app suite (same harness for both servers)
+## Micro-benchmarks (7 reps each, medians in ms)
 
-![10-app wall times](benchmarks-assets/wall-10app.png)
+| Micro | aside | coreuse | agent-desktop |
+|---|---|---|---|
+| snapshot Calculator (default) | 16 | 0.44 | 220.7 |
+| click Calculator digit (by ref/match) | 292 | 1.57 | 441.3 |
+| press Return frontmost Calculator | 55 | 43.47 | 215.2 |
+| set_value TextEdit text area | 1 | 0.34 | 94.1 |
+| type 20 chars TextEdit | 72 | 32.27 | 91.6 |
 
-| App | aside | calls | coreuse | calls |
-|---|---|---|---|---|
-| calc | ✅ 4.2s | 13 | ✅ 1.1s | 7 |
-| textedit | ✅ 30.3s | 12 | ✅ 2.6s | 12 |
-| finder | ✅ 1.2s | 3 | ✅ 75ms | 3 |
-| safari | ✅ 34.7s | 10 | ✅ 4.2s | 7 |
-| terminal | ❌ 1.7s | 7 | ✅ 2.4s | 10 |
-| calendar | ✅ 2.7s | 6 | ✅ 2.2s | 6 |
-| clock | ✅ 32.4s | 6 | ✅ 2.5s | 6 |
-| dictionary | ✅ 32.5s | 9 | ✅ 3.1s | 8 |
-| settings | ✅ 1.2s | 3 | ✅ 1.1s | 3 |
-| reminders | ✅ 2.0s | 5 | ✅ 1.7s | 5 |
-| **Total** | **9/10 · 142.9s** | **74** | **10/10 · 21.0s** | **67** |
-
-## Independent 20-app verification
-
-Two sequential subagents (aside first, coreuse second), own drivers, parent re-derived
-every number from the JSONs. Full analysis: [`verify-20/VERDICT.md`](verify-20/VERDICT.md).
-
-![20-app wall times](benchmarks-assets/wall-20app.png)
-
-| App | aside | calls | coreuse | calls |
-|---|---|---|---|---|
-| Calculator | ✅ 6.5s | 17 | ✅ 3.4s | 12 |
-| TextEdit | ✅ 30.4s | 14 | ✅ 4.8s | 14 |
-| Finder | ✅ 1.9s | 5 | ✅ 915ms | 5 |
-| Safari | ✅ 37.4s | 11 | ✅ 7.3s | 11 |
-| Terminal | ✅ 4.7s | 13 | ✅ 3.5s | 13 |
-| Calendar | ✅ 5.3s | 9 | ✅ 4.4s | 9 |
-| Clock | ✅ 31.9s | 9 | ✅ 3.7s | 9 |
-| Dictionary | ✅ 31.8s | 10 | ✅ 3.7s | 10 |
-| System Settings | ✅ 2.2s | 6 | ✅ 2.0s | 6 |
-| Reminders | ✅ 5.4s | 14 | ✅ 3.7s | 10 |
-| Notes | ❌ 39.6s | 29 | ❌ 10.8s | 27 |
-| Stickies | ❌ 34.6s | 27 | ❌ 5.9s | 27 |
-| Weather | ✅ 30.9s | 9 | ✅ 5.9s | 9 |
-| Stocks | ✅ 34.4s | 10 | ✅ 5.3s | 10 |
-| Maps | ✅ 7.4s | 10 | ✅ 5.6s | 10 |
-| Mail | ✅ 12.8s | 12 | ✅ 21.0s | 8 |
-| Contacts | ✅ 33.5s | 13 | ✅ 6.7s | 8 |
-| Preview | ✅ 30.5s | 7 | ✅ 4.6s | 9 |
-| Font Book | ✅ 5.8s | 10 | ✅ 5.1s | 9 |
-| Image Capture | ✅ 30.6s | 8 | ❌ 2.3s | 10 |
-| **Total** | **18/20 · 417.7s** | **243** | **17/20 nominal · 110.6s** | **226** |
-
-Median `get_app_state`: aside 145ms · coreuse 139ms (parity on this driver).
-Median click: aside 730ms · **coreuse 102ms**.
-
-## coreuse vs agent-desktop (2-way, sequential subagents)
-
-Full verdict: [`verify-2way/VERDICT_2WAY.md`](verify-2way/VERDICT_2WAY.md).
-Identical tools/call totals (64) flatter agent-desktop: its Calculator sequence was one
-`desktop_batch` call wrapping 4 clicks.
-
-![Median latencies](benchmarks-assets/medians-2way.png)
-
-| Operation (median) | coreuse | agent-desktop |
-|---|---|---|
-| snapshot / state | **69ms** | 1830ms |
-| click | **355ms** | 789ms |
-| launch | 3374ms | **2765ms** |
-| press_key | **58ms** | 271ms |
-
-agent-desktop wins launch speed, graceful `desktop_close_app` quits (incl. System
-Settings), and has the clearest retry-disposition contract. It loses on snapshot cost
-(26×), refuses background modifier chords by design (`process_focus`), denies headless
-hover, and its Reminders "Today" click is genuinely `POLICY_DENIED` (coreuse's pass-count
-difference).
-
-## Micro-benchmarks (clean per-op medians, [`bench/micro.py`](bench/micro.py))
-
-![Micro-benchmarks](benchmarks-assets/micro.png)
-
-| Benchmark (median ms) | aside (munim) | coreuse |
-|---|---|---|
-| state:calculator | 19.8 | 0.5 |
-| state_cold:calculator | 128.6 | 35.5 |
-| state:finder | 26.7 | 0.7 |
-| state_cold:finder | 186.1 | 104.8 |
-| state:Safari | 15.2 | 0.9 |
-| state_cold:Safari | 45.7 | 0.5 |
-| state:systempreferences | 26.0 | 0.6 |
-| state_cold:systempreferences | 93.7 | 1.1 |
-| state:TextEdit | 13.6 | 0.5 |
-| state_cold:TextEdit | 63.9 | 0.9 |
-| set_value(id) | 0.7 | 0.5 |
-| click(id) | 298.4 | 2.1 |
-| press_key | 51.6 | 5.4 |
-| wait_overhead_ms | 5.3 | 5.2 |
-
-`state:*` rows are repeated states (coreuse serves its 4s snapshot cache; aside renders
-its observer cache). `state_cold:*` is the first state per app in a fresh sequence —
-coreuse launches warm the cache (`launch_app` pre-walks), so cold-state latency is
-mostly already paid inside launch.
+Caveat: coreuse's snapshot/click micro cells use its default cached/match path
+(recorded force-fresh medians above are the comparable figures). Agent-desktop's first
+snapshot micro rep was 2346ms (cold), the rest ~213–223ms.
 
 ## Background operation
 
-Independent background audit (tester + concurrent watcher with a Chrome sentinel,
-frontmost asserted every ~250ms): **coreuse fully background on 16/20 apps**, 19/20 tasks
-pass — see [`verify-bg2/VERDICT_BG.md`](verify-bg2/VERDICT_BG.md). The 3 steals found there
-(TextEdit close-window fallback, Terminal/Notes `cmd+n` new-window activation) were fixed
-afterwards (dialog-aware `close_window`, opt-in-only activate tier, AXFrontmost-based
-frontmost-restore guard) and verified locally: `cmd+n` behind Finder now returns
-`via=events+front-restored` with frontmost unchanged at every sample.
+Independent background audit (tester + concurrent watcher, Chrome sentinel, frontmost
+asserted every ~250ms): coreuse fully background on **16/20 apps**, 19/20 tasks
+([`verify-bg2/VERDICT_BG.md`](verify-bg2/VERDICT_BG.md)). The 3 steals found there
+(TextEdit close-window fallback, Terminal/Notes `cmd+n` new-window activation) were
+fixed afterwards (dialog-aware `close_window`, opt-in-only activate tier,
+AXFrontmost-based frontmost-restore guard) and verified locally: `cmd+n` behind Finder
+returns `via=events+front-restored` with frontmost unchanged at every sample.
 
-## Methodology & caveats (read before quoting)
+## Methodology & caveats
 
-- **Drivers differ.** Wall times include each driver's polling/wait strategy. The 20-app
-  aside numbers include ~30s first-touch costs per app in a fresh subprocess (its
-  observer tree builds on first contact); warm interactive aside use is much faster.
-  Treat cross-suite ratios as driver+server, within-suite comparisons as the signal.
-- **Terminal is protocol-level** on every server (AX cannot read shell output in these
-  drivers; snapshot-windows≥1 only — except coreuse's scrollback query match).
-- **Launch floors are LaunchServices.** Cold first-launch of an app costs 1–4s for any
-  server; medians move with OS cache state.
-- **Call counts are not like-for-like** where batch/match features exist (agent-desktop
-  `desktop_batch`, coreuse `match`/`run_steps`): fewer calls ≠ fewer internal actions.
-- Background-audit pass = task objective met **and** zero frontmost steals in the app's
-  window (watcher samples every ~250ms).
+- **Warm protocol:** each server got an unrecorded warm-up pass, a fresh process restart,
+  then the recorded pass; micro-medians are 7 reps. Medians only, never means.
+- **Outlier rule:** every recorded call >5s was retried once and classified
+  (cold launch / server-internal wait / load). Aside's cliffs classify as
+  cold-launch/server-internal-wait on retry evidence; the internal mechanism was not
+  directly observed inside the server.
+- **Drivers differ where a server lacks a capability** (agent-desktop batch fallbacks for
+  background chords, coreuse force-fresh read-backs, aside cmd+q quits): per-app walls are
+  end-to-end task outcomes including those fallbacks.
+- **Terminal is protocol-level** (snapshot windows≥1; AX cannot read shell output in
+  aside/agent-desktop drivers; coreuse additionally query-matches scrollback).
+- Call counts are not like-for-like where batch/match features exist.
 
 ## Reproduce
 
 ```bash
-python3 bench/bench.py --server both --mode opt --label=repro   # 10-app suite (needs aside binary on PATH path)
-python3 bench/micro.py                                          # micro medians -> bench/micro-results.json
-python3 bench/make_benchmarks.py                                # regenerates this file + charts
+python3 verify-final/bench_aside_final.py        # aside (needs aside binary on PATH)
+python3 verify-final/bench_coreuse_final.py      # coreuse (~/.local/bin/coreuse)
+python3 verify-final/bench_agentdesktop_final.py # agent-desktop (npm install -g agent-desktop)
+python3 bench/make_benchmarks.py                 # regenerates this file + charts
 ```
 
-Independent-verification drivers/results: [`verify-20/`](verify-20/),
-[`verify-2way/`](verify-2way/), [`verify-bg2/`](verify-bg2/).
+Superseded suites retained as raw evidence: [`bench/`](bench/) (10-app harness),
+[`verify-20/`](verify-20/) (20-app, aside launch cliffs dominate — superseded by the
+proper test above), [`verify-2way/`](verify-2way/) (coreuse vs agent-desktop, snapshot
+median refuted at magnitude by the proper test: 1830ms → 245ms with interactive-only).

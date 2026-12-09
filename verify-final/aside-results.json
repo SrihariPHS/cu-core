@@ -1,0 +1,2180 @@
+{
+  "server": "aside",
+  "binary": "/Users/srihari/.local/bin/munim-computer-use",
+  "version": "0.17.0",
+  "expected_version": "0.17.0",
+  "server_info": {
+    "name": "mt-desktop",
+    "title": "Munim Computer Use",
+    "websiteUrl": "https://munimtech.com/munim-computer-use",
+    "version": "0.17.0"
+  },
+  "protocol": "warmup+restart+recorded",
+  "revision_note": "Driver-side element-selection fixes only (no server binary changes, no pass-criteria weakening), then the full protocol was rerun from warm-up: (1) Dictionary search field is now found role-strictly (previous run picked the Button 'Search', set_value failed, and apple content verified from the restored default view without a successful search action); (2) TextEdit document acquisition now requires a real role=TextArea element via snapshot/activate/New-Document handling (previous micro run timed set_value against an Open-panel sidebar Row, ok_count=0); (3) Reminders tries each distinct Today candidate with click responses recorded; (4) Finder hover prefers toolbar/labelled buttons. All numbers in this file are from the rerun's recorded pass.",
+  "started": "2026-12-09T06:31:15.959935+00:00",
+  "finished": "2026-12-09T06:38:16.935087+00:00",
+  "tools_list": [
+    "list_apps",
+    "get_app_state",
+    "click",
+    "type_text",
+    "press_key",
+    "scroll",
+    "activate_app",
+    "launch_app",
+    "screenshot",
+    "list_displays",
+    "right_click",
+    "drag",
+    "set_value",
+    "zoom",
+    "hover",
+    "wait",
+    "run_steps",
+    "select_text",
+    "clipboard_read",
+    "clipboard_write",
+    "browser_open_tab",
+    "browser_list_tabs",
+    "browser_use_tab",
+    "browser_release_tab",
+    "browser_select_tab",
+    "browser_close_tab",
+    "browser_snapshot",
+    "browser_read",
+    "browser_screenshot",
+    "browser_page_errors",
+    "browser_click",
+    "browser_hover",
+    "browser_type",
+    "browser_fill",
+    "browser_select_option",
+    "browser_upload_file",
+    "browser_request_credentials",
+    "browser_press_key",
+    "browser_handle_dialog",
+    "browser_close_all_tabs",
+    "browser_navigate"
+  ],
+  "tools_list_full": [
+    {
+      "title": "List running apps",
+      "name": "list_apps",
+      "description": "List running applications with their bundle id, pid, window count, and which one is frontmost. Call it first to learn the exact `app` value that get_app_state, screenshot and activate_app accept. One app can have several running instances and only some own windows, so prefer the instance that has windows. Instances that share a name each show their main window title, and a closing note lists their pids: pass the pid to choose one. Read-only: no window or input is touched.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "annotations": {
+        "openWorldHint": false,
+        "destructiveHint": false,
+        "title": "List running apps",
+        "idempotentHint": true,
+        "readOnlyHint": true
+      }
+    },
+    {
+      "title": "Read accessibility tree",
+      "description": "Read an app's accessibility tree as an indented outline in which interactive elements carry ids like [e12] that click, type_text, set_value, scroll, hover and select_text accept. Use it instead of screenshot whenever you intend to act: it is far cheaper in tokens and gives exact targets. Call it before interacting and again after the UI changes, because ids are per-snapshot. Each id is rechecked before an action: one whose element is gone or has changed fails instead of acting on something else. The outline lists what is on screen: rows of long lists and content scrolled out of view are skipped (scroll, or pass offscreen), and while a dialog, sheet or popover blocks a window only its controls are listed. When an app exposes little to accessibility, its on-screen text is read with OCR and listed with ids too. Read-only; it does not change focus.",
+      "annotations": {
+        "title": "Read accessibility tree",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "max_depth": {
+            "description": "Maximum nesting depth to descend (default 18). Lower it for a quick overview of a large window.",
+            "type": "integer"
+          },
+          "ocr": {
+            "type": "string",
+            "description": "Read on-screen text with OCR and list it with ids that click, hover, right_click and drag accept: auto (default) only when the app exposes no labelled controls to accessibility, always, or never. macOS and Windows; macOS needs Screen Recording permission.",
+            "enum": [
+              "auto",
+              "always",
+              "never"
+            ]
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Maximum elements to emit before the outline is truncated (default 800). With `query`, the maximum matches to list instead: a query searches past this cap. Prefer `query` over raising this."
+          },
+          "window": {
+            "type": [
+              "integer",
+              "string"
+            ],
+            "description": "Limit to one window: a 0-based index, or \"agent\" for the browser window this agent owns"
+          },
+          "query": {
+            "type": "string",
+            "description": "Only list elements whose role, label or value contains this text (case-insensitive). Ids stay valid. It searches the whole outline, not just the first max_elements elements, and says when the read stopped early. Use it instead of raising max_elements when you know what you are looking for."
+          },
+          "offscreen": {
+            "description": "Also list elements scrolled out of view, such as every row of a long list (default false). Prefer scrolling or `query`: this can make the outline far larger.",
+            "type": "boolean"
+          },
+          "app": {
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\" for the app the user is looking at",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app"
+        ]
+      },
+      "name": "get_app_state"
+    },
+    {
+      "name": "click",
+      "annotations": {
+        "title": "Click",
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "x": {
+            "type": "number",
+            "description": "Screen x coordinate in points, used together with y when no element_id is given"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element id from the most recent get_app_state snapshot, e.g. e12. Preferred over coordinates."
+          },
+          "click_count": {
+            "type": "integer",
+            "description": "1 for a single click (default), 2 for a double-click"
+          },
+          "y": {
+            "description": "Screen y coordinate in points, used together with x when no element_id is given",
+            "type": "number"
+          },
+          "return_state": {
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+            "type": "boolean"
+          },
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Click an element by element_id (preferred: it uses the accessibility press action, so it works even when the element is scrolled out of view) or at absolute screen coordinates taken from a screenshot or zoom. Pass element_id or x and y, not both. When element_id is clicked by position (web content, or no press action), the point is checked with the app's own hit test first, and the element is scrolled into view if needed; if something else is there the call fails without clicking. A checkbox or radio button says what it is now, and a click that left it unchanged is reported as an error. Use browser_click for pages in the agent's Chrome tabs, right_click for context menus, and drag for press-move-release. The click reaches the target app for real and can trigger any action the user could, so read the target with get_app_state first. The agent's own pointer overlay moves to the target. On macOS the user's mouse pointer never moves; on Windows and Linux a target that ignores background input gets real mouse input, which moves the user's pointer, and the result then says via cursor.",
+      "title": "Click"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "title": "Type text",
+        "readOnlyHint": false
+      },
+      "title": "Type text",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "Exact text to type, character by character",
+            "type": "string"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element to focus before typing, from get_app_state. Omit to type into whatever currently has focus."
+          },
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id."
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Never use it for a Chrome tab the agent works in (it goes to whichever Chrome window is in front, which can be the user's); use browser_type or browser_fill there. Text is inserted at the caret without clearing what is already there. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
+      "name": "type_text"
+    },
+    {
+      "description": "Press one named key, optionally with modifiers held, e.g. key='s' modifiers=['cmd'] to save or key='return' to submit. Use it for shortcuts and navigation keys; use type_text for literal text. Never use it for a Chrome tab the agent works in: it goes to whichever Chrome window is in front, which can be the user's; use browser_press_key, browser_type or browser_fill there. The key goes to the app you are working in (the one you last clicked or focused); on macOS and Windows the user can keep typing elsewhere meanwhile, so call activate_app only when nothing has targeted the app yet. Shortcuts can close windows or delete content, so confirm the target before pressing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          },
+          "key": {
+            "description": "Key name: a single character such as 's' or '/' (resolved through the current keyboard layout), or a named key: return, tab, escape, space, delete, backspace, forwarddelete, up, down, left, right, home, end, pageup, pagedown, insert, f1 to f20, punctuation names (minus, equal, leftbracket, rightbracket, backslash, semicolon, quote, comma, period, slash, grave), numpad0 to numpad9, numpadadd, numpadsubtract, numpadmultiply, numpaddivide, numpaddecimal, numpadenter",
+            "type": "string"
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Modifier keys to hold while pressing: any of cmd, shift, alt, ctrl, fn. cmd maps to the Windows/Super key off macOS."
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id."
+          }
+        },
+        "required": [
+          "key"
+        ]
+      },
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "title": "Press key",
+        "idempotentHint": false
+      },
+      "title": "Press key",
+      "name": "press_key"
+    },
+    {
+      "title": "Scroll",
+      "description": "Scroll up, down, left or right by a number of lines, over element_id when given so the right pane scrolls. Use it to bring off-screen content into view before get_app_state or screenshot. It only scrolls; nothing is clicked or selected. On macOS it scrolls the target app in the background without moving the user's pointer. On Windows and Linux, without element_id it scrolls whatever is under the user's pointer, and an element with no background route gets the real pointer moved onto it (the result then says via cursor).",
+      "annotations": {
+        "readOnlyHint": false,
+        "title": "Scroll",
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "name": "scroll",
+      "inputSchema": {
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "Element to scroll, from get_app_state; the nearest scrollable area around it moves. Omit to scroll the last inspected app (macOS) or whatever is under the pointer (Windows, Linux)."
+          },
+          "direction": {
+            "description": "Scroll direction (default down)",
+            "enum": [
+              "up",
+              "down",
+              "left",
+              "right"
+            ],
+            "type": "string"
+          },
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          },
+          "x": {
+            "type": "number",
+            "description": "Screen x to scroll over. Remote control only: the pointer moves there first. Ignored otherwise."
+          },
+          "y": {
+            "description": "Screen y to scroll over. Remote control only: the pointer moves there first. Ignored otherwise.",
+            "type": "number"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id."
+          },
+          "amount": {
+            "description": "Number of scroll lines, 1 to 100 (default 5)",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "inputSchema": {
+        "properties": {
+          "app": {
+            "description": "App name, bundle id, or pid exactly as reported by list_apps",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "idempotentHint": true,
+        "title": "Activate app"
+      },
+      "title": "Activate app",
+      "name": "activate_app",
+      "description": "Bring an app's windows to the foreground and give it keyboard focus. type_text, press_key and element-id actions such as click and set_value do not need it; use it only when the app itself must be in front. Side effect: the window the user was working in loses focus."
+    },
+    {
+      "title": "Launch app",
+      "description": "Start an installed app that is not running yet, by the name the system's app list shows (the Start menu on Windows, the app launcher on Linux, Applications on macOS) or its id (bundle id on macOS, Start menu AppID on Windows, desktop file id on Linux), then wait for its first window. A unique start of a name is enough (\"calc\" for Calculator); several matches are listed instead of guessed. If the app is already running, nothing is started and the reply gives its pid: use get_app_state or activate_app. The reply names the running app and its pid for get_app_state. macOS opens it without bringing it to the front; on Windows and Linux its first window may come to the front, so the user's foreground rule applies. The user's app rules apply as they do to every app.",
+      "annotations": {
+        "readOnlyHint": false,
+        "title": "Launch app",
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "description": "App name as the system lists installed apps (\"Calculator\", \"Visual Studio Code\"), or its bundle id, Start menu AppID or desktop file id",
+            "type": "string"
+          },
+          "wait_seconds": {
+            "minimum": 0,
+            "maximum": 30,
+            "type": "number",
+            "description": "How long to wait for the app's first window (default 10). 0 starts it and returns at once."
+          }
+        },
+        "required": [
+          "app"
+        ]
+      },
+      "name": "launch_app"
+    },
+    {
+      "name": "screenshot",
+      "description": "Capture an app's largest window, or a whole display, as an image. The result text states the capture's screen origin and pixels-per-point so an image pixel can be converted into click or hover coordinates. Prefer get_app_state for interaction, which is cheaper and returns clickable element ids; for a Chrome tab the agent works in, use browser_screenshot instead, which sees the tab without bringing it to front. Use screenshot to verify an outcome or to see content the accessibility tree cannot describe (canvas, video, custom drawing), and zoom to read small text. Read-only; the captured window is not raised or focused.",
+      "inputSchema": {
+        "properties": {
+          "quality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "JPEG quality from 1 to 100 (default 55). Ignored for png. Raise it when small text must stay sharp."
+          },
+          "display": {
+            "type": "integer",
+            "description": "0-based display index from list_displays. Captures the whole display instead of an app window."
+          },
+          "max_width": {
+            "description": "Downscale the image to this width in pixels (default 1400). Lower it to save tokens.",
+            "type": "integer"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps. Captures that app's largest window. Provide either app or display, or \"frontmost\" for the app the user is looking at"
+          },
+          "format": {
+            "type": "string",
+            "description": "Image encoding (default png). Use jpeg for live remote viewing.",
+            "enum": [
+              "png",
+              "jpeg"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "title": "Screenshot",
+        "openWorldHint": false,
+        "idempotentHint": true,
+        "destructiveHint": false
+      },
+      "title": "Screenshot"
+    },
+    {
+      "name": "list_displays",
+      "description": "List every attached display with its index, resolution and position, for use with screenshot(display: N) and for interpreting screen coordinates on multi-monitor setups. Read-only.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "title": "List displays",
+      "annotations": {
+        "destructiveHint": false,
+        "title": "List displays",
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "idempotentHint": true
+      }
+    },
+    {
+      "description": "Right-click (secondary click) an element or screen position to open its context menu. Follow with get_app_state to read the menu items, then click one. Use click for normal activation. Pass element_id or x and y, not both. The user's pointer is treated as for click.",
+      "name": "right_click",
+      "inputSchema": {
+        "properties": {
+          "state_query": {
+            "type": "string",
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query"
+          },
+          "return_state": {
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+            "type": "boolean"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element id from the most recent get_app_state snapshot, e.g. e12"
+          },
+          "x": {
+            "type": "number",
+            "description": "Screen x coordinate in points, used together with y when no element_id is given"
+          },
+          "y": {
+            "type": "number",
+            "description": "Screen y coordinate in points, used together with x when no element_id is given"
+          }
+        },
+        "type": "object"
+      },
+      "title": "Right-click",
+      "annotations": {
+        "openWorldHint": false,
+        "idempotentHint": false,
+        "destructiveHint": true,
+        "readOnlyHint": false,
+        "title": "Right-click"
+      }
+    },
+    {
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "title": "Drag",
+        "idempotentHint": false
+      },
+      "title": "Drag",
+      "description": "Press at one point, move, and release at another to drag and drop, move a slider, or select a range. Give each end as an element id or as screen coordinates; the two ends may use different forms. A drop can move or reorder items in the app, so verify the result with get_app_state. On macOS a drag must stay inside one app window and never moves the user's pointer; on Windows and Linux most drags use real mouse input, which moves the user's pointer (the result then says via cursor).",
+      "name": "drag",
+      "inputSchema": {
+        "properties": {
+          "to_y": {
+            "type": "number",
+            "description": "Screen y to release at, used with to_x when no to_element_id is given"
+          },
+          "from_y": {
+            "description": "Screen y to start at, used with from_x when no from_element_id is given",
+            "type": "number"
+          },
+          "return_state": {
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+            "type": "boolean"
+          },
+          "to_x": {
+            "type": "number",
+            "description": "Screen x to release at, used with to_y when no to_element_id is given"
+          },
+          "from_element_id": {
+            "description": "Element to start the drag on, from get_app_state",
+            "type": "string"
+          },
+          "from_x": {
+            "type": "number",
+            "description": "Screen x to start at, used with from_y when no from_element_id is given"
+          },
+          "to_element_id": {
+            "type": "string",
+            "description": "Element to release on, from get_app_state"
+          },
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "set_value",
+      "description": "Replace a text field's entire contents in one step through the accessibility API, without keystrokes. Prefer it over type_text for long values or when the field already holds text; fall back to click plus type_text if the field rejects it, which the result reports. The previous value is discarded.",
+      "inputSchema": {
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "Text field to set, from get_app_state"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id."
+          },
+          "state_query": {
+            "type": "string",
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query"
+          },
+          "value": {
+            "description": "New complete value for the field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "element_id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "title": "Set field value",
+      "annotations": {
+        "title": "Set field value",
+        "readOnlyHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "destructiveHint": true
+      }
+    },
+    {
+      "inputSchema": {
+        "properties": {
+          "y1": {
+            "description": "Bottom edge, screen coordinates",
+            "type": "number"
+          },
+          "max_width": {
+            "type": "integer",
+            "description": "Downscale the zoomed image to this width in pixels (default 1400)"
+          },
+          "y0": {
+            "description": "Top edge, screen coordinates",
+            "type": "number"
+          },
+          "x0": {
+            "type": "number",
+            "description": "Left edge, screen coordinates"
+          },
+          "x1": {
+            "type": "number",
+            "description": "Right edge, screen coordinates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x0",
+          "y0",
+          "x1",
+          "y1"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "title": "Zoom into region",
+        "openWorldHint": false,
+        "idempotentHint": true,
+        "destructiveHint": false
+      },
+      "title": "Zoom into region",
+      "name": "zoom",
+      "description": "Capture one region of the screen at full resolution, to read small text, dense tables, file names or tiny controls that a normal screenshot blurs. Give the region as two corners in screen coordinates (the same space click uses); the result text explains how to map pixels in the zoomed image back to screen coordinates. Use screenshot for a whole window and get_app_state when the text is exposed by accessibility. Read-only."
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "title": "Hover",
+        "readOnlyHint": false
+      },
+      "inputSchema": {
+        "properties": {
+          "element_id": {
+            "type": "string",
+            "description": "Element id from the most recent get_app_state snapshot, e.g. e12"
+          },
+          "x": {
+            "type": "number",
+            "description": "Screen x coordinate in points, used together with y when no element_id is given"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id."
+          },
+          "y": {
+            "description": "Screen y coordinate in points, used together with x when no element_id is given",
+            "type": "number"
+          },
+          "state_query": {
+            "type": "string",
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query"
+          }
+        },
+        "type": "object"
+      },
+      "name": "hover",
+      "description": "Move the agent pointer over an element or screen position without clicking, to reveal hover menus, toolbars, tooltips or drag handles. Follow with get_app_state or screenshot to see what appeared. Use click to activate. Pass element_id or x and y, not both. On macOS the user's own mouse pointer is not moved; on Windows and Linux it may be, and the result then says via cursor.",
+      "title": "Hover"
+    },
+    {
+      "description": "Pause before the next action so the UI can catch up: page loads, animations, dialogs opening, apps launching. Follow with get_app_state or screenshot to confirm the new state instead of guessing. Sends no input.",
+      "title": "Wait",
+      "inputSchema": {
+        "properties": {
+          "seconds": {
+            "description": "Seconds to wait (default 1, maximum 30)",
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "name": "wait",
+      "annotations": {
+        "title": "Wait",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "title": "Run steps",
+      "inputSchema": {
+        "properties": {
+          "steps": {
+            "items": {
+              "properties": {
+                "args": {
+                  "description": "That tool's arguments, as you would pass them to it directly",
+                  "type": "object"
+                },
+                "tool": {
+                  "type": "string",
+                  "description": "Name of the tool to call, e.g. click, type_text, press_key, wait, browser_click"
+                }
+              },
+              "required": [
+                "tool"
+              ],
+              "type": "object"
+            },
+            "type": "array",
+            "description": "The actions to run, in order"
+          },
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          },
+          "return_state": {
+            "description": "Pass return_state to the last step, so the result ends with the state after it (the app you last read, or the page for a browser step)",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "title": "Run steps",
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "idempotentHint": false
+      },
+      "description": "Run a sequence of actions in one call, in order, stopping at the first step that fails. Each step names another tool and its arguments, and runs exactly as if you had called it: the same app and site rules, element id checks and password-field refusals apply. Use it for steps you already know will follow each other, like click a field, type, press return, after reading the app with get_app_state. Element ids from that snapshot stay valid until a step reads the app again. The result lists every step's outcome; when a step fails, the steps after it do not run and the call reports an error. Put return_state on run_steps, not on a step, to get the state after the last step. At most 20 steps; run_steps cannot contain run_steps.",
+      "name": "run_steps"
+    },
+    {
+      "inputSchema": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "description": "Zero-based character offset to start the selection at (default 0)"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Text element to select in, from get_app_state"
+          },
+          "length": {
+            "description": "Number of characters to select (default: through the end of the value)",
+            "type": "integer"
+          },
+          "return_state": {
+            "description": "After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.",
+            "type": "boolean"
+          },
+          "state_query": {
+            "description": "With return_state, list only elements whose role, label or value contains this text, like get_app_state's query",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "element_id"
+        ]
+      },
+      "annotations": {
+        "title": "Select text",
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "readOnlyHint": false,
+        "openWorldHint": false
+      },
+      "title": "Select text",
+      "name": "select_text",
+      "description": "Select a character range inside a text element through the accessibility API, for example to copy part of a value or to replace just that part with type_text. Defaults to selecting from `start` to the end of the value. Use set_value to replace the whole value instead. Only the selection changes; the text is not modified."
+    },
+    {
+      "description": "Read the plain text on the system clipboard, for example after press_key cmd+c (ctrl+c off macOS) copied a selection, or when the user says they copied something for you. Prefer get_app_state, browser_snapshot or screenshot to read what is on screen; use this for text that was deliberately copied. Images and files on the clipboard are reported as no text. Read-only, but the clipboard can hold private data the user copied, such as passwords, so do not repeat it beyond what the task needs.",
+      "inputSchema": {
+        "properties": {
+          "max_chars": {
+            "description": "Maximum characters to return (default 20000, maximum 200000). Longer text is cut off with a note giving its full length.",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "title": "Read clipboard",
+      "annotations": {
+        "readOnlyHint": true,
+        "title": "Read clipboard",
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false
+      },
+      "name": "clipboard_read"
+    },
+    {
+      "description": "Replace the system clipboard with plain text, typically so a long or multi-line value can be pasted with press_key cmd+v (ctrl+v off macOS) where set_value is rejected and type_text would be slow. This tool does not paste anything itself. Side effect: whatever the user had on the clipboard is overwritten and not restored, so tell the user when you use it. Prefer set_value or type_text when they work.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "Exact text to place on the clipboard, replacing its current contents",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "annotations": {
+        "title": "Write clipboard",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "idempotentHint": true
+      },
+      "title": "Write clipboard",
+      "name": "clipboard_write"
+    },
+    {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Absolute URL to open (default about:blank)"
+          },
+          "session_id": {
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1,
+            "maxLength": 128,
+            "type": "string"
+          }
+        }
+      },
+      "name": "browser_open_tab",
+      "description": "Open a URL in a new background tab inside the agent's own labelled tab group in the user's signed-in Chrome, and return its tab_id for browser_snapshot, browser_click, browser_type and browser_navigate. The tab opens in the background, so the user's browsing is not interrupted. Use browser_use_tab instead when the user already has the page open and signed in. The agent's tabs close when this MCP server exits; hand one the user should keep to them with browser_release_tab. Requires the Computer Use Chrome extension; a limited fallback mode applies without it.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "title": "Open browser tab"
+      },
+      "title": "Open browser tab"
+    },
+    {
+      "name": "browser_list_tabs",
+      "description": "List the tabs in the agent's own Chrome tab group, marking the active one, with the tab_id each other browser tool needs. Pass all=true to see every tab open in the browser, including the user's, so you can pick one to drive with browser_use_tab. It also lists the agent tabs closed in the last hour, with who closed each one and why. Read-only.",
+      "annotations": {
+        "title": "List browser tabs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "title": "List browser tabs",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "List every tab in the browser, not just the agent's (default false)"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "idempotentHint": true,
+        "title": "Adopt user's tab"
+      },
+      "name": "browser_use_tab",
+      "title": "Adopt user's tab",
+      "description": "Take over a tab the user already has open, instead of opening a new one. Use this when the page is already signed in or mid-flow \u2014 a checkout, a draft, a dashboard behind SSO \u2014 and re-opening the URL would lose that state. Find the tab_id with browser_list_tabs all=true. The tab stays exactly where it is in the user's window; it is not moved into the agent's group, not activated, and not reloaded. It is never closed by cleanup \u2014 call browser_release_tab to hand it back. Ask the user before taking over a tab they are actively working in. It also takes back a tab still held under the same session_id by an earlier MCP server process, for instance after an interrupted call restarted this server.",
+      "inputSchema": {
+        "required": [
+          "tab_id"
+        ],
+        "properties": {
+          "tab_id": {
+            "description": "tab_id of the user's tab, from browser_list_tabs all=true",
+            "type": "integer"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "description": "Hand one of the agent's tabs to the user. A tab taken over with browser_use_tab goes back as it was: the agent stops driving it and the page is left exactly as it is; call this as soon as you are done with it. A tab the agent opened is handed off: it leaves the agent's tab group and stays open where it is, as the user's tab, so no cleanup closes it \u2014 not browser_close_all_tabs, and not the cleanup that runs when this MCP server exits. Hand off a tab the user will keep working in (a form the agent filled in, a draft, a page they asked to see); the agent can take it over again later with browser_use_tab.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "idempotentHint": true,
+        "title": "Release adopted tab"
+      },
+      "name": "browser_release_tab",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of a tab previously adopted with browser_use_tab"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string",
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+          }
+        },
+        "required": [
+          "tab_id"
+        ]
+      },
+      "title": "Release adopted tab"
+    },
+    {
+      "description": "Make one of the agent's tabs the visible one in its window. Rarely needed: browser_snapshot, browser_read, browser_screenshot, browser_click, browser_type, browser_fill and browser_press_key all work on a background tab, frames included, so the user can keep using their own tab. By default the tab is only shown when the user is already looking at one of the agent's tabs; otherwise it stays in the background, the user keeps their tab, and the reply says it was not brought to front. bring_to_front=true switches the user's window to this tab and raises it over whatever they are doing, which interrupts them: it is a last resort, only for native keyboard input or a desktop capture that cannot work any other way, never to look at a page (use browser_screenshot). The user's own tabs are never selected.",
+      "name": "browser_select_tab",
+      "inputSchema": {
+        "properties": {
+          "bring_to_front": {
+            "type": "boolean",
+            "description": "Show the tab and raise its Chrome window even when the user is on one of their own tabs. This interrupts the user; last resort only, never to look at the page (browser_screenshot does that in the background). Default false: the tab is only shown when the user is already on an agent tab."
+          },
+          "index": {
+            "type": "integer",
+            "description": "1-based position within the agent's tabs; fallback mode only, when tab_id is unavailable"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "type": "string"
+          },
+          "tab_id": {
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "destructiveHint": false,
+        "title": "Select browser tab",
+        "readOnlyHint": false
+      },
+      "title": "Select browser tab"
+    },
+    {
+      "name": "browser_close_tab",
+      "annotations": {
+        "title": "Close browser tab",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "idempotentHint": true
+      },
+      "description": "Close one of the agent's tabs, discarding any unsaved page state. A tab taken over with browser_use_tab is released rather than closed \u2014 it belongs to the user. Use browser_close_all_tabs to clean up everything at the end of a task.",
+      "title": "Close browser tab",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "1-based position within the agent's tabs; fallback mode only, when tab_id is unavailable"
+          },
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "session_id": {
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1,
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      }
+    },
+    {
+      "name": "browser_snapshot",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_for_selector": {
+            "minLength": 1,
+            "maxLength": 2000,
+            "type": "string",
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI."
+          },
+          "session_id": {
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "offset": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer",
+            "description": "Control offset for pagination (default 0). Use the continuation offset from the previous result on an unchanged UI."
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 250,
+            "description": "Maximum controls returned per page (default 250, maximum 250).",
+            "minimum": 1
+          },
+          "tab_id": {
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+            "type": "integer"
+          },
+          "wait_timeout_ms": {
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tab_id"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "title": "Snapshot page elements",
+        "destructiveHint": false,
+        "openWorldHint": true
+      },
+      "title": "Snapshot page elements",
+      "description": "List the interactive elements (links, buttons, inputs, tabs, checkboxes, table and grid rows listed as row with their cell text, and other clickable elements) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password], and text the page lets you edit in place shows as [editable], such as span[editable] (click it, or browser_fill it); checkboxes, radios and switches are named by their label and show their state, such as (checked) or (unchecked, disabled). Controls inside frames (iframes), such as an embedded support chat, payment form or sign-in box, are listed after the page's own, each marked with the frame it is in; their indices work with browser_click, browser_fill and browser_upload_file like any other. Works on a background tab, so the user can be looking at something else. Use it before every browser_click, because indices change when the page changes; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, naming it on a dialog: line, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session; indices stay global across pages of an unchanged UI. Snapshot again after UI changes. While the page has a JavaScript dialog open (alert, confirm, prompt), the snapshot shows the dialog's type, message and dialog_id instead, for browser_handle_dialog."
+    },
+    {
+      "description": "Read the text of the page in one of the agent's tabs: headings marked with #, then paragraphs, lists and table text in reading order, including content scrolled out of view. Text inside frames (an embedded chat, a form from another site) follows the page's, each under a [frame \"name\"] line. Use it to read an article, results or documentation; use browser_snapshot to find something to click. Works on a background tab. Long pages come back in chunks: the result says where it stopped, and offset continues from there. Read-only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Only return lines containing this text (case-insensitive), each with its neighbouring lines and the heading above it"
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "Characters to return (default 20000, at most 200000)"
+          },
+          "session_id": {
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "offset": {
+            "description": "Character offset to start from, to continue a page that was cut off (default 0)",
+            "type": "integer"
+          },
+          "include_links": {
+            "type": "boolean",
+            "description": "Also list the page's links as text and URL (up to 150)"
+          }
+        },
+        "required": [
+          "tab_id"
+        ]
+      },
+      "title": "Read page text",
+      "annotations": {
+        "idempotentHint": true,
+        "title": "Read page text",
+        "readOnlyHint": true,
+        "openWorldHint": true,
+        "destructiveHint": false
+      },
+      "name": "browser_read"
+    },
+    {
+      "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone, frames included (an embedded chat, a payment form, a canvas or video). The tab is not selected, its window is not raised and the screen is not captured, so the user keeps working in their own tab; never bring a tab to front to look at it. Use it to check a result or to see what browser_snapshot and browser_read cannot describe. The result text gives the page's size in CSS pixels and how to turn an image pixel into browser_click x and y. Read-only.",
+      "annotations": {
+        "readOnlyHint": true,
+        "idempotentHint": true,
+        "destructiveHint": false,
+        "title": "Screenshot browser tab",
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tab_id"
+        ],
+        "properties": {
+          "quality": {
+            "minimum": 1,
+            "maximum": 100,
+            "type": "integer",
+            "description": "JPEG quality from 1 to 100 (default 55). Ignored for png. Raise it when small text must stay sharp."
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+          },
+          "tab_id": {
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+            "type": "integer"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg"
+            ],
+            "description": "Image encoding (default png). jpeg is smaller."
+          },
+          "max_width": {
+            "description": "Downscale the image to this width in pixels (default 1400). Lower it to save tokens.",
+            "type": "integer"
+          }
+        }
+      },
+      "title": "Screenshot browser tab",
+      "name": "browser_screenshot"
+    },
+    {
+      "name": "browser_page_errors",
+      "inputSchema": {
+        "properties": {
+          "session_id": {
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "tab_id": {
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tab_id"
+        ],
+        "type": "object"
+      },
+      "description": "List the problems the page in one of the agent's tabs has reported: uncaught JavaScript exceptions and console errors the page has logged since it loaded (Chrome keeps a limited number), and requests that failed since the agent attached to the tab (network errors and HTTP status 400 or above), oldest first, with how long ago each happened. Use it when a page is empty, broken or ignores an action, before navigating again or assuming a sign-in problem. The reply says when watching for failed requests began; ones Chrome still held from before are marked as earlier. Exceptions and console errors are read from what Chrome keeps for the page during this call only, so the page is not watched for them in between. The latest 50 are listed. URLs are shown without query strings, fragments or credentials, and request headers, cookies and bodies are never read. Read-only: it does not reload, navigate or show the tab.",
+      "annotations": {
+        "idempotentHint": true,
+        "title": "List page errors",
+        "openWorldHint": true,
+        "destructiveHint": false,
+        "readOnlyHint": true
+      },
+      "title": "List page errors"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false,
+        "openWorldHint": true,
+        "title": "Click in browser",
+        "idempotentHint": false
+      },
+      "name": "browser_click",
+      "description": "Click in one of the agent's tabs, either an element by its index from browser_snapshot (preferred) or a point given in page coordinates. Pass index or x and y, not both; an index can name an element inside a frame, which is pressed at its place on the page. Works on a background tab with real (trusted) mouse input, without selecting the tab or raising its window. An element out of view is scrolled into view first; when something else covers it (a banner, a dialog, another control) nothing is pressed and the call fails, naming what is in front. A checkbox, radio or switch reports what it is now. A tab the click opens (a target=_blank link or a popup) becomes one of the agent's tabs; find it with browser_list_tabs. Use click for native app windows. A click can submit forms or follow links, so snapshot first.",
+      "inputSchema": {
+        "required": [
+          "tab_id"
+        ],
+        "properties": {
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+          },
+          "y": {
+            "description": "Page y coordinate in CSS pixels, used together with x when no index is given",
+            "type": "number"
+          },
+          "wait_for_selector": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI."
+          },
+          "wait_timeout_ms": {
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "minimum": 0,
+            "maximum": 10000,
+            "type": "integer"
+          },
+          "x": {
+            "type": "number",
+            "description": "Page x coordinate in CSS pixels, used together with y when no index is given"
+          },
+          "index": {
+            "type": "integer",
+            "description": "Element index from the latest browser_snapshot of this tab. Preferred over coordinates."
+          },
+          "return_state": {
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "title": "Click in browser"
+    },
+    {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "y": {
+            "type": "number",
+            "description": "Page y coordinate in CSS pixels, used together with x when no index is given"
+          },
+          "tab_id": {
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+            "type": "integer"
+          },
+          "return_state": {
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+            "type": "boolean"
+          },
+          "index": {
+            "type": "integer",
+            "description": "Element index from the latest browser_snapshot of this tab. Preferred over coordinates."
+          },
+          "wait_timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "maximum": 10000
+          },
+          "session_id": {
+            "maxLength": 128,
+            "type": "string",
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1
+          },
+          "wait_for_selector": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "minLength": 1
+          },
+          "x": {
+            "type": "number",
+            "description": "Page x coordinate in CSS pixels, used together with y when no index is given"
+          }
+        },
+        "required": [
+          "tab_id"
+        ]
+      },
+      "annotations": {
+        "title": "Hover in browser",
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "idempotentHint": true,
+        "destructiveHint": false
+      },
+      "name": "browser_hover",
+      "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index (preferred) or at a point in page coordinates, to open a menu, submenu or tooltip that appears on hover. Nothing is pressed. Works on a background tab with real (trusted) mouse movement, without selecting the tab or raising its window; the element is scrolled into view and checked the way browser_click checks it, and when something else covers it the call fails, naming what is in front. Pass return_state with wait_for_selector to see what the hover opened in the same call. Use hover for native app windows.",
+      "title": "Hover in browser"
+    },
+    {
+      "title": "Type in browser",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "wait_for_selector": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "type": "string"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it."
+          },
+          "text": {
+            "description": "Exact text to type into the focused field",
+            "type": "string"
+          },
+          "wait_timeout_ms": {
+            "type": "integer",
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "maximum": 10000,
+            "minimum": 0
+          }
+        },
+        "required": [
+          "tab_id",
+          "text"
+        ]
+      },
+      "name": "browser_type",
+      "description": "Type text into the field that currently has focus in one of the agent's tabs; browser_click the field first. Text is inserted at the caret without clearing existing content: to replace a field's whole value use browser_fill. Use browser_press_key for Enter, Tab, Backspace, arrows and shortcuts such as Cmd+A, and type_text for native apps. Never use the desktop press_key or type_text for a Chrome tab: those go to whichever Chrome window is in front, which can be the user's.",
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Type in browser",
+        "idempotentHint": false
+      }
+    },
+    {
+      "description": "Replace the whole value of a text field in one of the agent's tabs: focuses the element by its browser_snapshot index, selects everything in it and puts the text in through Chrome's own text input, so the page sees the same trusted input events as typing. Works on input, textarea and contenteditable fields, including inside web components (open shadow roots), in a background tab without selecting it or raising its window. Pass an empty string to clear the field. The reply says whether the field now holds exactly the text, and what it holds when the page changed or limited it (not for password fields). Use browser_type to add at the caret instead, and browser_request_credentials for passwords and codes. Never use the desktop press_key or type_text for a Chrome tab: those go to whichever Chrome window is in front, which can be the user's.",
+      "annotations": {
+        "idempotentHint": true,
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Fill field in browser"
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "text": {
+            "description": "The field's new value, replacing everything in it. Empty clears the field.",
+            "type": "string"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it."
+          },
+          "index": {
+            "description": "Element index of the field from the latest browser_snapshot of this tab. An index naming a wrapper that holds exactly one field fills that field.",
+            "type": "integer"
+          },
+          "wait_for_selector": {
+            "type": "string",
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "wait_timeout_ms": {
+            "minimum": 0,
+            "maximum": 10000,
+            "type": "integer",
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action."
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "tab_id",
+          "index",
+          "text"
+        ]
+      },
+      "title": "Fill field in browser",
+      "name": "browser_fill"
+    },
+    {
+      "name": "browser_select_option",
+      "description": "Choose an option of a native select (dropdown) in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label, the way a person's choice in Chrome's dropdown lands: the selection changes and the page gets its input and change events. Chrome draws a select's dropdown outside the page, where browser_snapshot and browser_click cannot reach it, so use this instead of clicking. A label matches whole, ignoring case when nothing matches exactly. Several values choose several options of a select that allows multiple. Nothing is chosen when an option is missing or disabled, and the reply lists the options. Snapshots show each select's current choice. Works in a background tab without selecting it or raising its window. For a custom dropdown built from other elements, open it with browser_click and click its option.",
+      "annotations": {
+        "idempotentHint": true,
+        "title": "Choose option in browser",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "required": [
+          "tab_id",
+          "index",
+          "values"
+        ],
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session."
+          },
+          "wait_timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "maximum": 10000
+          },
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "index": {
+            "type": "integer",
+            "description": "Element index of the select from the latest browser_snapshot of this tab."
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Option values or visible labels to choose. One for an ordinary select; several only for a select that allows multiple, which then holds exactly these.",
+            "minItems": 1,
+            "type": "array"
+          },
+          "wait_for_selector": {
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it."
+          }
+        }
+      },
+      "title": "Choose option in browser"
+    },
+    {
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tab_id",
+          "index",
+          "paths"
+        ],
+        "properties": {
+          "wait_for_selector": {
+            "maxLength": 2000,
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "type": "string",
+            "minLength": 1
+          },
+          "tab_id": {
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs",
+            "type": "integer"
+          },
+          "index": {
+            "type": "integer",
+            "description": "Element index of the file input (input[file]), or of a label for one, from the latest browser_snapshot of this tab."
+          },
+          "wait_timeout_ms": {
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "maximum": 10000,
+            "type": "integer",
+            "minimum": 0
+          },
+          "return_state": {
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+            "type": "boolean"
+          },
+          "paths": {
+            "maxItems": 50,
+            "description": "Absolute paths of the files to attach, on the computer running Chrome and this server. Each must exist and be a regular file, not a folder. More than one needs an input with the multiple attribute. Replaces whatever files the input held.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1
+          },
+          "session_id": {
+            "minLength": 1,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "maxLength": 128,
+            "type": "string"
+          }
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Attach files in browser",
+        "idempotentHint": true
+      },
+      "name": "browser_upload_file",
+      "description": "Attach local files to a file input in one of the agent's tabs, by its browser_snapshot index, as if the user had picked them: Chrome sets the input's files and the page gets its usual input and change events. No file picker opens, the tab is not selected or raised, and no keyboard or mouse input is used. Snapshots list file inputs as input[file], including ones a page hides behind a styled upload button; the index of a label for one works too, and any other element is refused. Paths are absolute paths of regular files on the computer running Chrome and this server, which may not be the machine you run on; each is checked before anything is sent. Several paths need an input that takes several files (multiple). It never submits a form, but the page gets its change event, and many sites start uploading on it at once and then empty or replace the input; the reply names the files the page got and says when it took them that way. Check the page's own upload state before submitting or attaching again, so nothing is uploaded twice. Where the page waits for it, submit or press its upload button yourself when the user wants that, then check the page. Never click a file input or its upload button to open the picker: the native dialog cannot be driven from here.",
+      "title": "Attach files in browser"
+    },
+    {
+      "annotations": {
+        "title": "Ask the user to sign in",
+        "readOnlyHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "destructiveHint": false
+      },
+      "name": "browser_request_credentials",
+      "description": "Ask the user to sign in on the page in one of the agent's tabs without the values passing through you. Chrome shows the user a small window naming the site's real origin, with one field per input you list; what they type goes straight into those inputs and is never returned to you. Use it for passwords, verification codes and any secret instead of browser_type, and never ask the user to paste a secret into the conversation. Take the input indices from browser_snapshot (password inputs show as input[password]), then click the page's sign-in button yourself. Waits until the user answers, cancels, or the time runs out; if the user types into the page's own fields instead, or the page moves on, the window closes by itself and the reply says so, so do not ask again for the same fields. If your host app has its own private secret prompt that writes the answer to a file (MT Code's request_secret with delivery file, for example), ask there and pass each file as value_file instead: the server reads it and fills the field with no window in Chrome, and the value still never reaches you.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "fields": {
+            "description": "The inputs to fill, in the order the user should see them (1 to 6)",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "description": "Input index from the latest browser_snapshot of this tab"
+                },
+                "kind": {
+                  "enum": [
+                    "username",
+                    "email",
+                    "password",
+                    "code",
+                    "text"
+                  ],
+                  "description": "What the user is asked for; inferred from the input's type when omitted",
+                  "type": "string"
+                },
+                "value_file": {
+                  "description": "Absolute path of a file holding this field's value, written by the host app's own secret prompt. Read by the server and never shown to you; accepted only inside the folders the host app allows, so a path from anywhere else is refused. Give it on every field or on none.",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "session_id": {
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "description": "How long to wait for the user (default 180, at most 600)",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string",
+            "description": "One sentence the user sees explaining why you need to sign in"
+          }
+        },
+        "required": [
+          "tab_id",
+          "fields"
+        ]
+      },
+      "title": "Ask the user to sign in"
+    },
+    {
+      "title": "Press key in browser",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "key": {
+            "minLength": 1,
+            "type": "string",
+            "description": "Key to press: Enter, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, F1-F12 or a single character. A combination such as 'cmd+a' is accepted too.",
+            "maxLength": 40
+          },
+          "session_id": {
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "type": "string"
+          },
+          "modifiers": {
+            "items": {
+              "enum": [
+                "cmd",
+                "ctrl",
+                "alt",
+                "shift"
+              ],
+              "type": "string"
+            },
+            "description": "Modifier keys held during the press. cmd is Command on macOS and the Windows key elsewhere; for editing shortcuts cmd and ctrl mean the same on every platform.",
+            "maxItems": 4,
+            "type": "array"
+          },
+          "return_state": {
+            "type": "boolean",
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it."
+          },
+          "wait_timeout_ms": {
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "maximum": 10000,
+            "type": "integer",
+            "minimum": 0
+          },
+          "wait_for_selector": {
+            "maxLength": 2000,
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "tab_id",
+          "key"
+        ]
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "title": "Press key in browser"
+      },
+      "description": "Press a key in one of the agent's tabs, optionally with modifiers held: Enter to submit, Tab to move to the next field, Escape, Backspace, Delete, arrows, Home/End, PageUp/PageDown, F1-F12, a character, or a shortcut such as key='a' modifiers=['cmd'] to select all in the focused field. Works in a background tab: the key goes to that tab's page only, never to the user's windows, and browser shortcuts (close tab, quit) never reach Chrome itself. Editing shortcuts (select all, copy, cut, paste, undo) work with cmd or ctrl on every platform. The reply says where focus is and how many characters are selected. Tab fails rather than leave focus where it was, and Backspace checks the focused field changed. Use browser_type for text and browser_fill to replace a field's value. Never use the desktop press_key or type_text for a Chrome tab: those go to whichever Chrome window is in front, which can be the user's. Enter can submit forms and Backspace deletes, so check the page state with browser_snapshot first.",
+      "name": "browser_press_key"
+    },
+    {
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "enum": [
+              "accept",
+              "dismiss"
+            ],
+            "type": "string",
+            "description": "accept (OK) or dismiss (Cancel)"
+          },
+          "session_id": {
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "maxLength": 128,
+            "type": "string",
+            "minLength": 1
+          },
+          "dialog_id": {
+            "type": "string",
+            "description": "dialog_id of the dialog being answered, from browser_snapshot (such as d3). A different dialog open now is refused instead of answered"
+          },
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "prompt_text": {
+            "type": "string",
+            "description": "Text to enter into a prompt dialog before accepting it. Only with action=accept on a prompt"
+          }
+        },
+        "required": [
+          "tab_id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "title": "Answer JavaScript dialog",
+      "name": "browser_handle_dialog",
+      "description": "Answer the JavaScript dialog (alert, confirm, prompt or leave-page) open in one of the agent's tabs. While one is open the page is paused: browser_snapshot shows the dialog's type, message and dialog_id instead of the page, and other browser commands on the tab say a dialog is open. accept presses OK and dismiss presses Cancel. prompt_text is entered into a prompt before accepting it; without it, a prompt is accepted with its default text. Pass the dialog_id from the snapshot, so a dialog that replaced the one you read is refused instead of answered. Works on a background tab without showing it or using the keyboard. A dialog that opened before the agent attached to the tab cannot be seen or answered; the user answers that one in Chrome. Accepting a confirm can submit, delete or leave a page with unsaved changes, so read the message, and ask the user before confirming anything irreversible.",
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "title": "Answer JavaScript dialog",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "browser_close_all_tabs",
+      "title": "Close all agent tabs",
+      "description": "Close every tab the agent opened, including tabs its clicks opened, and remove its tab group. Tabs taken over with browser_use_tab are released back to the user, not closed. Call this when finished with the browser so no empty group is left in the user's tab strip. The MCP process also runs this automatically when the Computer Use session ends, so hand a tab the user should keep to them with browser_release_tab first. Unsaved state in the agent's tabs is lost.",
+      "annotations": {
+        "openWorldHint": false,
+        "title": "Close all agent tabs",
+        "idempotentHint": true,
+        "readOnlyHint": false,
+        "destructiveHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "description": "Point one of the agent's tabs at a different URL, replacing the current page; unsaved page state is lost. Use browser_open_tab to keep the current page and open another. Follow with browser_snapshot, since element indices reset after navigation.",
+      "title": "Navigate browser tab",
+      "name": "browser_navigate",
+      "annotations": {
+        "idempotentHint": false,
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "title": "Navigate browser tab"
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_for_selector": {
+            "description": "Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.",
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "wait_timeout_ms": {
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.",
+            "type": "integer"
+          },
+          "tab_id": {
+            "type": "integer",
+            "description": "tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs"
+          },
+          "session_id": {
+            "description": "Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.",
+            "maxLength": 128,
+            "type": "string",
+            "minLength": 1
+          },
+          "url": {
+            "description": "Absolute URL to load in the tab",
+            "type": "string"
+          },
+          "return_state": {
+            "description": "Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tab_id",
+          "url"
+        ]
+      }
+    }
+  ],
+  "warmup_notes": [
+    {
+      "name": "Calculator",
+      "pass": true,
+      "detail": "steps=[7:eid=e8 ok=True line='[e8] Button \"7\"'; Add:eid=e18 ok=True line='[e18] Button \"Add\"'; 8:eid=e8 ok=True line='[e8] Button \"8\"'; Equals:eid=e22 ok=True line='[e22] Button \"Equals\"']; verify_snapshot_ok=True has15=True evidence_lines=['StaticText \"\\u200e15\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Calculator > Quit Calculator)\""
+    },
+    {
+      "name": "TextEdit",
+      "pass": true,
+      "detail": "marker=final-aitb; steps=[cmd+n ok=True; set_value eid=e3 line='[e3] TextArea (focused)' ok=True resp='set e3 to 10 characters']; verify_snapshot_ok=True marker_visible=True evidence=['[e3] TextArea \"final-aitb\" (focused)']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (TextEdit > Quit TextEdit)\""
+    },
+    {
+      "name": "Finder",
+      "pass": true,
+      "detail": "activate_app ok=True 'activated Finder (pid 89381)'; snap1_ok=True ev1={'elements': 107, 'windows': 3, 'has_window_word': True, 'windows_ge_1': True}; snap2_ok=True ev2={'elements': 107, 'windows': 3, 'has_window_word': True, 'windows_ge_1': True}; hover: hover tool=hover eid=e56 line='[e56] Button \"Name\"' ok=True resp='hovering at (701, 176) in background \u2014 call get_app_state or screenshot to see what appeared'; Finder not quit (left running intentionally)"
+    },
+    {
+      "name": "Safari",
+      "pass": true,
+      "detail": "steps=[set_value address eid=e34 line='[e34] TextField \"smart search field\" (focused)' ok=True; press Return ok=True]; verify_ok=True hasExample=True evidence=['\u2500\u2500 window 0: \"School \u2014 Example Domain\"', '[e1] Window \"School \u2014 Example Domain\"', '[e4] WebArea \"Example Domain\"', '[e22] RadioButton \"Example Domain\" value=\"1\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Safari > Quit Safari)\""
+    },
+    {
+      "name": "Terminal",
+      "pass": true,
+      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 4958) with 1 window. Read it with get_app_state app=\"4958\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:26:54 on ttys002 You have new mail. srihari@Sriharis-M\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)"
+    },
+    {
+      "name": "Calendar",
+      "pass": true,
+      "detail": "snap1_ok=True; clicked Today eid=e11 line='[e11] Button \"Today\"' ok=True resp='pressed e11 \"Today\" via AXPress'; snap2_ok=True snap2_len=3164; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Calendar > Quit Calendar)\""
+    },
+    {
+      "name": "Clock",
+      "pass": true,
+      "detail": "snap1_ok=True; clicked World Clock eid=e18 line='[e18] RadioButton \"World Clock\" value=\"1\"' ok=True resp='pressed e18 \"World Clock\" via AXPress'; snap2_ok=True snap2_len=1197; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Clock > Quit Clock)\""
+    },
+    {
+      "name": "Dictionary",
+      "pass": true,
+      "detail": "steps=[set_value eid=e46 line='[e46] TextField \"apple\" (focused)' ok=True; Return ok=True]; verify_ok=True apple_occurrences=33 beyond_field=True verify_src=full_snapshot evidence_beyond=['StaticText \"apple\"', 'StaticText \"apple butter\"', 'StaticText \"apple-cheeked\"', 'StaticText \"apple core\"'] all_evidence=['Dictionary [com.apple.Dictionary] pid=5243 frontmost=false windows=1', 'StaticText \"apple\"', 'StaticText \"apple butter\"', 'StaticText \"apple-cheeked\"', 'StaticText \"apple core\"', 'StaticText \"apple doll\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Dictionary > Quit Dictionary)\""
+    },
+    {
+      "name": "System Settings",
+      "pass": true,
+      "detail": "launch_ok=True; snap_ok=True ev={'elements': 64, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} snap_len=2953 (read-only, no settings changed; System Settings left running, no quit attempted)"
+    },
+    {
+      "name": "Reminders",
+      "pass": false,
+      "detail": "snap1_ok=True; click Today eid=e5 line='[e5] Button \"Today, 0 reminders, Selected\"' ok=False resp='error: not clicked: e5 is covered at (368, 348) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, then call get_app_state again'; click Today eid=e43 line='[e43] TextArea \"Today \"' ok=False resp='error: not clicked: e43 is covered at (696, 335) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, then call get_app_state again'; snap2_ok=True snap2_len=2678; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Reminders > Quit Reminders)\""
+    }
+  ],
+  "apps": [
+    {
+      "name": "Calculator",
+      "pass": true,
+      "detail": "steps=[7:eid=e8 ok=True line='[e8] Button \"7\"'; Add:eid=e18 ok=True line='[e18] Button \"Add\"'; 8:eid=e8 ok=True line='[e8] Button \"8\"'; Equals:eid=e22 ok=True line='[e22] Button \"Equals\"']; verify_snapshot_ok=True has15=True evidence_lines=['StaticText \"\\u200e15\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Calculator > Quit Calculator)\"",
+      "wall_ms": 5668,
+      "calls": 12
+    },
+    {
+      "name": "TextEdit",
+      "pass": true,
+      "detail": "marker=final-t7kW; steps=[cmd+n ok=True; set_value eid=e3 line='[e3] TextArea (focused)' ok=True resp='set e3 to 10 characters']; verify_snapshot_ok=True marker_visible=True evidence=['[e3] TextArea \"final-t7kW\" (focused)']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (TextEdit > Quit TextEdit)\"",
+      "wall_ms": 29417,
+      "calls": 8
+    },
+    {
+      "name": "Finder",
+      "pass": true,
+      "detail": "activate_app ok=True 'activated Finder (pid 89381)'; snap1_ok=True ev1={'elements': 107, 'windows': 3, 'has_window_word': True, 'windows_ge_1': True}; snap2_ok=True ev2={'elements': 107, 'windows': 3, 'has_window_word': True, 'windows_ge_1': True}; hover: hover tool=hover eid=e56 line='[e56] Button \"Name\"' ok=True resp='hovering at (701, 176) in background \u2014 call get_app_state or screenshot to see what appeared'; Finder not quit (left running intentionally)",
+      "wall_ms": 2254,
+      "calls": 4
+    },
+    {
+      "name": "Safari",
+      "pass": true,
+      "detail": "steps=[set_value address eid=e34 line='[e34] TextField \"smart search field\" (focused)' ok=True; press Return ok=True]; verify_ok=True hasExample=True evidence=['\u2500\u2500 window 0: \"School \u2014 Example Domain\"', '[e1] Window \"School \u2014 Example Domain\"', '[e4] WebArea \"Example Domain\"', '[e22] RadioButton \"Example Domain\" value=\"1\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Safari > Quit Safari)\"",
+      "wall_ms": 33317,
+      "calls": 7
+    },
+    {
+      "name": "Terminal",
+      "pass": true,
+      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 5579) with 1 window. Read it with get_app_state app=\"5579\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:32:29 on ttys002 You have new mail. srihari@Sriharis-M\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)",
+      "wall_ms": 5224,
+      "calls": 9
+    },
+    {
+      "name": "Calendar",
+      "pass": true,
+      "detail": "snap1_ok=True; clicked Today eid=e11 line='[e11] Button \"Today\"' ok=True resp='pressed e11 \"Today\" via AXPress'; snap2_ok=True snap2_len=3200; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Calendar > Quit Calendar)\"",
+      "wall_ms": 31490,
+      "calls": 6
+    },
+    {
+      "name": "Clock",
+      "pass": true,
+      "detail": "snap1_ok=True; clicked World Clock eid=e18 line='[e18] RadioButton \"World Clock\" value=\"1\"' ok=True resp='pressed e18 \"World Clock\" via AXPress'; snap2_ok=True snap2_len=1197; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Clock > Quit Clock)\"",
+      "wall_ms": 31682,
+      "calls": 6
+    },
+    {
+      "name": "Dictionary",
+      "pass": true,
+      "detail": "steps=[set_value eid=e46 line='[e46] TextField \"apple\" (focused)' ok=True; Return ok=True]; verify_ok=True apple_occurrences=33 beyond_field=True verify_src=full_snapshot evidence_beyond=['StaticText \"apple\"', 'StaticText \"apple butter\"', 'StaticText \"apple-cheeked\"', 'StaticText \"apple core\"'] all_evidence=['Dictionary [com.apple.Dictionary] pid=5913 frontmost=false windows=1', 'StaticText \"apple\"', 'StaticText \"apple butter\"', 'StaticText \"apple-cheeked\"', 'StaticText \"apple core\"', 'StaticText \"apple doll\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Dictionary > Quit Dictionary)\"",
+      "wall_ms": 32123,
+      "calls": 7
+    },
+    {
+      "name": "System Settings",
+      "pass": true,
+      "detail": "launch_ok=True; snap_ok=True ev={'elements': 64, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} snap_len=2953 (read-only, no settings changed; System Settings left running, no quit attempted)",
+      "wall_ms": 1099,
+      "calls": 2
+    },
+    {
+      "name": "Reminders",
+      "pass": false,
+      "detail": "snap1_ok=True; click Today eid=e5 line='[e5] Button \"Today, 0 reminders, Selected\"' ok=False resp='error: not clicked: e5 is covered at (368, 348) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, then call get_app_state again'; click Today eid=e43 line='[e43] TextArea \"Today \"' ok=False resp='error: not clicked: e43 is covered at (696, 335) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, then call get_app_state again'; snap2_ok=True snap2_len=2678; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Reminders > Quit Reminders)\"",
+      "wall_ms": 4873,
+      "calls": 8
+    }
+  ],
+  "per_app": {
+    "calculator": {
+      "name": "Calculator",
+      "pass": true,
+      "detail": "steps=[7:eid=e8 ok=True line='[e8] Button \"7\"'; Add:eid=e18 ok=True line='[e18] Button \"Add\"'; 8:eid=e8 ok=True line='[e8] Button \"8\"'; Equals:eid=e22 ok=True line='[e22] Button \"Equals\"']; verify_snapshot_ok=True has15=True evidence_lines=['StaticText \"\\u200e15\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Calculator > Quit Calculator)\"",
+      "wall_ms": 5668,
+      "calls": 12
+    },
+    "textedit": {
+      "name": "TextEdit",
+      "pass": true,
+      "detail": "marker=final-t7kW; steps=[cmd+n ok=True; set_value eid=e3 line='[e3] TextArea (focused)' ok=True resp='set e3 to 10 characters']; verify_snapshot_ok=True marker_visible=True evidence=['[e3] TextArea \"final-t7kW\" (focused)']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (TextEdit > Quit TextEdit)\"",
+      "wall_ms": 29417,
+      "calls": 8,
+      "marker": "final-t7kW"
+    },
+    "finder": {
+      "name": "Finder",
+      "pass": true,
+      "detail": "activate_app ok=True 'activated Finder (pid 89381)'; snap1_ok=True ev1={'elements': 107, 'windows': 3, 'has_window_word': True, 'windows_ge_1': True}; snap2_ok=True ev2={'elements': 107, 'windows': 3, 'has_window_word': True, 'windows_ge_1': True}; hover: hover tool=hover eid=e56 line='[e56] Button \"Name\"' ok=True resp='hovering at (701, 176) in background \u2014 call get_app_state or screenshot to see what appeared'; Finder not quit (left running intentionally)",
+      "wall_ms": 2254,
+      "calls": 4
+    },
+    "safari": {
+      "name": "Safari",
+      "pass": true,
+      "detail": "steps=[set_value address eid=e34 line='[e34] TextField \"smart search field\" (focused)' ok=True; press Return ok=True]; verify_ok=True hasExample=True evidence=['\u2500\u2500 window 0: \"School \u2014 Example Domain\"', '[e1] Window \"School \u2014 Example Domain\"', '[e4] WebArea \"Example Domain\"', '[e22] RadioButton \"Example Domain\" value=\"1\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Safari > Quit Safari)\"",
+      "wall_ms": 33317,
+      "calls": 7
+    },
+    "terminal": {
+      "name": "Terminal",
+      "pass": true,
+      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 5579) with 1 window. Read it with get_app_state app=\"5579\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:32:29 on ttys002 You have new mail. srihari@Sriharis-M\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)",
+      "wall_ms": 5224,
+      "calls": 9
+    },
+    "calendar": {
+      "name": "Calendar",
+      "pass": true,
+      "detail": "snap1_ok=True; clicked Today eid=e11 line='[e11] Button \"Today\"' ok=True resp='pressed e11 \"Today\" via AXPress'; snap2_ok=True snap2_len=3200; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Calendar > Quit Calendar)\"",
+      "wall_ms": 31490,
+      "calls": 6
+    },
+    "clock": {
+      "name": "Clock",
+      "pass": true,
+      "detail": "snap1_ok=True; clicked World Clock eid=e18 line='[e18] RadioButton \"World Clock\" value=\"1\"' ok=True resp='pressed e18 \"World Clock\" via AXPress'; snap2_ok=True snap2_len=1197; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Clock > Quit Clock)\"",
+      "wall_ms": 31682,
+      "calls": 6
+    },
+    "dictionary": {
+      "name": "Dictionary",
+      "pass": true,
+      "detail": "steps=[set_value eid=e46 line='[e46] TextField \"apple\" (focused)' ok=True; Return ok=True]; verify_ok=True apple_occurrences=33 beyond_field=True verify_src=full_snapshot evidence_beyond=['StaticText \"apple\"', 'StaticText \"apple butter\"', 'StaticText \"apple-cheeked\"', 'StaticText \"apple core\"'] all_evidence=['Dictionary [com.apple.Dictionary] pid=5913 frontmost=false windows=1', 'StaticText \"apple\"', 'StaticText \"apple butter\"', 'StaticText \"apple-cheeked\"', 'StaticText \"apple core\"', 'StaticText \"apple doll\"']; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Dictionary > Quit Dictionary)\"",
+      "wall_ms": 32123,
+      "calls": 7
+    },
+    "system_settings": {
+      "name": "System Settings",
+      "pass": true,
+      "detail": "launch_ok=True; snap_ok=True ev={'elements': 64, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} snap_len=2953 (read-only, no settings changed; System Settings left running, no quit attempted)",
+      "wall_ms": 1099,
+      "calls": 2
+    },
+    "reminders": {
+      "name": "Reminders",
+      "pass": false,
+      "detail": "snap1_ok=True; click Today eid=e5 line='[e5] Button \"Today, 0 reminders, Selected\"' ok=False resp='error: not clicked: e5 is covered at (368, 348) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, then call get_app_state again'; click Today eid=e43 line='[e43] TextArea \"Today \"' ok=False resp='error: not clicked: e43 is covered at (696, 335) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, then call get_app_state again'; snap2_ok=True snap2_len=2678; quit: cmd+q ok=True \"pressed cmd+q through the app's menu (Reminders > Quit Reminders)\"",
+      "wall_ms": 4873,
+      "calls": 8
+    }
+  },
+  "totals": {
+    "pass_count": 9,
+    "total_wall_ms": 177147,
+    "total_calls": 69,
+    "recorded_span_ms": 178337,
+    "overall_wall_ms": 420994
+  },
+  "total_wall_ms": 177147,
+  "total_calls": 69,
+  "pass_count": 9,
+  "tool_latencies": {
+    "launch_app": [
+      606,
+      26301,
+      41,
+      29354,
+      47,
+      335,
+      28215,
+      18,
+      28380,
+      34,
+      28334,
+      33,
+      16,
+      346
+    ],
+    "get_app_state": [
+      137,
+      32,
+      22,
+      24,
+      31,
+      29,
+      105,
+      44,
+      36,
+      96,
+      61,
+      50,
+      33,
+      37,
+      19,
+      84,
+      84,
+      73,
+      32,
+      99,
+      52,
+      79,
+      67,
+      32,
+      21,
+      28
+    ],
+    "click": [
+      385,
+      481,
+      458,
+      508,
+      1005,
+      643,
+      727,
+      969,
+      864
+    ],
+    "press_key": [
+      11,
+      9,
+      7,
+      171,
+      10,
+      51,
+      49,
+      47,
+      10,
+      6,
+      160,
+      14,
+      10
+    ],
+    "set_value": [
+      7,
+      11,
+      1
+    ],
+    "activate_app": [
+      269,
+      264
+    ],
+    "hover": [
+      817
+    ],
+    "type_text": [
+      76
+    ]
+  },
+  "medians": {
+    "get_app_state": 40,
+    "snapshot": 40,
+    "click": 643,
+    "launch_app": 340,
+    "launch": 340,
+    "press_key": 11,
+    "press": 11,
+    "set_value": 7,
+    "type_text": 76,
+    "hover": 817
+  },
+  "medians_note": "Recorded pass only, medians (never means). 'snapshot' is the same actual tool as 'get_app_state' (get_app_state); 'launch' aliases launch_app (launch_app) and 'press' aliases press_key (press_key) with any distinct-named calls merged. Null means no recorded calls of that tool.",
+  "micro": {
+    "get_app_state_calculator": {
+      "median_ms": 16,
+      "min_ms": 12,
+      "max_ms": 28,
+      "reps_ms": [
+        28,
+        14,
+        12,
+        12,
+        27,
+        16,
+        17
+      ],
+      "ok_count": 7,
+      "note": "get_app_state (default, no query) on Calculator; setup: pkill Calculator before micro segment (noted); launch Calculator ok=True; setup snapshot ok=True digit7 eid=e8 line='[e8] Button \"7\"'; activate Calculator: True | final setup: pkill Calculator before micro segment (noted); launch Calculator ok=True; setup snapshot ok=True digit7 eid=e8 line='[e8] Button \"7\"'; activate Calculator: True; quit Calculator: cmd+q ok=True 'pressed cmd+q'"
+    },
+    "click_calculator_digit": {
+      "median_ms": 292,
+      "min_ms": 290,
+      "max_ms": 610,
+      "reps_ms": [
+        610,
+        295,
+        292,
+        292,
+        290,
+        290,
+        294
+      ],
+      "ok_count": 7,
+      "note": "click Calculator digit '7' by ref (ref refreshed by untimed setup snapshot before each rep); setup: pkill Calculator before micro segment (noted); launch Calculator ok=True; setup snapshot ok=True digit7 eid=e8 line='[e8] Button \"7\"'; activate Calculator: True | final setup: pkill Calculator before micro segment (noted); launch Calculator ok=True; setup snapshot ok=True digit7 eid=e8 line='[e8] Button \"7\"'; activate Calculator: True; quit Calculator: cmd+q ok=True 'pressed cmd+q'"
+    },
+    "press_return_calculator": {
+      "median_ms": 55,
+      "min_ms": 51,
+      "max_ms": 76,
+      "reps_ms": [
+        51,
+        76,
+        55,
+        55,
+        60,
+        67,
+        51
+      ],
+      "ok_count": 7,
+      "note": "press Return (press_key) with Calculator frontmost; setup: pkill Calculator before micro segment (noted); launch Calculator ok=True; setup snapshot ok=True digit7 eid=e8 line='[e8] Button \"7\"'; activate Calculator: True | final setup: pkill Calculator before micro segment (noted); launch Calculator ok=True; setup snapshot ok=True digit7 eid=e8 line='[e8] Button \"7\"'; activate Calculator: True; quit Calculator: cmd+q ok=True 'pressed cmd+q'"
+    },
+    "set_value_textedit": {
+      "median_ms": 1,
+      "min_ms": 0,
+      "max_ms": 1,
+      "reps_ms": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "ok_count": 7,
+      "note": "set_value on TextEdit text area by ref (ref refreshed by untimed setup snapshot before each rep); setup: pkill TextEdit before micro segment (noted); launch TextEdit ok=True; ensure_textarea: found eid=e63 line='[e63] TextField'; textarea eid=e63 line='[e63] TextField' | final setup: pkill TextEdit before micro segment (noted); launch TextEdit ok=True; ensure_textarea: found eid=e63 line='[e63] TextField'; textarea eid=e63 line='[e63] TextField'; quit TextEdit (discard handling): cmd+q ok=True \"pressed cmd+q through the app's menu (TextEdit > Quit TextEdit)\""
+    },
+    "type_text_textedit": {
+      "median_ms": 72,
+      "min_ms": 68,
+      "max_ms": 92,
+      "reps_ms": [
+        84,
+        92,
+        72,
+        70,
+        68,
+        72,
+        73
+      ],
+      "ok_count": 7,
+      "note": "type_text 20 chars ('0123456789ABCDEFGHIJ') into TextEdit text area; setup: pkill TextEdit before micro segment (noted); launch TextEdit ok=True; ensure_textarea: found eid=e63 line='[e63] TextField'; textarea eid=e63 line='[e63] TextField' | final setup: pkill TextEdit before micro segment (noted); launch TextEdit ok=True; ensure_textarea: found eid=e63 line='[e63] TextField'; textarea eid=e63 line='[e63] TextField'; quit TextEdit (discard handling): cmd+q ok=True \"pressed cmd+q through the app's menu (TextEdit > Quit TextEdit)\""
+    }
+  },
+  "micro_notes": [
+    "Micro section: 7 reps each; reps_ms times only the named tool call (external monotonic timing in this driver around that single call). Ref-refresh snapshots between reps are untimed setup calls. Micro calls (reps + setup) are counted only in this micro section, not in recorded per-app walls, totals, tool_latencies or medians.",
+    "Micro apps (Calculator, TextEdit) were cleaned (quit/pkill) before and after the micro segments; pkill use is noted in setup details."
+  ],
+  "outliers": [
+    {
+      "app": "TextEdit",
+      "tool": "launch_app",
+      "ms": 26301,
+      "cause": "cold launch / server-internal wait (evidence: first launch_app for app in recorded pass took 26301ms; immediate retry reported already running, retry_ms=41 retry_ok=True; was_first_launch_for_app=True)",
+      "retry_result": "retry_ok=True retry_ms=41 retry_text='TextEdit is already running (pid 5402) \u2014 nothing was started. Read it with get_app_state app=\"5402\", or bring it forward with activate_app'",
+      "retry_ms": 41,
+      "retry_ok": true
+    },
+    {
+      "app": "Safari",
+      "tool": "launch_app",
+      "ms": 29354,
+      "cause": "cold launch / server-internal wait (evidence: first launch_app for app in recorded pass took 29354ms; immediate retry reported already running, retry_ms=47 retry_ok=True; was_first_launch_for_app=True)",
+      "retry_result": "retry_ok=True retry_ms=47 retry_text='Safari is already running (pid 5542) \u2014 nothing was started. Read it with get_app_state app=\"5542\", or bring it forward with activate_app'",
+      "retry_ms": 47,
+      "retry_ok": true
+    },
+    {
+      "app": "Calendar",
+      "tool": "launch_app",
+      "ms": 28215,
+      "cause": "cold launch / server-internal wait (evidence: first launch_app for app in recorded pass took 28215ms; immediate retry reported already running, retry_ms=18 retry_ok=True; was_first_launch_for_app=True)",
+      "retry_result": "retry_ok=True retry_ms=18 retry_text='Calendar is already running (pid 5697) \u2014 nothing was started. Read it with get_app_state app=\"5697\", or bring it forward with activate_app'",
+      "retry_ms": 18,
+      "retry_ok": true
+    },
+    {
+      "app": "Clock",
+      "tool": "launch_app",
+      "ms": 28380,
+      "cause": "cold launch / server-internal wait (evidence: first launch_app for app in recorded pass took 28380ms; immediate retry reported already running, retry_ms=34 retry_ok=True; was_first_launch_for_app=True)",
+      "retry_result": "retry_ok=True retry_ms=34 retry_text='Clock is already running (pid 5830) \u2014 nothing was started. Read it with get_app_state app=\"5830\", or bring it forward with activate_app'",
+      "retry_ms": 34,
+      "retry_ok": true
+    },
+    {
+      "app": "Dictionary",
+      "tool": "launch_app",
+      "ms": 28334,
+      "cause": "cold launch / server-internal wait (evidence: first launch_app for app in recorded pass took 28334ms; immediate retry reported already running, retry_ms=33 retry_ok=True; was_first_launch_for_app=True)",
+      "retry_result": "retry_ok=True retry_ms=33 retry_text='Dictionary is already running (pid 5913) \u2014 nothing was started. Read it with get_app_state app=\"5913\", or bring it forward with activate_app'",
+      "retry_ms": 33,
+      "retry_ok": true
+    }
+  ],
+  "calls_counting": "totals.total_calls, apps[].calls, tool_latencies and medians count recorded-pass tools/call only, including flagged outlier retry calls (see outliers[]; each retry entry also carries retry_ms). Warm-up calls are excluded from all published timings (warmup_notes carry no timings). Micro rep calls and micro setup calls appear only in the micro section and are explicitly NOT counted in per-app walls, totals, tool_latencies or medians. initialize and tools/list are not counted as tools/call.",
+  "cleanup_notes": [
+    "pkill cleanup of Calculator/TextEdit/Safari/Terminal/Calendar/Clock/Dictionary/Reminders at start of each pass; quit via cmd+q per app where the task specifies it, with pkill of any leftover noted in that app's detail. Finder and System Settings are left running (their tasks are snapshot/activate based).",
+    "pkill of the 8 cleanup apps between warm-up and recorded passes (noted); server process killed and respawned fresh.",
+    "final pkill of the 8 cleanup apps after all passes (noted); Finder/System Settings left as-is."
+  ],
+  "textedit_marker_recorded": "final-t7kW",
+  "timeout_rule": "45s per tool call: FAIL that app, restart server, continue.",
+  "outlier_rule": ">5s recorded tool call: one immediate literal retry, classified cause + retry_result in outliers[]. Transport timeouts (>45s) are recorded as outliers with server restart instead of a queued retry."
+}
