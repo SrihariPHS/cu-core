@@ -529,6 +529,14 @@ func parseLeadingNumber(_ s: String) -> Double? {
     guard seenDigit, let v = Double(out) else { return nil }
     return v
 }
+/// Normalized unit word of a spoken slider value ("15 minutes" -> "minute",
+/// "1 second" -> "second", "50%" -> ""). Tells same-valued sliders
+/// (0 hours vs 0 seconds) apart during live re-resolution.
+func sliderUnitText(_ s: String) -> String {
+    let words = s.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+    guard let last = words.last else { return "" }
+    return last.hasSuffix("s") ? String(last.dropLast()) : last
+}
 func sliderDoubleValue(_ raw: Any) -> Double? {
     if CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID() { return nil }
     if let n = raw as? NSNumber { return n.doubleValue }
@@ -1201,15 +1209,54 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
         guard let target = sliderDoubleValue(raw) else {
             throw Err.invalidParams("set_value for AXSlider needs a numeric value (number or numeric string).")
         }
-        let slider = try setSliderValue(el, eid: eid, meta: meta, target: target, strictBackground: a.bool("strict_background"))
+        // Live re-resolve (belt-and-braces): snapshot ids are per-walk seq
+        // and the store is replaced by later snapshots (async warm /
+        // return_state / force_fresh), so a caller-held element_id can
+        // flip to a sibling slider between the caller's snapshot and
+        // actuation (candidate-8: seconds requests incremented minutes).
+        // Re-resolve by role + parsed current value + unit from a fresh
+        // snapshot taken NOW; on a unique match actuate the live element.
+        var liveEl = el
+        var liveMeta = meta
+        if let preValue = sliderReadback(el), let rna = AppLifecycle.runningApp(pid: meta.pid) {
+            let preUnit = sliderUnitText(AX.valueString(el) ?? "")
+            let liveSnap = snapshotObject(session: session, app: AppLifecycle.describe(rna),
+                                          a: ["full": true, "max_elements": 800, "window_index": 0], forceFresh: true)
+            let liveElems = (liveSnap["elements"] as? [[String: Any]]) ?? []
+            var cands = liveElems.filter { e in
+                guard (e["role"] as? String) == "AXSlider",
+                      let v = sliderDoubleValue(e["value"] ?? "") else { return false }
+                return abs(v - preValue) <= 0.000001 && sliderUnitText((e["value"] as? String) ?? "") == preUnit
+            }
+            if cands.count > 1, let mf = meta.frame {
+                cands = cands.filter { e in
+                    guard let f = e["frame"] as? [String: Any],
+                          let fx = f["x"] as? NSNumber, let fy = f["y"] as? NSNumber,
+                          let fw = f["w"] as? NSNumber, let fh = f["h"] as? NSNumber else { return false }
+                    return abs(fx.doubleValue - mf.origin.x) <= 2 && abs(fy.doubleValue - mf.origin.y) <= 2
+                        && abs(fw.doubleValue - mf.width) <= 2 && abs(fh.doubleValue - mf.height) <= 2
+                }
+            }
+            if cands.count == 1, let lid = cands[0]["id"] as? String {
+                do {
+                    let (lel, lmeta) = try session.lookup(lid)
+                    liveEl = lel
+                    liveMeta = lmeta
+                } catch {
+                    // Keep the originally resolved element; mechanism
+                    // readbacks fail honestly if it is the wrong node.
+                }
+            }
+        }
+        let slider = try setSliderValue(liveEl, eid: eid, meta: liveMeta, target: target, strictBackground: a.bool("strict_background"))
         var obj: [String: Any] = ["set": true, "via": slider.via, "verified": true, "pid": Int(meta.pid), "element_id": eid,
                                   "value": target, "final_value": slider.finalValue, "steps": slider.steps,
                                   "fronted": slider.fronted, "restored": slider.restored,
                                   "value_chars": -1, "snapshot_id": session.snapshotId, "generation": session.generation]
         if a.bool("submit") {
-            let liveActions = meta.actions.isEmpty ? AX.actionNames(el) : meta.actions
+            let liveActions = liveMeta.actions.isEmpty ? AX.actionNames(liveEl) : liveMeta.actions
             if slider.via == "ax", liveActions.contains("AXConfirm") {
-                _ = AX.perform(el, kAXConfirmAction)
+                _ = AX.perform(liveEl, kAXConfirmAction)
             } else {
                 _ = try pressOneKey(vk: 36, flags: [], rawKey: "return", pid: meta.pid, confirm: a.bool("confirm"))
             }
