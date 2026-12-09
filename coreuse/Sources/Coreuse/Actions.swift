@@ -37,8 +37,25 @@ func denyCheck(_ a: [String: Any], pid: pid_t, meta: ElementMeta? = nil) throws 
 /// app whenever the agent hadn't activated the target.)
 func workingPid(_ a: [String: Any], session: SessionState) -> pid_t {
     if let p = a.int("pid") { return pid_t(p) }
-    if session.lastPid > 0 { return session.lastPid }
+    if session.lastPid > 0 {
+        // Stale session pid (previous app quit) must not become a blind target.
+        return bundleOfPid(session.lastPid) != nil || AppLifecycle.runningApp(pid: session.lastPid) != nil
+            ? session.lastPid : Background.frontmostPid()
+    }
     return AppLifecycle.frontmostPid()
+}
+
+/// Poll an element's value until `text` appears or the value changes at all
+/// (terminals echo input into scrollback asynchronously; text fields contain
+/// the text immediately after AX insert / key delivery).
+func pollValueLanded(_ el: AXUIElement, text: String, before: String?) -> Bool {
+    for _ in 0..<8 {
+        Thread.sleep(forTimeInterval: 0.1)
+        let cur = AX.valueString(el) ?? ""
+        if cur.contains(text) { return true }
+        if let before, cur != before { return true }
+    }
+    return false
 }
 
 /// Resolve an action target from element_id (snapshot id) or match {query, role?, subrole?, index?}.
@@ -738,6 +755,9 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
         }
     } else {
         pid = workingPid(a, session: session)
+        guard pid > 0 else {
+            throw Err.invalidParams("type_text needs element_id, match, app/pid/bundle_id, or a prior get_app_state in this session (no live working app).")
+        }
         try denyCheck(a, pid: pid)
     }
 
@@ -761,22 +781,21 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
             EventPoster.typeKeysStamped(text, pid: pid)
             via = "events+activate"
             if let insertTarget {
-                Thread.sleep(forTimeInterval: 0.08)
-                verified = (AX.valueString(insertTarget) ?? "").contains(text)
+                verified = pollValueLanded(insertTarget, text: text, before: nil)
             }
         }
     } else if let insertTarget, tryAXInsert(insertTarget, text) {
         via = "ax-insert"; verified = true
     } else {
+        let beforeVal = insertTarget.flatMap { AX.valueString($0) }
         Background.withKeyWindow(pid) {
             if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
             EventPoster.typeKeysStamped(text, pid: pid)
         }
         via = "key-window"
         if let insertTarget {
-            Thread.sleep(forTimeInterval: 0.08)
-            guard (AX.valueString(insertTarget) ?? "").contains(text) else {
-                throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not land in the target field (readback mismatch).")
+            guard pollValueLanded(insertTarget, text: text, before: beforeVal) else {
+                throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not land in the target field (readback mismatch after 800ms).")
             }
             verified = true
         }
@@ -989,6 +1008,7 @@ func handlePressKey(_ a: [String: Any]) throws -> ToolOutcome {
     let session = sessionOf(a)
     if let keys = a["keys"] as? [String], !keys.isEmpty {
         let pid0: pid_t = (a["pid"] != nil || a["app"] != nil || a["bundle_id"] != nil) ? try resolveAppArg(a).pid : workingPid(a, session: session)
+        guard pid0 > 0 else { throw Err.invalidParams("press_key needs app/pid/bundle_id or a prior get_app_state in this session (no live working app).") }
         try denyCheck(a, pid: pid0)
         guard keys.count <= 100 else { throw Err.invalidParams("keys sequence capped at 100 (got \(keys.count)).") }
         // Pre-validate the WHOLE sequence before pressing anything: a bad
@@ -1064,6 +1084,7 @@ func handlePressKey(_ a: [String: Any]) throws -> ToolOutcome {
     } else {
         pid = workingPid(a, session: session)
     }
+    guard pid > 0 else { throw Err.invalidParams("press_key needs app/pid/bundle_id or a prior get_app_state in this session (no live working app).") }
     try denyCheck(a, pid: pid)
     let pressVia = try pressOneKey(vk: parsed.vk, flags: parsed.flags, rawKey: key, pid: pid, confirm: a.bool("confirm"))
     var obj: [String: Any] = ["pressed": true, "key": key, "via": pressVia, "vk": Int(parsed.vk),

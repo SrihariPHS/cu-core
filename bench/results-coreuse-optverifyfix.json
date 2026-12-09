@@ -1,0 +1,44 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "1/2",
+  "total_wall_ms": 11408,
+  "total_calls": 19,
+  "median_state_ms": 31,
+  "median_action_ms": 433,
+  "median_call_ms": 400,
+  "per_tool_median_ms": {
+   "launch_app": 720,
+   "wait": 503,
+   "press_key": 53,
+   "get_app_state": 31,
+   "set_value": 39,
+   "activate_app": 175,
+   "type_text": 1002
+  },
+  "per_tool_calls": {
+   "launch_app": 2,
+   "wait": 7,
+   "press_key": 4,
+   "get_app_state": 3,
+   "set_value": 1,
+   "activate_app": 1,
+   "type_text": 1
+  },
+  "apps": {
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 8900,
+    "calls": 12
+   },
+   "terminal": {
+    "passed": false,
+    "detail": "FAIL AssertionError: type: {\"message\":\"Key-window typing did not land in the target field (readback mismatch after 800ms).\",\"error\":\"EVENT_NOT_DELI",
+    "wall_ms": 2508,
+    "calls": 7
+   }
+  }
+ }
+]

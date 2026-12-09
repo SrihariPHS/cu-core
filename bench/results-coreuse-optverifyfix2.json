@@ -1,0 +1,50 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "2/3",
+  "total_wall_ms": 10831,
+  "total_calls": 24,
+  "median_state_ms": 32,
+  "median_action_ms": 313,
+  "median_call_ms": 247,
+  "per_tool_median_ms": {
+   "launch_app": 639,
+   "click": 99,
+   "press_key": 118,
+   "wait": 454,
+   "get_app_state": 32,
+   "set_value": 35,
+   "activate_app": 163
+  },
+  "per_tool_calls": {
+   "launch_app": 3,
+   "click": 4,
+   "press_key": 4,
+   "wait": 8,
+   "get_app_state": 3,
+   "set_value": 1,
+   "activate_app": 1
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15 (via return_state)",
+    "wall_ms": 1045,
+    "calls": 7
+   },
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 8506,
+    "calls": 12
+   },
+   "terminal": {
+    "passed": false,
+    "detail": "FAIL TypeError: state() got an unexpected keyword argument 'maxel'",
+    "wall_ms": 1280,
+    "calls": 5
+   }
+  }
+ }
+]

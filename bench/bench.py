@@ -253,6 +253,7 @@ def task_terminal(A):
     ok, _ = A.launch("com.apple.Terminal"); assert ok, "launch failed"
     A.activate("com.apple.Terminal")
     A.wait(0.8)
+    A.state("com.apple.Terminal")
     A.press("ctrl+c")
     ok, t = A.type_text("echo coreuse-bench-marker"); assert ok, f"type: {t[:120]}"
     A.press("Return")

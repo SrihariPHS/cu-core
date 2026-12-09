@@ -1,0 +1,58 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "3/4",
+  "total_wall_ms": 15492,
+  "total_calls": 33,
+  "median_state_ms": 37,
+  "median_action_ms": 402,
+  "median_call_ms": 198,
+  "per_tool_median_ms": {
+   "launch_app": 684,
+   "click": 113,
+   "press_key": 104,
+   "wait": 502,
+   "get_app_state": 37,
+   "set_value": 72,
+   "activate_app": 161,
+   "type_text": 198
+  },
+  "per_tool_calls": {
+   "launch_app": 4,
+   "click": 4,
+   "press_key": 6,
+   "wait": 11,
+   "get_app_state": 4,
+   "set_value": 2,
+   "activate_app": 1,
+   "type_text": 1
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15 (via return_state)",
+    "wall_ms": 1054,
+    "calls": 7
+   },
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 8667,
+    "calls": 12
+   },
+   "safari": {
+    "passed": true,
+    "detail": "example.com loaded (match+submit)",
+    "wall_ms": 4095,
+    "calls": 7
+   },
+   "terminal": {
+    "passed": false,
+    "detail": "FAIL AssertionError: type: {\"error\":\"EVENT_NOT_DELIVERED\",\"message\":\"Key-window typing did not land in the target field (readback mismatch).\"}",
+    "wall_ms": 1676,
+    "calls": 7
+   }
+  }
+ }
+]

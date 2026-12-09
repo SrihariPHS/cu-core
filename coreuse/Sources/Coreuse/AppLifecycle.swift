@@ -238,21 +238,30 @@ enum AppLifecycle {
 
         let config = NSWorkspace.OpenConfiguration()
         config.activates = activate // background-first (munim/browse posture); activate=true opts into front
-        var launchedPid: pid_t = 0
-        var launchError: Error? = nil
-        let sem = DispatchSemaphore(value: 0)
-        ws.openApplication(at: appURL, configuration: config) { running, error in
-            if let running { launchedPid = running.processIdentifier }
-            launchError = error
-            sem.signal()
+        // Poll for pid+window instead of blocking on the LS completion
+        // callback (it fires late, when the app is fully ready): return at
+        // first CG window — agent-desktop-style launch latency. Callback
+        // state is lock-guarded (callback thread vs poll thread).
+        final class LaunchBox {
+            let lock = NSLock()
+            var pid: pid_t = 0
+            var error: Error? = nil
         }
-        // Don't block on the LS completion callback (it fires late, when the
-        // app is fully ready); poll for pid+window instead and return at
-        // first window — agent-desktop-style launch latency.
-        _ = sem.wait(timeout: .now() + 0.3)
+        let box = LaunchBox()
+        ws.openApplication(at: appURL, configuration: config) { running, error in
+            box.lock.lock()
+            if let running { box.pid = running.processIdentifier }
+            box.error = error
+            box.lock.unlock()
+        }
+        func snapshotBox() -> (pid_t, Error?) {
+            box.lock.lock(); defer { box.lock.unlock() }
+            return (box.pid, box.error)
+        }
         let cachedBid = Bundle(url: appURL)?.bundleIdentifier
         let deadline = Date().addingTimeInterval(max(waitSeconds, 0.3))
         while Date() < deadline {
+            let (launchedPid, launchError) = snapshotBox()
             if launchedPid > 0, let a = runningApp(pid: launchedPid) {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
                 return describe(a)
@@ -268,12 +277,13 @@ enum AppLifecycle {
             if waitSeconds == 0 { break }
             Thread.sleep(forTimeInterval: 0.025)
         }
-        if launchedPid > 0, let a = runningApp(pid: launchedPid) { return describe(a) }
+        let (finalPid, _) = snapshotBox()
+        if finalPid > 0, let a = runningApp(pid: finalPid) { return describe(a) }
         if waitSeconds == 0 {
             throw ToolFailure("LAUNCH_STARTED",
-                "Launch initiated but the app is not ready yet (pid=\(launchedPid)). Poll list_apps/get_app_state instead of relaunching.",
-                details: ["pid": Int(launchedPid)])
+                "Launch initiated but the app is not ready yet (pid=\(snapshotBox().0)). Poll list_apps/get_app_state instead of relaunching.",
+                details: ["pid": Int(snapshotBox().0)])
         }
-        throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(launchedPid)).")
+        throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(snapshotBox().0)).")
     }
 }

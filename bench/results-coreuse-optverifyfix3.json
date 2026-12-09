@@ -1,0 +1,36 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "1/1",
+  "total_wall_ms": 2681,
+  "total_calls": 11,
+  "median_state_ms": 13,
+  "median_action_ms": 220,
+  "median_call_ms": 181,
+  "per_tool_median_ms": {
+   "launch_app": 466,
+   "activate_app": 181,
+   "wait": 802,
+   "get_app_state": 13,
+   "press_key": 6,
+   "type_text": 220
+  },
+  "per_tool_calls": {
+   "launch_app": 1,
+   "activate_app": 1,
+   "wait": 3,
+   "get_app_state": 2,
+   "press_key": 3,
+   "type_text": 1
+  },
+  "apps": {
+   "terminal": {
+    "passed": true,
+    "detail": "windows=1 (output not AX-verifiable; protocol-level pass)",
+    "wall_ms": 2681,
+    "calls": 11
+   }
+  }
+ }
+]
