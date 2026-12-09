@@ -285,6 +285,29 @@ func selectRowAX(_ el: AXUIElement) -> Bool {
     return false
 }
 
+/// Cheap click-effect fingerprint (~7 AX reads, no walk): window
+/// count+titles, focused element role/value, target selected state.
+/// Session generation is excluded — it only changes on snapshots,
+/// which a click does not take, so it cannot detect navigation.
+func clickStateFingerprint(pid: pid_t, el: AXUIElement) -> String {
+    let appEl = AX.appElement(pid: pid)
+    let wins = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
+    var parts = ["wc=\(wins.count)"]
+    for w in wins.prefix(4) {
+        parts.append("win:\(AX.str(w, kAXTitleAttribute) ?? "")")
+    }
+    if let f = AX.focusedElement(pid: pid) {
+        let role = AX.str(f, kAXRoleAttribute) ?? ""
+        let val = AX.str(f, kAXValueAttribute) ?? ""
+        parts.append("focus:\(role)=\(val)")
+    } else {
+        parts.append("focus:<none>")
+    }
+    let sel = (AX.copyAttr(el, kAXSelectedAttribute) as? NSNumber)?.boolValue
+    parts.append("sel:\(sel.map { $0 ? "1" : "0" } ?? "?")")
+    return parts.joined(separator: "|")
+}
+
 // MARK: - click / right_click
 
 func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome {
@@ -316,6 +339,18 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         let liveFrame = AX.frame(el) ?? meta.frame
         if let liveFrame { obj["frame"] = frameObj(liveFrame) as Any }
 
+        // No-effect escalation eligibility: left single click on a
+        // navigation-ish element that is not toggle-like. Toggles flip
+        // value/selected themselves (already verified above/below), so
+        // escalating them would double-actuate.
+        let clickSubrole = meta.subrole.lowercased()
+        let isToggleLike = meta.role == "AXCheckBox" || meta.role == "AXRadioButton"
+            || clickSubrole.contains("toggle") || clickSubrole.contains("switch")
+            || clickSubrole.contains("checkbox") || clickSubrole.contains("radio")
+        let escalationEligible = buttonRaw == "left" && clickCount == 1 && !isToggleLike
+            && ["AXButton", "AXLink", "AXRow", "AXMenuItem", "AXCell"].contains(meta.role)
+        let fingerprintBefore: String? = escalationEligible ? clickStateFingerprint(pid: meta.pid, el: el) : nil
+
         var via: String? = nil
         let liveActions = meta.actions.isEmpty ? AX.actionNames(el) : meta.actions
         if buttonRaw == "right", liveActions.contains("AXShowMenu") {
@@ -339,6 +374,33 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         }
         if via == nil, buttonRaw == "left", clickCount == 1, selectRowAX(el) {
             via = "ax-select-row"
+        }
+        // AXPress/semantic-press no-effect escalation (once): some apps
+        // (Electron rows) report AXPress success but never navigate.
+        // If the cheap fingerprint is unchanged after ~300ms, retry as a
+        // real events click at the live center inside a key-window
+        // session (deny target re-checked). Normal navigation (fingerprint
+        // changed) is untouched.
+        if via != nil, let fpBefore = fingerprintBefore {
+            var changed = false
+            for _ in 0..<6 {
+                Thread.sleep(forTimeInterval: 0.05)
+                if clickStateFingerprint(pid: meta.pid, el: el) != fpBefore { changed = true; break }
+            }
+            if !changed {
+                try denyCheck(a, pid: meta.pid, meta: meta)
+                try revalidateRole(el, meta: meta, eid: eid)
+                if let c = liveCenter(el, meta: meta) {
+                    let winID2 = Background.windowID(of: el)
+                    let win2 = winID2 > 0 ? winID2 : Background.windowAt(c, meta.pid)
+                    Background.withKeyWindow(meta.pid) {
+                        EventPoster.click(at: c, pid: meta.pid, button: buttonRaw, count: clickCount, window: win2)
+                    }
+                    via = "ax-press+events-escalation"
+                    obj["escalated"] = true as Any
+                    obj["fingerprint_changed_after_escalation"] = (clickStateFingerprint(pid: meta.pid, el: el) != fpBefore) as Any
+                }
+            }
         }
         if via == nil {
             guard let c = liveCenter(el, meta: meta) else {
