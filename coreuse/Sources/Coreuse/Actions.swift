@@ -285,11 +285,15 @@ func selectRowAX(_ el: AXUIElement) -> Bool {
     return false
 }
 
-/// Cheap click-effect fingerprint (~7 AX reads, no walk): window
-/// count+titles, focused element role/value, target selected state.
-/// Session generation is excluded — it only changes on snapshots,
-/// which a click does not take, so it cannot detect navigation.
-func clickStateFingerprint(pid: pid_t, el: AXUIElement) -> String {
+/// Click-effect fingerprint v2 (no walk): window count+titles, focused
+/// element role/value, target selected state, PLUS a content signature
+/// — FNV hash of the LIVE values of the first ~40 StaticText/text
+/// elements in the cached snapshot store (refs copied under snapLock,
+/// in deterministic id order). Display changes (Calculator digit
+/// StaticText) alter the hash and are detected without escalation;
+/// truly unchanged content (Electron no-effect press) keeps the hash.
+/// Session generation is excluded — it only changes on snapshots.
+func clickStateFingerprint(pid: pid_t, el: AXUIElement, session: SessionState) -> String {
     let appEl = AX.appElement(pid: pid)
     let wins = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
     var parts = ["wc=\(wins.count)"]
@@ -305,6 +309,22 @@ func clickStateFingerprint(pid: pid_t, el: AXUIElement) -> String {
     }
     let sel = (AX.copyAttr(el, kAXSelectedAttribute) as? NSNumber)?.boolValue
     parts.append("sel:\(sel.map { $0 ? "1" : "0" } ?? "?")")
+    session.snapLock.lock()
+    let cached = session.elements.keys.sorted { a, b in
+        (Int(a.dropFirst()) ?? 0) < (Int(b.dropFirst()) ?? 0)
+    }.compactMap { id -> AXUIElement? in
+        guard let e = session.elements[id], let m = session.meta[id],
+              AXWalk.textRoles.contains(m.role) else { return nil }
+        return e
+    }
+    session.snapLock.unlock()
+    var hash: UInt64 = 1469598103934665603
+    for e in cached.prefix(40) {
+        let v = AX.valueString(e) ?? AX.str(e, kAXTitleAttribute) ?? ""
+        for b in v.utf8 { hash ^= UInt64(b); hash &*= 1099511628211 }
+        hash ^= 0xFF; hash &*= 1099511628211
+    }
+    parts.append("content=\(hash)")
     return parts.joined(separator: "|")
 }
 
@@ -349,7 +369,7 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
             || clickSubrole.contains("checkbox") || clickSubrole.contains("radio")
         let escalationEligible = buttonRaw == "left" && clickCount == 1 && !isToggleLike
             && ["AXButton", "AXLink", "AXRow", "AXMenuItem", "AXCell"].contains(meta.role)
-        let fingerprintBefore: String? = escalationEligible ? clickStateFingerprint(pid: meta.pid, el: el) : nil
+        let fingerprintBefore: String? = escalationEligible ? clickStateFingerprint(pid: meta.pid, el: el, session: session) : nil
 
         var via: String? = nil
         let liveActions = meta.actions.isEmpty ? AX.actionNames(el) : meta.actions
@@ -383,9 +403,9 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         // changed) is untouched.
         if via != nil, let fpBefore = fingerprintBefore {
             var changed = false
-            for _ in 0..<6 {
-                Thread.sleep(forTimeInterval: 0.05)
-                if clickStateFingerprint(pid: meta.pid, el: el) != fpBefore { changed = true; break }
+            for delay in [0.1, 0.2] {
+                Thread.sleep(forTimeInterval: delay)
+                if clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore { changed = true; break }
             }
             if !changed {
                 try denyCheck(a, pid: meta.pid, meta: meta)
@@ -398,7 +418,7 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
                     }
                     via = "ax-press+events-escalation"
                     obj["escalated"] = true as Any
-                    obj["fingerprint_changed_after_escalation"] = (clickStateFingerprint(pid: meta.pid, el: el) != fpBefore) as Any
+                    obj["fingerprint_changed_after"] = (clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore) as Any
                 }
             }
         }
