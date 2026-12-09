@@ -671,47 +671,80 @@ func menuChildren(_ el: AXUIElement) -> [AXUIElement] {
 
 /// The app's own menu item for a shortcut (cmd+s -> File > Save), found by
 /// walking its menu bar. Pressing it works in the background (cu-core technique).
+/// Shortcut maps are cached per pid (60s TTL): a cold scan costs ~200 AX calls,
+/// a cached lookup is free. Evicted when a cached press fails.
+private var menuShortcutCache: [pid_t: (at: Date, items: [(String, Int, AXUIElement)])] = [:]
+
 func menuItemForKeyChar(_ keyChar: String, flags: CGEventFlags, pid: pid_t) -> AXUIElement? {
     guard (flags.contains(.maskCommand) || flags.contains(.maskControl)), keyChar.count == 1 else { return nil }
     var want = flags.contains(.maskCommand) ? 0 : 8
     if flags.contains(.maskShift) { want |= 1 }
     if flags.contains(.maskAlternate) { want |= 2 }
     if flags.contains(.maskControl) { want |= 4 }
+    if let hit = menuShortcutCache[pid], Date().timeIntervalSince(hit.at) < 60 {
+        return hit.items.first { $0.0 == keyChar && $0.1 == want }?.2
+    }
     let appEl = AX.appElement(pid: pid)
     guard let barVal = AX.copyAttr(appEl, kAXMenuBarAttribute) else { return nil }
     let bar = unsafeBitCast(barVal, to: AXUIElement.self)
-    var found: AXUIElement? = nil
+    var items: [(String, Int, AXUIElement)] = []
     func scan(_ node: AXUIElement, _ depth: Int) {
-        if found != nil || depth > 4 { return }
+        if depth > 4 { return }
         for item in menuChildren(node) {
-            if let ch = AX.str(item, "AXMenuItemCmdChar"), ch.lowercased() == keyChar,
-               ((AX.copyAttr(item, "AXMenuItemCmdModifiers") as? NSNumber)?.intValue ?? 0) == want {
-                found = item; return
+            if let ch = AX.str(item, "AXMenuItemCmdChar"), !ch.isEmpty,
+               let mods = (AX.copyAttr(item, "AXMenuItemCmdModifiers") as? NSNumber)?.intValue {
+                items.append((ch.lowercased(), mods, item))
             }
             scan(item, depth + 1)
         }
     }
     scan(bar, 0)
-    return found
+    menuShortcutCache[pid] = (Date(), items)
+    return items.first { $0.0 == keyChar && $0.1 == want }?.2
 }
+
+func evictMenuCache(_ pid: pid_t) { menuShortcutCache[pid] = nil }
 
 /// Press one key: menu item (cmd/ctrl shortcuts) -> focused element's
 /// AXConfirm/AXCancel (Return/Escape) -> window-stamped pid key event inside
 /// a focus-without-raise window-key session. Frontmost app never changes.
 func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) -> String {
-    let base = rawKey.split(separator: "+").last.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
-    if base.count == 1, let item = menuItemForKeyChar(base, flags: flags, pid: pid) {
-        let ok = Background.withKeyWindow(pid) { AX.perform(item, kAXPressAction) == .success }
-        if ok { return "menu" }
+    let t0 = Date()
+    func seg(_ label: String) {
+        if ProcessInfo.processInfo.environment["COREUSE_TIMING"] == "1" {
+            logErr("pressOneKey \(label): \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+        }
     }
-    if flags.isEmpty, vk == 36 || vk == 53,
+    let base = rawKey.split(separator: "+").last.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    // AXConfirm probe only when backgrounded: a frontmost target receives the
+    // plain key event directly, and the probe costs two slow AX round-trips.
+    if flags.isEmpty, vk == 36 || vk == 53, !Background.isFront(pid),
        let f = AX.focusedElement(pid: pid) {
         let action = vk == 36 ? "AXConfirm" : "AXCancel"
         if AX.actionNames(f).contains(action), AX.perform(f, action) == .success {
+            seg("ax-confirm")
             return vk == 36 ? "ax-confirm" : "ax-cancel"
         }
     }
-    Background.withKeyWindow(pid) { EventPoster.pressKey(vk: vk, flags: flags, pid: pid) }
+    seg("after-confirm-probe")
+    // Window-stamped pid events first: empirically these land in background
+    // apps (Calculator cmd+q) where menu AXPress from a bare CLI process can
+    // report success yet be ignored. Menu routing is the fallback.
+    let stamped = Background.withKeyWindow(pid) { () -> Bool in
+        if Background.isFront(pid) {
+            EventPoster.pressKey(vk: vk, flags: flags, pid: pid)
+            return true
+        }
+        return EventPoster.pressKeyStamped(vk: vk, flags: flags, pid: pid)
+    }
+    seg("after-stamped")
+    if stamped { return "events" }
+    if base.count == 1, let item = menuItemForKeyChar(base, flags: flags, pid: pid) {
+        let ok = Background.withKeyWindow(pid) { AX.perform(item, kAXPressAction) == .success }
+        seg("after-menu")
+        if ok { return "menu" }
+        evictMenuCache(pid)
+    }
     return "events"
 }
 

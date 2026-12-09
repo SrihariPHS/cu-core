@@ -75,7 +75,7 @@ enum AppLifecycle {
                 return try resolveOnce(appArg: appArg, pidArg: pidArg, bundleArg: bundleArg)
             } catch let e as ToolFailure where (e.code == "APP_NOT_FOUND" || e.code == "APP_NOT_RUNNING") {
                 if Date() >= deadline { throw e }
-                Thread.sleep(forTimeInterval: 0.1)
+                Thread.sleep(forTimeInterval: 0.025)
             }
         }
     }
@@ -146,7 +146,7 @@ enum AppLifecycle {
         while Date() < deadline {
             let wins = AX.elements(AX.copyAttr(AX.appElement(pid: pid), kAXWindowsAttribute))
             if !wins.isEmpty { return }
-            Thread.sleep(forTimeInterval: 0.1)
+            Thread.sleep(forTimeInterval: 0.025)
         }
     }
 
@@ -155,7 +155,7 @@ enum AppLifecycle {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if NSWorkspace.shared.runningApplications.contains(where: { $0.processIdentifier == pid }) { return }
-            Thread.sleep(forTimeInterval: 0.05)
+            Thread.sleep(forTimeInterval: 0.025)
         }
     }
 
@@ -242,7 +242,7 @@ enum AppLifecycle {
                 return describe(a)
             }
             if waitSeconds == 0 { break }
-            Thread.sleep(forTimeInterval: 0.1)
+            Thread.sleep(forTimeInterval: 0.025)
         }
         if launchedPid > 0, let a = runningApp(pid: launchedPid) { return describe(a) }
         throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(launchedPid)).")

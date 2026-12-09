@@ -2,6 +2,7 @@ import ApplicationServices
 import AppKit
 import CoreGraphics
 import Foundation
+import QuartzCore
 
 /// True-background operation, ported from cu-core's daemon (main.swift):
 /// SkyLight focus-without-raise makes a background app's window KEY without
@@ -30,7 +31,16 @@ enum Background {
         return axGetWindow(el, &w) == 0 ? w : 0
     }
 
+    private static var windowIDCache: [pid_t: (UInt32, Date)] = [:]
+
     static func focusedWindowID(_ pid: pid_t) -> UInt32 {
+        if let hit = windowIDCache[pid], Date().timeIntervalSince(hit.1) < 2.0 { return hit.0 }
+        let w = focusedWindowIDUncached(pid)
+        windowIDCache[pid] = (w, Date())
+        return w
+    }
+
+    private static func focusedWindowIDUncached(_ pid: pid_t) -> UInt32 {
         let a = AX.appElement(pid: pid)
         var target: AXUIElement? = nil
         if let v = AX.copyAttr(a, kAXFocusedWindowAttribute) {
@@ -74,6 +84,49 @@ enum Background {
         record(to, w, type: 0x02, focus: 0)
     }
 
+    /// Purple agent tag (aside/MunimAgentCursor-style): a small floating dot
+    /// that follows the agent's synthetic pointer so the user can see where
+    /// the agent is acting. Non-activating panel, mouse-transparent; it never
+    /// takes focus or frontmost status. Disable with COREUSE_NO_CURSOR=1.
+    enum AgentCursor {
+        private static var panel: NSPanel? = nil
+        private static var inited = false
+        private static let size: CGFloat = 18
+
+        static func show(at point: CGPoint) {
+            if ProcessInfo.processInfo.environment["COREUSE_NO_CURSOR"] == "1" { return }
+            if !inited {
+                NSApplication.shared.setActivationPolicy(.accessory)
+                inited = true
+            }
+            if panel == nil {
+                let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+                                styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+                p.level = .floating
+                p.isOpaque = false
+                p.backgroundColor = .clear
+                p.ignoresMouseEvents = true
+                p.hasShadow = false
+                let v = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+                v.wantsLayer = true
+                let layer = CALayer()
+                layer.frame = v.bounds
+                layer.cornerRadius = size / 2
+                layer.backgroundColor = NSColor(calibratedRed: 0.62, green: 0.35, blue: 1.0, alpha: 0.95).cgColor
+                layer.borderColor = NSColor.white.cgColor
+                layer.borderWidth = 2
+                v.layer = layer
+                p.contentView = v
+                panel = p
+            }
+            guard let panel else { return }
+            // AX/CG points are top-left-origin; AppKit is bottom-left.
+            let primaryH = NSScreen.main?.frame.height ?? 900
+            panel.setFrameOrigin(NSPoint(x: point.x - size / 2, y: primaryH - point.y - size / 2))
+            panel.orderFrontRegardless()
+        }
+    }
+
     /// Run `body` with the target app's window key but the user's app still in
     /// front; key focus is handed back afterwards. No-op wrapper when the
     /// target is already frontmost or SkyLight is unavailable.
@@ -84,7 +137,7 @@ enum Background {
             return try body()
         }
         moveKeyFocus(from: user.processIdentifier, to: pid)
-        Thread.sleep(forTimeInterval: 0.02)
+        Thread.sleep(forTimeInterval: 0.01)
         defer { moveKeyFocus(from: pid, to: user.processIdentifier) }
         return try body()
     }

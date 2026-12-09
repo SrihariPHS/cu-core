@@ -7,6 +7,12 @@ import Foundation
 /// to that window while the app is in the background (cu-core technique).
 enum EventPoster {
     static func post(_ ev: CGEvent, pid: pid_t, window: UInt32? = nil) {
+        switch ev.type {
+        case .mouseMoved, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+             .leftMouseDragged, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .scrollWheel:
+            Background.AgentCursor.show(at: ev.location)
+        default: break
+        }
         if let window, window > 0 {
             ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
             ev.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
@@ -105,7 +111,9 @@ enum EventPoster {
     }
 
     static func pressKey(vk: UInt16, flags: CGEventFlags, pid: pid_t) {
-        if pressKeyStamped(vk: vk, flags: flags, pid: pid) {
+        // Frontmost target: plain pid-posted events reach the key window
+        // directly — stamping/window lookups would only add latency.
+        if !Background.isFront(pid), pressKeyStamped(vk: vk, flags: flags, pid: pid) {
             Thread.sleep(forTimeInterval: 0.003)
             return
         }

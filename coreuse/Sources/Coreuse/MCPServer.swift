@@ -59,7 +59,7 @@ enum MCPServer {
             let outcome = try dispatchTool(name, args)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: name, args: args, ok: true, ms: ms)
-            if mutatingTools.contains(name) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(name), name != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             var content: [[String: Any]] = []
             var textObj = outcome.object
             if outcome.imageData != nil { textObj.merge(outcome.imageMeta) { _, new in new } }
@@ -75,12 +75,12 @@ enum MCPServer {
         } catch let f as ToolFailure {
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: name, args: args, ok: false, errorCode: f.code, ms: ms)
-            if mutatingTools.contains(name) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(name), name != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             return result(id: id, ["content": [["type": "text", "text": jsonText(f.toObject())]], "isError": true])
         } catch {
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: name, args: args, ok: false, errorCode: "INTERNAL", ms: ms)
-            if mutatingTools.contains(name) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(name), name != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             let f = ToolFailure("INTERNAL", "\(error)")
             return result(id: id, ["content": [["type": "text", "text": jsonText(f.toObject())]], "isError": true])
         }

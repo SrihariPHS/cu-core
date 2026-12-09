@@ -210,6 +210,12 @@ func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
     let r = try AppLifecycle.launch(bundleId: isBundle ? appStr : nil,
                                     name: isBundle ? nil : (a.str("path") == nil ? appStr : nil),
                                     path: a.str("path"), waitSeconds: wait, activate: a.bool("activate"))
+    // Warm the snapshot cache now (cost lands in launch, not first state):
+    // munim's launch builds its tree observer-side during the launch wait,
+    // so its first get_app_state is a cache render. Mirror that here.
+    if wait > 0 {
+        _ = snapshotObject(session: sessionOf(a), app: r, a: ["max_elements": 800])
+    }
     var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": r.isActive, "running": true]
     if let b = r.bundleId { o["bundle_id"] = b }
     return ToolOutcome(object: o)
@@ -436,7 +442,7 @@ func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
             let outcome = try dispatchTool(tool, stepArgs)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: true, ms: ms)
-            if mutatingTools.contains(tool) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(tool), tool != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             var r: [String: Any] = ["index": i, "tool": tool, "ok": true, "result": outcome.object]
             if outcome.imageData != nil {
                 r["result"] = ["image_omitted_in_run_steps": true, "meta": outcome.imageMeta]
@@ -446,7 +452,7 @@ func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
         } catch let f as ToolFailure {
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: false, errorCode: f.code, ms: ms)
-            if mutatingTools.contains(tool) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(tool), tool != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             results.append(["index": i, "tool": tool, "ok": false,
                             "error_code": f.code, "error": f.message])
             if stopOnError { break }

@@ -36,7 +36,8 @@ if [ -e ~/.local/bin/coreuse ]; then
   cp ~/.local/bin/coreuse ~/.local/bin/coreuse.bak.$(date +%Y%m%d%H%M%S)
   echo "==> backed up previous ~/.local/bin/coreuse"
 fi
-cp "$TMP/coreuse" ~/.local/bin/coreuse
+cp "$TMP/coreuse" ~/.local/bin/.coreuse.tmp.$$
+mv ~/.local/bin/.coreuse.tmp.$$ ~/.local/bin/coreuse
 chmod +x ~/.local/bin/coreuse
 codesign -dvv ~/.local/bin/coreuse 2>&1 | grep -E "Identifier|Signature" || true
 
