@@ -58,6 +58,83 @@ func pollValueLanded(_ el: AXUIElement, text: String, before: String?) -> Bool {
     return false
 }
 
+/// Strip combining marks so composed/decomposed readbacks (and fields that
+/// drop accents) still verify against the expected text.
+func strippedForVerification(_ s: String) -> String {
+    let decomposed = s.decomposedStringWithCanonicalMapping
+    return String(decomposed.unicodeScalars.filter { scalar in
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .enclosingMark: return false
+        default: return true
+        }
+    })
+}
+func valueMatchesExpected(_ actual: String, expected: String) -> Bool {
+    let want = strippedForVerification(expected)
+    if want.isEmpty { return true }
+    let got = strippedForVerification(actual)
+    return got == want || got.contains(want)
+}
+/// Poll (8 x 100ms = 800ms) until the value contains/equals the expected
+/// text (marks stripped). Unlike pollValueLanded, ANY change is not enough:
+/// a garbled insertion ("hi" -> "gi") must not pass. When `before` is
+/// known, a value that already contained the expected text before typing
+/// must actually have changed, so a dropped keystroke cannot pass either.
+func pollValueMatchesExpected(_ el: AXUIElement, expected: String, before: String?) -> (matched: Bool, actual: String?) {
+    if strippedForVerification(expected).isEmpty { return (true, AX.valueString(el)) }
+    var last: String? = nil
+    for _ in 0..<8 {
+        Thread.sleep(forTimeInterval: 0.1)
+        let cur = AX.valueString(el)
+        last = cur
+        guard let cur else { continue }
+        if !valueMatchesExpected(cur, expected: expected) { continue }
+        if let before, strippedForVerification(cur) == strippedForVerification(before) { continue }
+        return (true, cur)
+    }
+    return (false, last)
+}
+enum InsertedRangeClear { case cleared, nothingToClear, notIdentifiable }
+/// Clear ONLY the pure-insertion range identifiable from before/after:
+/// common prefix + common suffix must reconstruct `before` exactly when
+/// the inserted range is removed. Anything else (replacement/deletion,
+/// unselectable range, failed clear) is notIdentifiable and not touched.
+func clearInsertedRange(_ el: AXUIElement, pid: pid_t, before: String, current: String) -> InsertedRangeClear {
+    if current == before { return .nothingToClear }
+    let b = Array(before)
+    let c = Array(current)
+    var prefix = 0
+    while prefix < min(b.count, c.count), b[prefix] == c[prefix] { prefix += 1 }
+    var suffix = 0
+    while suffix < min(b.count, c.count) - prefix, b[b.count - 1 - suffix] == c[c.count - 1 - suffix] { suffix += 1 }
+    let insertedEnd = c.count - suffix
+    let afterRemoval = String(Array(c[0..<prefix]) + Array(c[insertedEnd..<c.count]))
+    guard afterRemoval == before, insertedEnd > prefix else { return .notIdentifiable }
+    let prefixStr = String(c[0..<prefix])
+    let insertedStr = String(c[prefix..<insertedEnd])
+    var range = CFRange(location: (prefixStr as NSString).length, length: (insertedStr as NSString).length)
+    _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+    var rangeSet = false
+    withUnsafeMutablePointer(to: &range) { ptr in
+        if let axv = AXValueCreate(.cfRange, UnsafeRawPointer(ptr)) {
+            rangeSet = AX.setAttr(el, kAXSelectedTextRangeAttribute, axv) == .success
+        }
+    }
+    guard rangeSet else { return .notIdentifiable }
+    if AX.setAttr(el, kAXSelectedTextAttribute, "" as CFString) == .success {
+        Thread.sleep(forTimeInterval: 0.05)
+        return AX.valueString(el) == before ? .cleared : .notIdentifiable
+    }
+    // The inserted range is selected; one Delete removes exactly it.
+    do {
+        _ = try pressOneKey(vk: 51, flags: [], rawKey: "delete", pid: pid, confirm: false)
+    } catch {
+        return .notIdentifiable
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+    return AX.valueString(el) == before ? .cleared : .notIdentifiable
+}
+
 /// Resolve an action target from element_id (snapshot id) or match {query, role?, subrole?, index?}.
 /// Returns nil when neither is present. Match resolution takes a fresh snapshot
 /// server-side (ids stored in the session, so follow-up id calls stay coherent).
@@ -389,6 +466,88 @@ func handleScroll(_ a: [String: Any]) throws -> ToolOutcome {
     return outcome
 }
 
+func sliderDoubleValue(_ raw: Any) -> Double? {
+    if CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID() { return nil }
+    if let n = raw as? NSNumber { return n.doubleValue }
+    if let s = raw as? String { return Double(s.trimmingCharacters(in: .whitespaces)) }
+    return nil
+}
+func sliderNumericAttr(_ el: AXUIElement, _ attr: String) -> Double? {
+    guard let v = AX.copyAttr(el, attr) else { return nil }
+    if CFGetTypeID(v) == CFBooleanGetTypeID() { return nil }
+    if let n = v as? NSNumber { return n.doubleValue }
+    if let s = v as? String { return Double(s) }
+    return nil
+}
+func sliderReadback(_ el: AXUIElement) -> Double? { sliderNumericAttr(el, kAXValueAttribute) }
+/// AXSlider set: proper numeric (NSNumber) AXValue set, poll readback up
+/// to ~400ms; if the app ignores it (e.g. Clock timers), focus and send
+/// arrow-key steps via pressOneKey, re-reading/recomputing the delta every
+/// step (max 70 steps). Throws EVENT_NOT_DELIVERED if not exactly reached.
+func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
+    let tolerance = 0.000001
+    func matches(_ v: Double?) -> Bool { v.map { abs($0 - target) <= tolerance } ?? false }
+    func failureDetails(final: Double?, steps: Int) -> [String: Any] {
+        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps]
+        if let final { d["final_value"] = final } else { d["final_value"] = NSNull() }
+        return d
+    }
+    if let lo = sliderNumericAttr(el, kAXMinValueAttribute), let hi = sliderNumericAttr(el, kAXMaxValueAttribute), target < lo || target > hi {
+        throw ToolFailure("ACTION_UNSUPPORTED", "Slider value \(target) is outside its range [\(lo), \(hi)]; refusing to set (no clamping).", details: failureDetails(final: sliderReadback(el), steps: 0))
+    }
+    _ = AX.setAttr(el, kAXValueAttribute, NSNumber(value: target) as CFTypeRef)
+    for _ in 0..<8 {
+        Thread.sleep(forTimeInterval: 0.05)
+        if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
+    }
+    _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+    let frame = AX.frame(el) ?? meta.frame
+    let horizontal = (frame?.width ?? 1) >= (frame?.height ?? 0)
+    let incVk: UInt16 = horizontal ? 124 : 126
+    let decVk: UInt16 = horizontal ? 123 : 125
+    let incName = horizontal ? "right" : "up"
+    let decName = horizontal ? "left" : "down"
+    var steps = 0
+    var noProgress = 0
+    let maxSteps = 70
+    while steps < maxSteps {
+        guard let cur = sliderReadback(el) else {
+            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider value could not be read back to drive arrow-key steps toward requested value \(target).", details: failureDetails(final: nil, steps: steps))
+        }
+        if matches(cur) { return ("slider-arrow-keys", steps, cur) }
+        let increment = target > cur
+        do {
+            _ = try pressOneKey(vk: increment ? incVk : decVk, flags: [], rawKey: increment ? incName : decName, pid: meta.pid, confirm: false)
+        } catch let f as ToolFailure {
+            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step failed (\(f.code): \(f.message)) before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
+        } catch {
+            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step failed before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
+        }
+        steps += 1
+        var changed = false
+        var newVal = cur
+        for _ in 0..<5 {
+            Thread.sleep(forTimeInterval: 0.03)
+            if let n = sliderReadback(el) {
+                newVal = n
+                if abs(n - cur) > tolerance { changed = true; break }
+            }
+        }
+        if matches(newVal) { return ("slider-arrow-keys", steps, newVal) }
+        if changed {
+            noProgress = 0
+        } else {
+            noProgress += 1
+            if noProgress >= 2 { break }
+            _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+        }
+    }
+    let final = sliderReadback(el)
+    if let final, matches(final) { return ("slider-arrow-keys", steps, final) }
+    let finalText = final.map { String($0) } ?? "<unreadable>"
+    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after AX set + \(steps) arrow-key step(s) (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
+}
+
 // MARK: - set_value
 
 func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
@@ -407,6 +566,27 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
     try revalidateRole(el, meta: meta, eid: eid)
 
     let raw = a["value"]!
+    if meta.role == "AXSlider" {
+        guard let target = sliderDoubleValue(raw) else {
+            throw Err.invalidParams("set_value for AXSlider needs a numeric value (number or numeric string).")
+        }
+        let slider = try setSliderValue(el, eid: eid, meta: meta, target: target)
+        var obj: [String: Any] = ["set": true, "via": slider.via, "verified": true, "pid": Int(meta.pid), "element_id": eid,
+                                  "value": target, "final_value": slider.finalValue, "steps": slider.steps,
+                                  "value_chars": -1, "snapshot_id": session.snapshotId, "generation": session.generation]
+        if a.bool("submit") {
+            let liveActions = meta.actions.isEmpty ? AX.actionNames(el) : meta.actions
+            if slider.via == "ax", liveActions.contains("AXConfirm") {
+                _ = AX.perform(el, kAXConfirmAction)
+            } else {
+                _ = try pressOneKey(vk: 36, flags: [], rawKey: "return", pid: meta.pid, confirm: a.bool("confirm"))
+            }
+            obj["submitted"] = true as Any
+        }
+        var outcome = ToolOutcome(object: obj)
+        appendReturnState(a, session: session, into: &outcome, pid: meta.pid, bundleId: meta.bundleId)
+        return outcome
+    }
     var via = "ax"
     var verified = false
     do {
@@ -563,19 +743,25 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
     let beforeSigs = Set(windows.map(sig))
     enum CloseOutcome { case gone, dialog, stillPending }
     func closeOutcome() -> CloseOutcome {
-        Thread.sleep(forTimeInterval: 0.2)
-        let now = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
-        if now.count < windows.count { return .gone }
-        var targetStillThere = false
-        for w in now {
-            let t = AX.str(w, kAXTitleAttribute) ?? ""
-            if t == title, let f = AX.frame(w), let tf = targetFrame,
-               abs(f.origin.x - tf.origin.x) < 2, abs(f.origin.y - tf.origin.y) < 2 { targetStillThere = true }
+        // Poll every ~50ms up to ~1.5s with early exit: a single 200ms
+        // check misclassified slow closes as stillPending and escalated
+        // through every tier (Stickies-class false negatives).
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            let now = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
+            if now.count < windows.count { return .gone }
+            var targetStillThere = false
+            for w in now {
+                let t = AX.str(w, kAXTitleAttribute) ?? ""
+                if t == title, let f = AX.frame(w), let tf = targetFrame,
+                   abs(f.origin.x - tf.origin.x) < 2, abs(f.origin.y - tf.origin.y) < 2 { targetStillThere = true }
+            }
+            if !targetStillThere { return .gone }
+            // A new window appeared (Save dialog/sheet): close was initiated and
+            // is now pending the app's own dialog — report it, don't escalate.
+            if now.contains(where: { !beforeSigs.contains(sig($0)) }) { return .dialog }
         }
-        if !targetStillThere { return .gone }
-        // A new window appeared (Save dialog/sheet): close was initiated and
-        // is now pending the app's own dialog — report it, don't escalate.
-        if now.contains(where: { !beforeSigs.contains(sig($0)) }) { return .dialog }
         return .stillPending
     }
     // Collect close-button candidates in the window subtree (BFS depth 10):
@@ -794,10 +980,29 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
         }
         via = "key-window"
         if let insertTarget {
-            guard pollValueLanded(insertTarget, text: text, before: beforeVal) else {
-                throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not land in the target field (readback mismatch after 800ms).")
+            let first = pollValueMatchesExpected(insertTarget, expected: text, before: beforeVal)
+            if first.matched {
+                verified = true
+            } else {
+                // Wrong/missing chars (e.g. "hi" -> "gi") must not pass on
+                // any-change grounds: clear only a safely identifiable
+                // inserted range, then retry ONCE via the other tier
+                // (AX insert); still wrong => honest EVENT_NOT_DELIVERED.
+                guard let before = beforeVal, let actual = first.actual else {
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing could not be verified against the expected text (no readable before/after value to identify any wrong insertion safely); refusing to claim success.", details: ["expected_chars": text.count])
+                }
+                let clearResult = clearInsertedRange(insertTarget, pid: pid, before: before, current: actual)
+                guard clearResult == .cleared || clearResult == .nothingToClear else {
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing landed wrong text and the inserted range could not be safely identified/cleared for a retry; refusing to claim success or compound the error.", details: ["expected_chars": text.count, "actual_chars": actual.count])
+                }
+                _ = tryAXInsert(insertTarget, text)
+                let retry = pollValueMatchesExpected(insertTarget, expected: text, before: before)
+                guard retry.matched else {
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Typing did not land the expected text: key-window attempt mismatched, the inserted range was cleared, and the AX-insert retry also mismatched after 800ms. Refusing to claim success.", details: ["expected_chars": text.count, "actual_chars": retry.actual?.count ?? -1])
+                }
+                verified = true
+                via = "ax-insert-retry"
             }
-            verified = true
         }
     }
     if a.bool("submit") {
