@@ -223,7 +223,7 @@ func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
 
 func handleActivateApp(_ a: [String: Any]) throws -> ToolOutcome {
     let r = try resolveAppArg(a)
-    let active = AppLifecycle.activate(pid: r.pid, waitMs: a.int("wait_ms") ?? 250)
+    let active = AppLifecycle.activate(pid: r.pid, waitMs: a.int("wait_ms") ?? 150)
     var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": active]
     if let b = r.bundleId { o["bundle_id"] = b }
     return ToolOutcome(object: o)

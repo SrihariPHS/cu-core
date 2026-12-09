@@ -373,7 +373,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
                     }
                 }
                 if rangeSet, AX.setAttr(el, kAXSelectedTextAttribute, s as CFString) == .success {
-                    Thread.sleep(forTimeInterval: 0.08)
+                    Thread.sleep(forTimeInterval: 0.03)
                     if AX.valueString(el) == s { via = "ax-select-insert"; fallbackDone = true }
                 }
                 if !fallbackDone {
@@ -382,7 +382,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
                         EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid) // Cmd+A (stamped)
                         EventPoster.typeKeysStamped(s, pid: meta.pid)
                     }
-                    Thread.sleep(forTimeInterval: 0.08)
+                    Thread.sleep(forTimeInterval: 0.03)
                     if AX.valueString(el) == s { via = "key-window-type"; fallbackDone = true }
                 }
             }
@@ -860,7 +860,7 @@ func tryAXInsert(_ el: AXUIElement?, _ text: String) -> Bool {
           settable.boolValue else { return false }
     _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
     guard AX.setAttr(el, kAXSelectedTextAttribute, text as CFString) == .success else { return false }
-    Thread.sleep(forTimeInterval: 0.08)
+    Thread.sleep(forTimeInterval: 0.03)
     return (AX.valueString(el) ?? "").contains(text)
 }
 
