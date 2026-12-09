@@ -406,17 +406,22 @@ func handleDrag(_ a: [String: Any]) throws -> ToolOutcome {
         (from, fromMeta) = try dragPoint(elementId: fromId, x: a.double("x") ?? a.double("from_x"), y: a.double("y") ?? a.double("from_y"), session: session)
     }
     var to: CGPoint
+    var toMeta: ElementMeta? = nil
     if toId == nil, a.dict("to_match") != nil {
         var sub = a; sub["match"] = a["to_match"]
         guard let r = try resolveTarget(sub, session: session), let c = liveCenter(r.1, meta: r.2) else {
             throw ToolFailure("ELEMENT_STALE", "Drag-to match has no live frame.")
         }
-        to = c
+        to = c; toMeta = r.2
     } else {
-        (to, _) = try dragPoint(elementId: toId, x: a.double("x1") ?? a.double("to_x"), y: a.double("y1") ?? a.double("to_y"), session: session)
+        (to, toMeta) = try dragPoint(elementId: toId, x: a.double("x1") ?? a.double("to_x"), y: a.double("y1") ?? a.double("to_y"), session: session)
     }
     let pid = fromMeta?.pid ?? workingPid(a, session: session)
     try denyCheck(a, pid: pid, meta: fromMeta)
+    // Destination guard: to_match/to_element_id may resolve into a different
+    // (deny-listed) app than the source. Check it before any drag delivery;
+    // denyCheck applies the same allow_denied_app override (audited) as source.
+    if let toMeta { try denyCheck(a, pid: toMeta.pid, meta: toMeta) }
     let dragWin = Background.windowAt(from, pid) ?? Background.windowAt(to, pid)
     Background.withKeyWindow(pid) { EventPoster.drag(from: from, to: to, pid: pid, window: dragWin) }
     var obj: [String: Any] = ["dragged": true,
