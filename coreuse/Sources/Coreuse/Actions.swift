@@ -877,6 +877,7 @@ func postStampedKeyWithWindow(vk: UInt16, flags: CGEventFlags, pid: pid_t, chars
                                      isARepeat: false, keyCode: vk),
            let cg = ns.cgEvent {
             cg.flags = flags
+            cg.timestamp = mach_absolute_time()
             if pid > 0 { cg.postToPid(pid) } else { cg.post(tap: .cghidEventTap) }
             posted = true
         }
@@ -2092,22 +2093,27 @@ func typeTextKeyWindowLadder(_ text: String, pid: pid_t, target: AXUIElement?, b
         guard !chars.isEmpty else { return }
         cumulative += String(chars)
         let window = Background.focusedWindowID(pid)
-        var failed: [Character] = []
+        var primaryClean = true
         for ch in chars {
             let chStr = String(ch)
-            if let (vk, shift) = KeyCodes.forCharacter(ch) {
+            var mapped: (vk: UInt16, shift: Bool)? = KeyCodes.forCharacter(ch)
+            if mapped == nil && ch == " " { mapped = (49, false) }
+            var delivered = false
+            if let (vk, shift) = mapped {
                 let flags: CGEventFlags = shift ? [.maskShift] : []
-                if window > 0 && postStampedKeyWithWindow(vk: vk, flags: flags, pid: pid, chars: chStr, window: window) {
-                    continue
-                }
+                delivered = window > 0 && postStampedKeyWithWindow(vk: vk, flags: flags, pid: pid, chars: chStr, window: window)
             }
-            failed.append(ch)
+            if !delivered {
+                // Inline fallback AT THIS POSITION (round 24): deferring
+                // failures to after the chunk loop transposed unmapped
+                // chars (space) past their neighbours — cand22 landed
+                // "echoCOREUSE_FM_TEST 123" for "echo COREUSE_FM_TEST123".
+                primaryClean = false
+                deliverChar(ch)
+                Thread.sleep(forTimeInterval: 0.002)
+            }
         }
-        for ch in failed {
-            deliverChar(ch)
-            Thread.sleep(forTimeInterval: 0.002)
-        }
-        if failed.isEmpty && !chunkLanded(cumulative) {
+        if primaryClean && !chunkLanded(cumulative) {
             // Posted but delta/landing mismatch: resend via the per-char
             // ladder ONLY if this chunk demonstrably never arrived
             // (delta below prior cumulative) — resending a partially
