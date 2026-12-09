@@ -631,8 +631,10 @@ func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
 /// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
 /// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
 /// actions; center-click focus (verified) + key-window stamped arrows;
-/// plain posted keycodes (verified focus only); track-drag nudges.
-/// Delta recomputed from readback every step, shared 70-step budget.
+/// plain posted keycodes (verified focus only); track-drag nudges;
+/// hold-focus plain keys (one held key-window scope); slow position
+/// drag. Delta recomputed from readback every step, shared 70-step
+/// budget, per-mechanism steps in failure details.
 /// Throws EVENT_NOT_DELIVERED if not exactly reached.
 func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
     let tolerance = 0.000001
@@ -909,10 +911,71 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     mechanismSteps["hold-focus-plain-keys"] = steps - holdStartStep
     if let v = holdReachedValue { return ("slider-hold-focus-plain-keys", steps, v) }
     if let cur = sliderReadback(el), matches(cur) { return ("slider-hold-focus-plain-keys", steps, cur) }
+    // Mechanism D: slow position drag. Mouse-down at the track position
+    // for the CURRENT value, interpolated move to the target position,
+    // mouse-up (EventPoster.drag: 10 interpolated steps x 16ms + 12ms
+    // per post ~= 316ms total, meeting the >=10-step / >=250ms bar),
+    // readback, repeat from the new current position when off by a
+    // small delta. Assumed range: sane AX min/max, else unit heuristics
+    // from the spoken value text. Needs a live frame only.
+    if let frame, frame.width > 0, frame.height > 0 {
+        let slowDragStartStep = steps
+        let assumedLo: Double
+        let assumedHi: Double
+        if let lo, let hi, hi > lo {
+            assumedLo = lo
+            assumedHi = hi
+        } else {
+            let valueText = (AX.valueString(el) ?? AX.str(el, "AXValueDescription") ?? "").lowercased()
+            if valueText.contains("second") || valueText.contains("minute") {
+                assumedLo = 0; assumedHi = 59
+            } else if valueText.contains("hour") {
+                assumedLo = 0; assumedHi = 23
+            } else {
+                assumedLo = 0; assumedHi = 100 // "%" and default
+            }
+        }
+        let assumedSpan = assumedHi - assumedLo
+        func pointForValue(_ v: Double) -> CGPoint {
+            let frac = min(1, max(0, (v - assumedLo) / assumedSpan))
+            return horizontalPrimary
+                ? CGPoint(x: frame.origin.x + frac * frame.width, y: frame.origin.y + frame.height / 2)
+                : CGPoint(x: frame.origin.x + frame.width / 2, y: frame.origin.y + (1 - frac) * frame.height)
+        }
+        let widD = Background.windowID(of: el)
+        let winD = widD > 0 ? widD : Background.windowAt(pointForValue(target), meta.pid)
+        var noSlowProgress = 0
+        while steps < maxSteps {
+            guard let cur = sliderReadback(el) else { break }
+            if matches(cur) { return ("slider-slow-drag", steps, cur) }
+            Background.withKeyWindow(meta.pid) {
+                EventPoster.drag(from: pointForValue(cur), to: pointForValue(target), pid: meta.pid, window: winD)
+            }
+            steps += 1
+            var changed = false
+            var newVal = cur
+            for _ in 0..<5 {
+                Thread.sleep(forTimeInterval: 0.03)
+                if let n = sliderReadback(el) {
+                    newVal = n
+                    if abs(n - cur) > tolerance { changed = true; break }
+                }
+            }
+            if matches(newVal) { return ("slider-slow-drag", steps, newVal) }
+            if changed {
+                noSlowProgress = 0
+            } else {
+                noSlowProgress += 1
+                if noSlowProgress >= 2 { break }
+            }
+        }
+        mechanismSteps["drag-slow-position"] = steps - slowDragStartStep
+        if let cur = sliderReadback(el), matches(cur) { return ("slider-slow-drag", steps, cur) }
+    }
     let final = sliderReadback(el)
     if let final, matches(final) { return ("slider-arrow-keys", steps, final) }
     let finalText = final.map { String($0) } ?? "<unreadable>"
-    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow/plain-key/drag mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
+    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow/plain-key/hold-focus/drag mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
 }
 
 // MARK: - set_value
