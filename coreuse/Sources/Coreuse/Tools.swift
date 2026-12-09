@@ -110,14 +110,14 @@ let toolSpecs: [ToolSpec] = [
         schema: objSchema(["app": appProp, "pid": pidProp, "bundle_id": p("string", "Bundle id"),
                            "window_index": p("integer", "Which window to close (default main/first)"), "activate": p("boolean", "Allow transient activate-restore last resort if background presses are ignored (frontmost restored before return)"), "strict_background": p("boolean", "Never transiently activate (default false; tier-3 also needs activate:true)"), "session_id": sessionProp, "return_state": returnStateProp, "state_query": stateQueryProp, "settle_ms": settleProp, "max_elements": maxElementsProp], required: [])),
     ToolSpec(name: "screenshot",
-        description: "Capture a display (default), an app's largest window (app/pid), or a window_id, via ScreenCaptureKit. Requires Screen Recording permission. AX/CGEvent coordinates are points; this image is pixels — meta states both-relevant sizes.",
+        description: "Capture a display (default), an app's largest window (app/pid), or a window_id, via ScreenCaptureKit. Requires Screen Recording permission. AX/CGEvent coordinates are points; this image is pixels — meta states both-relevant sizes. App/window captures of deny-listed apps (Settings/Keychain/password managers) require allow_denied_app=true.",
         schema: objSchema(["app": appProp, "pid": pidProp, "window_id": p("integer", "CG window id"),
                            "display": p("integer", "0-based display index from list_displays (default 0)"),
-                           "format": p("string", "png (default) | jpeg"), "max_dimension": p("integer", "Cap longest side in pixels (default 1920)")], required: [])),
+                           "format": p("string", "png (default) | jpeg"), "max_dimension": p("integer", "Cap longest side in pixels (default 1920)"), "allow_denied_app": allowDeniedProp], required: [])),
     ToolSpec(name: "zoom",
-        description: "Capture a screen region (x0,y0)-(x1,y1 in points) and downscale to max_width pixels (default 1400).",
+        description: "Capture a screen region (x0,y0)-(x1,y1 in points) and downscale to max_width pixels (default 1400). Region intersecting a deny-listed app's window requires allow_denied_app=true.",
         schema: objSchema(["x0": p("number", "Left edge"), "y0": p("number", "Top edge"), "x1": p("number", "Right edge"), "y1": p("number", "Bottom edge"),
-                           "format": p("string", "png (default) | jpeg"), "max_width": p("integer", "Downscale width in pixels (default 1400)")], required: ["x0", "y0", "x1", "y1"])),
+                           "format": p("string", "png (default) | jpeg"), "max_width": p("integer", "Downscale width in pixels (default 1400)"), "allow_denied_app": allowDeniedProp], required: ["x0", "y0", "x1", "y1"])),
     ToolSpec(name: "wait",
         description: "Pause for seconds (default 1, max 30) or ms. Bounded sleep only — poll get_app_state for conditions (repeat polls hit the 4s cache unless force_fresh:true).",
         schema: objSchema(["seconds": p("number", "Seconds to wait (default 1, max 30)"), "ms": p("integer", "Milliseconds (overrides seconds)")], required: [])),
@@ -469,7 +469,7 @@ func handleScreenshot(_ a: [String: Any]) throws -> ToolOutcome {
     var img: CGImage
     var meta: [String: Any]
     if let wid = a.int("window_id") {
-        (img, meta) = try Screenshotter.captureWindow(windowID: UInt32(max(wid, 0)), maxDimension: maxDim)
+        (img, meta) = try Screenshotter.captureWindow(windowID: UInt32(max(wid, 0)), maxDimension: maxDim, allowDeniedApp: a.bool("allow_denied_app"))
     } else if let did = a.int("display_id") {
         let displays = listDisplays()
         guard let di = displays.firstIndex(where: { ($0["display_id"] as? NSNumber)?.intValue == did }) else {
@@ -478,7 +478,7 @@ func handleScreenshot(_ a: [String: Any]) throws -> ToolOutcome {
         (img, meta) = try Screenshotter.captureDisplay(index: di, maxDimension: maxDim)
     } else if a["app"] != nil || a.int("pid") != nil || a["bundle_id"] != nil {
         let app = try resolveAppArg(a)
-        (img, meta) = try Screenshotter.captureAppWindow(pid: app.pid, maxDimension: maxDim)
+        (img, meta) = try Screenshotter.captureAppWindow(pid: app.pid, bundleId: app.bundleId, maxDimension: maxDim, allowDeniedApp: a.bool("allow_denied_app"))
     } else {
         (img, meta) = try Screenshotter.captureDisplay(index: a.int("display") ?? 0, maxDimension: maxDim)
     }
@@ -512,7 +512,7 @@ func handleZoom(_ a: [String: Any]) throws -> ToolOutcome {
     }
     let rect = CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
     guard rect.width > 0, rect.height > 0 else { throw Err.invalidParams("zoom rect is empty.") }
-    var img = try Screenshotter.captureRect(rect)
+    var img = try Screenshotter.captureRect(rect, allowDeniedApp: a.bool("allow_denied_app"))
     let maxW = min(max(a.int("max_width") ?? 1400, 100), 4096)
     if img.width > maxW { img = Screenshotter.downscale(img, maxWidth: maxW) ?? img }
     let format = (a.str("format") ?? "png").lowercased()

@@ -83,7 +83,33 @@ enum Screenshotter {
         return content.windows.filter { $0.owningApplication?.processID != me }
     }
 
+    /// Deny gate for app/window captures: a deny-listed bundle requires the
+    /// allow_denied_app override (default deny, SAFETY_DENIED_APP).
+    private static func assertCaptureAllowed(bundleId: String?, pid: pid_t? = nil, allowOverride: Bool) throws {
+        try Safety.checkNotDeniedForCapture(bundleId: bundleId, pid: pid, allowOverride: allowOverride)
+    }
+
+    /// Fail-closed zoom gate: a rect has no bundle/pid argument, so ownership
+    /// is resolved from CG window bounds (same top-left point space
+    /// Background.windowAt uses). Any on-screen window intersecting the rect
+    /// whose owner is deny-listed denies the capture — intersection, not
+    /// z-order visibility, is the test (a denied sliver is pixel-readable).
+    private static func assertRectCaptureAllowed(_ rect: CGRect, allowOverride: Bool) throws {
+        guard !allowOverride else { return }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        for w in list {
+            guard let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  let pidNum = w[kCGWindowOwnerPID as String] as? NSNumber else { continue }
+            let winRect = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
+            guard winRect.intersects(rect) else { continue }
+            let pid = pidNum.int32Value
+            try assertCaptureAllowed(bundleId: bundleOfPid(pid), pid: pid, allowOverride: allowOverride)
+        }
+    }
+
     /// Capture a display (0-based). Returns image + meta (pixel size, target).
+    /// Display capture has no bundle/pid target and stays ungated (RE I-13
+    /// alternative): app/window/rect targets are gated above/below.
     static func captureDisplay(index: Int, maxDimension: Int) throws -> (CGImage, [String: Any]) {
         let content = try shareableContent()
         guard content.displays.indices.contains(index) else {
@@ -98,15 +124,19 @@ enum Screenshotter {
         return (img, ["target": "display", "display_index": index])
     }
 
-    static func captureWindow(windowID: UInt32, maxDimension: Int) throws -> (CGImage, [String: Any]) {
+    static func captureWindow(windowID: UInt32, maxDimension: Int, allowDeniedApp: Bool = false) throws -> (CGImage, [String: Any]) {
         let content = try shareableContent()
         guard let win = content.windows.first(where: { $0.windowID == windowID }) else {
             throw ToolFailure("WINDOW_NOT_FOUND", "No on-screen window with id \(windowID).")
         }
+        let ownerPid = win.owningApplication?.processID
+        try assertCaptureAllowed(bundleId: win.owningApplication?.bundleIdentifier ?? ownerPid.flatMap { bundleOfPid($0) },
+                                 pid: ownerPid, allowOverride: allowDeniedApp)
         return try capture(scWindow: win, maxDimension: maxDimension)
     }
 
-    static func captureAppWindow(pid: pid_t, maxDimension: Int) throws -> (CGImage, [String: Any]) {
+    static func captureAppWindow(pid: pid_t, bundleId: String? = nil, maxDimension: Int, allowDeniedApp: Bool = false) throws -> (CGImage, [String: Any]) {
+        try assertCaptureAllowed(bundleId: bundleId ?? bundleOfPid(pid), pid: pid, allowOverride: allowDeniedApp)
         let content = try shareableContent()
         let candidates = content.windows.filter { $0.owningApplication?.processID == pid }
         guard let win = candidates.max(by: {
@@ -132,7 +162,8 @@ enum Screenshotter {
     }
 
     /// Region capture (points, top-left screen space). macOS 15.2+ API; host is newer.
-    static func captureRect(_ rect: CGRect) throws -> CGImage {
+    static func captureRect(_ rect: CGRect, allowDeniedApp: Bool = false) throws -> CGImage {
+        try assertRectCaptureAllowed(rect, allowOverride: allowDeniedApp)
         if #available(macOS 15.2, *) {
             var image: CGImage? = nil
             var error: Error? = nil

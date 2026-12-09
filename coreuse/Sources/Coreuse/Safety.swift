@@ -4,7 +4,10 @@ import Foundation
 
 enum Safety {
     /// Bundle-id prefixes that mutating tools refuse to drive by default.
-    /// Observation (list_apps/get_app_state/screenshot) stays allowed.
+    /// Observation (list_apps/get_app_state) stays allowed; screenshot/zoom
+    /// of a deny-listed app/window/rect is additionally gated (see
+    /// checkNotDeniedForCapture) because pixels bypass AX secure-field
+    /// redaction.
     static let defaultDenyPrefixes: [String] = [
         "com.apple.systempreferences",   // System Settings: permission-change drive-bys
         "com.apple.keychainaccess",      // Keychain Access
@@ -51,6 +54,21 @@ enum Safety {
             throw ToolFailure("SAFETY_DENIED_APP",
                 "Refusing to drive '\(bundleId ?? "?")' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).",
                 details: ["bundle_id": bundleId ?? NSNull()])
+        }
+    }
+
+    /// Capture gate for screenshot/zoom of a deny-listed app (RE §4.3/I-13):
+    /// same SAFETY_DENIED_APP + allow_denied_app override (audited) contract
+    /// as checkNotDenied, worded for pixel observation rather than mutation.
+    /// AX get_app_state is unaffected (secure values stay redacted there);
+    /// this closes the pixel-read of Settings/Keychain/password-manager windows.
+    static func checkNotDeniedForCapture(bundleId: String?, pid: pid_t? = nil, allowOverride: Bool) throws {
+        if isDenied(bundleId: bundleId) && !allowOverride {
+            var details: [String: Any] = ["bundle_id": bundleId ?? NSNull()]
+            if let pid { details["pid"] = Int(pid) }
+            throw ToolFailure("SAFETY_DENIED_APP",
+                "Refusing to capture '\(bundleId ?? "?")' with screenshot/zoom (deny-list: System Settings, Keychain, password managers). Pass allow_denied_app=true to override (audited).",
+                details: details)
         }
     }
 
