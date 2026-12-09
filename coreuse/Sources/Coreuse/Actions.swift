@@ -2002,9 +2002,16 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
 /// Chars with no vk mapping go straight to the unicode tiers (4/5 plus
 /// a stamped retry). Returns dropped_chars: characters for which EVERY
 /// tier failed to post (posted-but-wrong readback is the garbled bucket,
-/// computed by the caller from delta). Caller keeps end-to-end
+/// computed by the caller from delta).
+/// Chunk tier (round 22, PRIMARY): text sends in <=20-char chunks via
+/// ONE stamped transaction per chunk (chars populated), verified
+/// cumulative-contain per chunk with cheap single-element reads; a
+/// chunk whose stamp fails or does not land within ~100ms falls back
+/// to the per-char ladder below for that chunk only. This hoists the
+/// per-char focusedWindowID stamp lookups out of the common path.
+/// Caller keeps end-to-end
 /// verification unchanged and fails honestly on mismatch.
-func typeTextKeyWindowLadder(_ text: String, pid: pid_t) -> Int {
+func typeTextKeyWindowLadder(_ text: String, pid: pid_t, target: AXUIElement?, before: String?) -> Int {
     var dropped = 0
     func postPlainUnicode(_ chStr: String) -> Bool {
         let units = Array(chStr.utf16)
@@ -2039,6 +2046,30 @@ func typeTextKeyWindowLadder(_ text: String, pid: pid_t) -> Int {
         for attempt in attempts where attempt() { return }
         dropped += 1
     }
+    let beforeStripped = before.map { strippedForVerification($0) }
+    var cumulative = ""
+    func chunkLanded(_ cumulativeText: String) -> Bool {
+        guard let target else { return true }
+        let want = strippedForVerification(cumulativeText)
+        if want.isEmpty { return true }
+        for delay in [0.0, 0.03, 0.07] {
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            if let cur = AX.valueString(target),
+               typingLanded(beforeRaw: before, beforeStripped: beforeStripped, want: want, current: cur) { return true }
+        }
+        return false
+    }
+    func flushChunk(_ chars: [Character]) {
+        guard !chars.isEmpty else { return }
+        let chunkStr = String(chars)
+        cumulative += chunkStr
+        let stampedOk = EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chunkStr)
+        if stampedOk && chunkLanded(cumulative) { return }
+        for ch in chars {
+            deliverChar(ch)
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+    }
     let segments = text.split(separator: "\n", omittingEmptySubsequences: false)
     for (idx, seg) in segments.enumerated() {
         if idx > 0 {
@@ -2046,10 +2077,15 @@ func typeTextKeyWindowLadder(_ text: String, pid: pid_t) -> Int {
                 EventPoster.pressKey(vk: 36, flags: [], pid: pid)
             }
         }
+        var chunkChars: [Character] = []
         for ch in seg {
-            deliverChar(ch)
-            Thread.sleep(forTimeInterval: 0.002)
+            chunkChars.append(ch)
+            if chunkChars.count >= 20 {
+                flushChunk(chunkChars)
+                chunkChars = []
+            }
         }
+        flushChunk(chunkChars)
     }
     return dropped
 }
@@ -2130,15 +2166,16 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
             // SkyLight records get only 5ms (Background.swift:143) before
             // this closure runs, and the AX focus set needs IPC time too —
             // under load the first event can beat both and drop. Poll the
-            // focused-element verification (min 50ms, cap 150ms) instead.
+            // focused-element verification immediately (check-first,
+            // then poll, cap 150ms) instead of a fixed 50ms floor.
             let settleDeadline = Date().addingTimeInterval(0.15)
             while Date() < settleDeadline {
-                Thread.sleep(forTimeInterval: 0.05)
                 if let insertTarget {
                     if sliderIsFocused(insertTarget, pid: pid) { break }
                 } else if Background.focusedWindowID(pid) > 0 { break }
+                Thread.sleep(forTimeInterval: 0.05)
             }
-            typingDroppedChars = typeTextKeyWindowLadder(text, pid: pid)
+            typingDroppedChars = typeTextKeyWindowLadder(text, pid: pid, target: insertTarget, before: beforeVal)
         }
         via = "key-window"
         if let insertTarget {
