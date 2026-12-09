@@ -370,6 +370,7 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         let escalationEligible = buttonRaw == "left" && clickCount == 1 && !isToggleLike
             && ["AXButton", "AXLink", "AXRow", "AXMenuItem", "AXCell"].contains(meta.role)
         let fingerprintBefore: String? = escalationEligible ? clickStateFingerprint(pid: meta.pid, el: el, session: session) : nil
+        let generationBefore = escalationEligible ? session.generation : -1
 
         var via: String? = nil
         let liveActions = meta.actions.isEmpty ? AX.actionNames(el) : meta.actions
@@ -402,10 +403,21 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         // session (deny target re-checked). Normal navigation (fingerprint
         // changed) is untouched.
         if via != nil, let fpBefore = fingerprintBefore {
-            var changed = false
-            for delay in [0.03, 0.09, 0.18] {
-                Thread.sleep(forTimeInterval: delay)
-                if clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore { changed = true; break }
+            // (a) 0ms check: synchronous displays (Calculator-class) have
+            // already changed by the time AXPress returns — zero added
+            // latency in the common path.
+            var changed = clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore
+            if !changed, session.generation != generationBefore {
+                // (b) a post-click snapshot already refreshed the store:
+                // one confirming re-read against the fresh refs, no polls.
+                changed = clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore
+            }
+            if !changed {
+                // (c) still unchanged: poll 30/120/300ms cumulative.
+                for delay in [0.03, 0.09, 0.18] {
+                    Thread.sleep(forTimeInterval: delay)
+                    if clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore { changed = true; break }
+                }
             }
             if !changed {
                 try denyCheck(a, pid: meta.pid, meta: meta)
