@@ -75,11 +75,40 @@ func valueMatchesExpected(_ actual: String, expected: String) -> Bool {
     let got = strippedForVerification(actual)
     return got == want || got.contains(want)
 }
-/// Poll (8 x 100ms = 800ms) until the value contains/equals the expected
-/// text (marks stripped). Unlike pollValueLanded, ANY change is not enough:
-/// a garbled insertion ("hi" -> "gi") must not pass. When `before` is
-/// known, a value that already contained the expected text before typing
-/// must actually have changed, so a dropped keystroke cannot pass either.
+func strippedOccurrences(_ haystack: String, needle: String) -> Int {
+    if needle.isEmpty { return 0 }
+    var count = 0
+    var searchStart = haystack.startIndex
+    while searchStart < haystack.endIndex,
+          let r = haystack.range(of: needle, range: searchStart..<haystack.endIndex) {
+        count += 1
+        searchStart = r.upperBound
+    }
+    return count
+}
+/// Append-field landing test: the same element's value must have CHANGED
+/// from `before` and CONTAIN the expected text (marks stripped; equals
+/// is subsumed by contains). Contains alone suffices for append-only
+/// fields (Terminal scrollback + prompt line) — but when `before`
+/// already contained the expected text (e.g. the same command earlier
+/// in scrollback), a NEW occurrence must appear, so a dropped/garbled
+/// keystroke ("hi" -> "gi", no new "hi") still fails.
+func typingLanded(before: String?, current: String, expected: String) -> Bool {
+    let want = strippedForVerification(expected)
+    if want.isEmpty { return true }
+    let curS = strippedForVerification(current)
+    guard curS.contains(want) else { return false }
+    guard let before else { return true }
+    if current == before { return false }
+    let beforeS = strippedForVerification(before)
+    if beforeS.contains(want) {
+        return strippedOccurrences(curS, needle: want) > strippedOccurrences(beforeS, needle: want)
+    }
+    return true
+}
+/// Poll the FULL 800ms window (8 x 100ms) before judging a mismatch:
+/// partial echoes ("h" then "i" across reads) must get the whole window
+/// to assemble. Unlike pollValueLanded, ANY change is not enough.
 func pollValueMatchesExpected(_ el: AXUIElement, expected: String, before: String?) -> (matched: Bool, actual: String?) {
     if strippedForVerification(expected).isEmpty { return (true, AX.valueString(el)) }
     var last: String? = nil
@@ -88,9 +117,7 @@ func pollValueMatchesExpected(_ el: AXUIElement, expected: String, before: Strin
         let cur = AX.valueString(el)
         last = cur
         guard let cur else { continue }
-        if !valueMatchesExpected(cur, expected: expected) { continue }
-        if let before, strippedForVerification(cur) == strippedForVerification(before) { continue }
-        return (true, cur)
+        if typingLanded(before: before, current: cur, expected: expected) { return (true, cur) }
     }
     return (false, last)
 }
