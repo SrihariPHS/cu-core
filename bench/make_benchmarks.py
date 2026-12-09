@@ -310,14 +310,7 @@ click no-effect escalation (bounded, toggle-safe).
 **Speed-fix loop (rounds 21-25, after the soak):** click fingerprint checks were
 staged to a 0 ms first read (common-case added latency ~0-5 ms) and typing moved to
 chunked stamped-vk transactions with per-chunk verification, in-order fallback and
-suffix-new-landing acceptance. Independent review #3 ran the candidate build
-(binary sha256 `48cafaaa…`, not the installed binary): 10/10, micro click median
-7.57 ms, micro type median 35.65 ms (n=7 each, 1-min load 49–55). The installed
-binary (`c076c3db…`) was run once by the working agent, not an independent reviewer:
-10/10, micro click median 15.35 ms (misses the <=15 ms target by 0.35 ms, 1-min load
-57–96), micro type median 39.52 ms. An independent review of the installed binary is
-pending. Exact numbers, n, loads and binary shas in
-[`verify-overnight/speed-loop-summary.json`](verify-overnight/speed-loop-summary.json).
+suffix-new-landing acceptance. Independent review #3 ran the candidate build (binary sha256 `48cafaaa…`, not the installed binary): 10/10, micro click median 7.57 ms, micro type median 35.65 ms (n=7 each, 1-min load 49–55). The installed binary (`c076c3db…`) has two runs of the same sha. Working-agent run: 10/10, micro click median 15.35 ms (n=7, 1-min load 57–96), micro type median 39.52 ms. Independent review #4 (fresh reviewer, driver copy with the two paths changed; raw JSON kept on the benchmark machine, not committed): 10/10, micro click median 9.32 ms (n=7, min 8.35, max 51.63, 1-min load 34→71), micro type median 44.37 ms (n=7, min 41.37, max 51.14). The <=15 ms click target was met in one of the two installed runs and missed in the other, so it is not yet established. System Settings passes on launch plus a read-only snapshot; its quit is refused by the deny-list in all three runs. Exact numbers and binary shas in [`verify-overnight/speed-loop-summary.json`](verify-overnight/speed-loop-summary.json).
 
 **Known platform limitations (measured, both servers):** macOS Clock's
 SwiftUI slider wells and WhatsApp's Electron chat-list rows ignore synthetic
