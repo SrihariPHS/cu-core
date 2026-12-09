@@ -266,11 +266,19 @@ enum AXWalk {
             return false
         }
 
+        // Collected tree for deterministic DFS emission (ids assigned
+        // afterwards in strict DFS pre-order, independent of parallel
+        // completion order and of BFS level timing).
+        struct TreeNode { let el: AXUIElement; let box: NodeBox; let depth: Int; var childIndices: [Int] = [] }
+        var treeNodes: [TreeNode] = []
+        var rootNodeIndices: [Int] = []
+        var nodeIndexByProvisionalId: [String: Int] = [:]
+
         // Level-synchronous BFS: attribute fetches for one depth level run in
         // parallel chunks (AX reads are IPC to the target; overlapping them
         // cuts cold-walk latency when the target services concurrent requests).
-        // Ids are assigned afterwards in frontier order, so output order and
-        // id assignment stay deterministic BFS regardless of completion order.
+        // Fetched boxes are linked into a tree during consumption; ids are
+        // assigned afterwards in DFS pre-order (see emission below).
         while !frontier.isEmpty {
             if seq >= scanCap {
                 out.truncated = true; out.truncatedReason = "scan_cap"; out.dropped = frontier.count; break
@@ -344,28 +352,17 @@ enum AXWalk {
                     consumedAll = false; break
                 }
                 let box = boxes[idx]
-                let id = "e\(seq)"; seq += 1
-                var rec = ElementRecord(id: id, parentId: item.parentId, depth: item.depth,
-                                        role: box.role, subrole: box.subrole,
-                                        title: box.title.map { truncated($0) },
-                                        desc: box.desc.map { truncated($0) },
-                                        value: box.value,
-                                        help: box.help,
-                                        identifier: box.identifier,
-                                        enabled: box.enabled, focused: box.focused,
-                                        frame: box.frame, actions: box.actions)
-                if pruneLayout && layoutRoles.contains(box.role)
-                    && (rec.title?.isEmpty ?? true) && (rec.desc?.isEmpty ?? true)
-                    && box.value == nil && box.actions.isEmpty {
-                    rec.pruned = true
+                let provisionalId = "e\(seq)"; seq += 1
+                let nodeIdx = treeNodes.count
+                treeNodes.append(TreeNode(el: item.el, box: box, depth: item.depth))
+                nodeIndexByProvisionalId[provisionalId] = nodeIdx
+                if let parentId = item.parentId, let parentIdx = nodeIndexByProvisionalId[parentId] {
+                    treeNodes[parentIdx].childIndices.append(nodeIdx)
+                } else if item.depth == 0 {
+                    rootNodeIndices.append(nodeIdx)
                 }
                 if isMatch(role: box.role, title: box.title, desc: box.desc, value: box.value) { matches += 1 }
-                out.records.append(rec)
-                session.elements[id] = item.el
-                session.meta[id] = ElementMeta(role: box.role, subrole: box.subrole,
-                                               title: box.title ?? box.desc ?? "", pid: pid,
-                                               bundleId: bundleId, frame: box.frame, actions: box.actions)
-                for kid in box.children { next.append(Item(el: kid, parentId: id, depth: item.depth + 1)) }
+                for kid in box.children { next.append(Item(el: kid, parentId: provisionalId, depth: item.depth + 1)) }
             }
             frontier = next
             if !consumedAll {
@@ -375,6 +372,35 @@ enum AXWalk {
                 break
             }
         }
+        // Deterministic DFS pre-order emission: same tree -> same ids on
+        // every walk, regardless of parallel fetch completion order.
+        var emitSeq = 0
+        func emitNode(_ nodeIdx: Int, _ parentId: String?) {
+            let node = treeNodes[nodeIdx]
+            let box = node.box
+            let id = "e\(emitSeq)"; emitSeq += 1
+            var rec = ElementRecord(id: id, parentId: parentId, depth: node.depth,
+                                    role: box.role, subrole: box.subrole,
+                                    title: box.title.map { truncated($0) },
+                                    desc: box.desc.map { truncated($0) },
+                                    value: box.value,
+                                    help: box.help,
+                                    identifier: box.identifier,
+                                    enabled: box.enabled, focused: box.focused,
+                                    frame: box.frame, actions: box.actions)
+            if pruneLayout && layoutRoles.contains(box.role)
+                && (rec.title?.isEmpty ?? true) && (rec.desc?.isEmpty ?? true)
+                && box.value == nil && box.actions.isEmpty {
+                rec.pruned = true
+            }
+            out.records.append(rec)
+            session.elements[id] = node.el
+            session.meta[id] = ElementMeta(role: box.role, subrole: box.subrole,
+                                           title: box.title ?? box.desc ?? "", pid: pid,
+                                           bundleId: bundleId, frame: box.frame, actions: box.actions)
+            for childIdx in node.childIndices { emitNode(childIdx, id) }
+        }
+        for rootIdx in rootNodeIndices { emitNode(rootIdx, nil) }
         out.matched = matches
         return out
     }
