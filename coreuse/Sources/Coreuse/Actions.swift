@@ -755,11 +755,18 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         // perform increments on an unverified-focus element — skip the
         // tier (0 steps) and let later mechanisms fail honestly instead
         // of moving the wrong well.
-        let incFocusOk = sliderIsFocused(el, pid: meta.pid) || focusSlider(el, meta: meta)
+        let incFocusOk = sliderIsStrictlyFocused(el, pid: meta.pid) || focusSlider(el, meta: meta)
+        var incRefocused = false
         if incFocusOk {
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
             if matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
+            if !sliderIsStrictlyFocused(el, pid: meta.pid) {
+                if incRefocused { break }
+                incRefocused = true
+                _ = focusSlider(el, meta: meta)
+                if !sliderIsStrictlyFocused(el, pid: meta.pid) { break }
+            }
             let increment = target > cur
             guard increment ? hasIncAction : hasDecAction else { break }
             guard AX.perform(el, increment ? "AXIncrement" : "AXDecrement") == .success else { break }
@@ -802,11 +809,18 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     var switchedAxis = false
     var noAxisProgress = 0
     let stampedStartStep = steps
+    var stampedRefocused = false
     while steps < maxSteps {
         guard let cur = sliderReadback(el) else {
             throw ToolFailure("EVENT_NOT_DELIVERED", "Slider value could not be read back to drive arrow-key steps toward requested value \(target).", details: failureDetails(final: nil, steps: steps))
         }
         if matches(cur) { return ("slider-arrow-keys", steps, cur, false, true) }
+        if !sliderIsStrictlyFocused(el, pid: meta.pid) {
+            if stampedRefocused { break }
+            stampedRefocused = true
+            _ = focusSlider(el, meta: meta)
+            if !sliderIsStrictlyFocused(el, pid: meta.pid) { break }
+        }
         let mapping = axes[axisIndex]
         let increment = target > cur
         guard pressSliderArrowKeyWindow(vk: increment ? mapping.incVk : mapping.decVk, chars: increment ? mapping.incChars : mapping.decChars, pid: meta.pid) else {
@@ -846,15 +860,22 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     // keyDown/keyUp straight to pid). Never fires blind: re-verify focus
     // first (refocus once if lost); skipped entirely when unverifiable.
     // Dual-axis switch retained; readback/delta recomputed every press.
-    if !sliderIsFocused(el, pid: meta.pid) { _ = focusSlider(el, meta: meta) }
-    if sliderIsFocused(el, pid: meta.pid) {
+    if !sliderIsStrictlyFocused(el, pid: meta.pid) { _ = focusSlider(el, meta: meta) }
+    if sliderIsStrictlyFocused(el, pid: meta.pid) {
         let plainStartStep = steps
+        var plainRefocused = false
         axisIndex = horizontalPrimary ? 0 : 1
         switchedAxis = false
         noAxisProgress = 0
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
             if matches(cur) { return ("slider-plain-keycodes", steps, cur, false, true) }
+            if !sliderIsStrictlyFocused(el, pid: meta.pid) {
+                if plainRefocused { break }
+                plainRefocused = true
+                _ = focusSlider(el, meta: meta)
+                if !sliderIsStrictlyFocused(el, pid: meta.pid) { break }
+            }
             let mapping = axes[axisIndex]
             let increment = target > cur
             guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
@@ -941,12 +962,14 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     var holdReachedValue: Double? = nil
     Background.withKeyWindow(meta.pid) {
         var clickFocused = false
-        if let c = liveCenter(el, meta: meta) {
+        if let frame, frame.width > 0, frame.height > 0, let cur0 = sliderReadback(el) {
+            let (alo, ahi) = sliderAssumedRange(el)
+            let pt = sliderPointForValue(frame: frame, horizontal: horizontalPrimary, lo: alo, hi: ahi, value: cur0)
             let widC = Background.windowID(of: el)
-            let winC = widC > 0 ? widC : Background.windowAt(c, meta.pid)
-            EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: winC)
+            let winC = widC > 0 ? widC : Background.windowAt(pt, meta.pid)
+            EventPoster.click(at: pt, pid: meta.pid, button: "left", count: 1, window: winC)
             for _ in 0..<4 {
-                if sliderIsFocused(el, pid: meta.pid) { clickFocused = true; break }
+                if sliderIsStrictlyFocused(el, pid: meta.pid) { clickFocused = true; break }
                 Thread.sleep(forTimeInterval: 0.05)
             }
         }
@@ -954,9 +977,22 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
             var holdAxis = horizontalPrimary ? 0 : 1
             var holdSwitched = false
             var holdNoProgress = 0
+            var holdRefocused = false
             while steps < maxSteps {
                 guard let cur = sliderReadback(el) else { break }
                 if matches(cur) { holdReachedValue = cur; break }
+                if !sliderIsStrictlyFocused(el, pid: meta.pid) {
+                    if holdRefocused { break }
+                    holdRefocused = true
+                    if let f2 = AX.frame(el) ?? meta.frame, let curNow = sliderReadback(el) {
+                        let (alo2, ahi2) = sliderAssumedRange(el)
+                        let pt2 = sliderPointForValue(frame: f2, horizontal: horizontalPrimary, lo: alo2, hi: ahi2, value: curNow)
+                        let widR = Background.windowID(of: el)
+                        EventPoster.click(at: pt2, pid: meta.pid, button: "left", count: 1, window: widR > 0 ? widR : Background.windowAt(pt2, meta.pid))
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if !sliderIsStrictlyFocused(el, pid: meta.pid) { break }
+                }
                 let mapping = axes[holdAxis]
                 let increment = target > cur
                 guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
@@ -1086,12 +1122,14 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
             }
             if frontVerified {
                 var clickFocused = false
-                if let c = liveCenter(el, meta: meta) {
+                if let frame, frame.width > 0, frame.height > 0, let cur0 = sliderReadback(el) {
+                    let (alo, ahi) = sliderAssumedRange(el)
+                    let pt = sliderPointForValue(frame: frame, horizontal: horizontalPrimary, lo: alo, hi: ahi, value: cur0)
                     let widF = Background.windowID(of: el)
-                    let winF = widF > 0 ? widF : Background.windowAt(c, meta.pid)
-                    EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: winF)
+                    let winF = widF > 0 ? widF : Background.windowAt(pt, meta.pid)
+                    EventPoster.click(at: pt, pid: meta.pid, button: "left", count: 1, window: winF)
                     for _ in 0..<4 {
-                        if sliderIsFocused(el, pid: meta.pid) { clickFocused = true; break }
+                        if sliderIsStrictlyFocused(el, pid: meta.pid) { clickFocused = true; break }
                         Thread.sleep(forTimeInterval: 0.05)
                     }
                 }
@@ -1100,9 +1138,16 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     var actAxis = horizontalPrimary ? 0 : 1
                     var actSwitched = false
                     var actNoProgress = 0
+                    var actRefocused = false
                     while steps < maxSteps {
                         guard let cur = sliderReadback(el) else { break }
                         if matches(cur) { reachedValue = cur; break }
+                        if !sliderIsStrictlyFocused(el, pid: meta.pid) {
+                            if actRefocused { break }
+                            actRefocused = true
+                            _ = focusSlider(el, meta: meta)
+                            if !sliderIsStrictlyFocused(el, pid: meta.pid) { break }
+                        }
                         let mapping = axes[actAxis]
                         let increment = target > cur
                         guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
