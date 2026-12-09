@@ -1,0 +1,74 @@
+[2026-12-09T14:01:58] START aside-only verify-20 server=/Users/srihari/.local/bin/munim-computer-use only={'finder', 'calculator', 'terminal'}
+[2026-12-09T14:02:08] [Calculator] PASS wall=7980ms calls=17 retries=0 :: display shows 15 | display StaticTexts=['7+8', '15'] windows=1
+[2026-12-09T14:02:12] [Finder] PASS wall=3096ms calls=5 retries=0 :: windows=4->4 hover_target=e58 Button 'Name' ok=True (Finder left running)
+[2026-12-09T14:02:42] [Terminal] FAIL wall=30070ms calls=1 retries=0 :: FAIL: launch failed: error: macOS did not answer the request to open Terminal within 30 s
+[2026-12-09T14:02:43] DONE passed=2/3 wall=41146ms calls=23 med_state=168 med_click=550 med_launch=15984
+[2026-12-09T14:02:48] START aside-only verify-20 server=/Users/srihari/.local/bin/munim-computer-use only={'terminal'}
+[2026-12-09T14:02:54] [Terminal] PASS wall=4319ms calls=13 retries=0 :: protocol-level pass: AX cannot read terminal output; press/type/return all ok + snapshot windows>=1 | ctrl+c ok=True (pressed ctrl+c) type ok=True (typed 21 characters) windows=1 shell_value_seen=Fals
+[2026-12-09T14:02:55] DONE passed=1/1 wall=4319ms calls=13 med_state=73 med_click=None med_launch=1027
+[2026-12-09T14:02:57] START aside-only verify-20 server=/Users/srihari/.local/bin/munim-computer-use only=all
+[2026-12-09T14:03:05] [Calculator] PASS wall=6165ms calls=17 retries=0 :: display shows 15 | display StaticTexts=['7+8', '15'] windows=1
+[2026-12-09T14:03:46] [TextEdit] FAIL wall=39967ms calls=5 retries=0 :: FAIL: no text area; elems= raw_head='TextEdit [com.apple.TextEdit] pid=25355 frontmost=false windows=0\n\n(this process has no accessibility windows — if you expected one, another instance of the same
+[2026-12-09T14:03:48] [Finder] PASS wall=1597ms calls=5 retries=0 :: windows=4->4 hover_target=e58 Button 'Name' ok=True (Finder left running)
+[2026-12-09T14:04:24] [Safari] PASS wall=35972ms calls=11 retries=0 :: page contains 'Example' after navigating to https://example.com (field=cmd+l) | win=1
+[2026-12-09T14:04:28] [Terminal] PASS wall=3848ms calls=13 retries=0 :: protocol-level pass: AX cannot read terminal output; press/type/return all ok + snapshot windows>=1 | ctrl+c ok=True (pressed ctrl+c) type ok=True (typed 21 characters) windows=1 shell_value_seen=Fals
+[2026-12-09T14:04:33] [Calendar] PASS wall=4395ms calls=9 retries=0 :: Today button e11 clicked; post-click snapshot ok=True windows=1
+[2026-12-09T14:05:05] [Clock] FAIL wall=31113ms calls=4 retries=0 :: FAIL: click World Clock: error: not clicked: e6 is covered at (920, 511) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, t
+[2026-12-09T14:05:38] [Dictionary] PASS wall=32539ms calls=10 retries=0 :: apple content visible; e.g. ['Dictionary [com.apple.Dictionary] pid=25847 frontmost=false windows=1', 'filter: "apple" — 30 matching elements', 'StaticText "apple"'] | win=1
+[2026-12-09T14:05:41] [System Settings] PASS wall=2394ms calls=6 retries=0 :: read-only: windows=1 snapshot ok; query Wi-Fi elems=; left running
+[2026-12-09T14:05:44] [Reminders] PASS wall=3184ms calls=8 retries=0 :: Today control absent (recorded); snapshot-ok verify; post snapshot ok=True windows=1
+[2026-12-09T14:05:52] [Notes] FAIL wall=6849ms calls=15 retries=1 :: create/verify/delete incomplete title='verify-20-note' marker='verify-20-8484-marker' created+verified=False deleted=False (not attempted)
+[2026-12-09T14:06:00] [Stickies] FAIL wall=8113ms calls=23 retries=1 :: sticky flow incomplete marker='verify-20-bht5' typed+verified=True emptied=True via cmd+a+delete window closed=False via cmd+w then close-button e5 ok=True windows 3->4->4
+[2026-12-09T14:06:33] [Weather] PASS wall=31801ms calls=9 retries=0 :: clicked e21 'Now, Mostly Sunny, 31°'; post snapshot ok=True windows=1
+[2026-12-09T14:07:07] [Stocks] PASS wall=34249ms calls=10 retries=0 :: no watchlist row/control present (welcome screen; elems=e1 Window 'Stocks'; e2 Group ''; e3 Heading 'Welcome to Stocks'; e4 Heading 'Market Data'; e5 StaticText 'View stock quotes, interacti'; e6 Head
+[2026-12-09T14:07:15] [Maps] PASS wall=6569ms calls=10 retries=0 :: searched Sydney via set_value e10 + Return; post snapshot contains Sydney: ['[e10] TextField "Sydney" (focused)', '[e37] Button "Sydney, NSW, Australia"', '[e42] Button "Sydney Airport, Sydney"'] | pr
+[2026-12-09T14:07:23] [Mail] PASS wall=8036ms calls=8 retries=0 :: read-only; windows=2->2; no message row found; snapshot-only; nothing opened/sent
+[2026-12-09T14:07:27] [Contacts] PASS wall=3772ms calls=8 retries=0 :: no contact row present (recorded); snapshot-only verify; post snapshot ok=True windows=1
+[2026-12-09T14:07:31] [Preview] PASS wall=3170ms calls=7 retries=0 :: state call succeeded (objective criterion); windows=1 elems=30
+[2026-12-09T14:07:37] [Font Book] PASS wall=5070ms calls=9 retries=0 :: clicked font family control e35 Group 'Show Academy Engraved LET'; post snapshot ok=True windows=1
+[2026-12-09T14:08:08] [Image Capture] PASS wall=30398ms calls=8 retries=0 :: read-only snapshot ok=True windows=1; no permission dialog present
+[2026-12-09T14:08:08] DONE passed=16/20 wall=299201ms calls=195 med_state=79 med_click=564 med_launch=1502
+[2026-12-09T14:13:29] START aside-only verify-20 driver-v2 (post-probe settle/focus/activate fixes; same 20 objectives) server=/Users/srihari/.local/bin/munim-computer-use only=all
+[2026-12-09T14:13:38] [Calculator] PASS wall=6366ms calls=17 retries=0 :: display shows 15 | display StaticTexts=['7+8', '15'] windows=1
+[2026-12-09T14:14:26] [TextEdit] PASS wall=47819ms calls=22 retries=4 :: marker 'verify-20-6bag' read back from fresh snapshot | windows=1
+[2026-12-09T14:14:28] [Finder] PASS wall=1954ms calls=5 retries=0 :: windows=4->4 hover_target=e58 Button 'Name' ok=True (Finder left running)
+[2026-12-09T14:15:05] [Safari] PASS wall=37047ms calls=11 retries=0 :: page contains 'Example' after navigating to https://example.com (field=cmd+l) | win=1
+[2026-12-09T14:15:10] [Terminal] PASS wall=4164ms calls=13 retries=0 :: protocol-level pass: AX cannot read terminal output; press/type/return all ok + snapshot windows>=1 | ctrl+c ok=True (pressed ctrl+c) type ok=True (typed 21 characters) windows=1 shell_value_seen=Fals
+[2026-12-09T14:15:16] [Calendar] PASS wall=5543ms calls=9 retries=0 :: Today button e11 clicked; post-click snapshot ok=True windows=1
+[2026-12-09T14:15:49] [Clock] PASS wall=31972ms calls=9 retries=0 :: clicked e18 RadioButton 'World Clock'; post-click snapshot ok=True
+[2026-12-09T14:16:22] [Dictionary] PASS wall=32022ms calls=10 retries=0 :: apple content visible; e.g. ['Dictionary [com.apple.Dictionary] pid=28429 frontmost=false windows=1', 'filter: "apple" — 30 matching elements', 'StaticText "apple"'] | win=1
+[2026-12-09T14:16:24] [System Settings] PASS wall=1923ms calls=6 retries=0 :: read-only: windows=1 snapshot ok; query Wi-Fi elems=; left running
+[2026-12-09T14:16:27] [Reminders] FAIL wall=3089ms calls=5 retries=0 :: FAIL: click Today: error: not clicked: e5 is covered at (368, 348) by AXMenuBar, or is out of view. Nothing was pressed. Scroll it into view or close what is in front, t
+[2026-12-09T14:17:09] [Notes] FAIL wall=40825ms calls=28 retries=2 :: create/verify/delete incomplete title='verify-20-note' marker='verify-20-ny2f-marker' created+verified=True deleted=False (row=e13 clickok=True forwarddelete ok=True gone=False; retry delete ok=True g
+[2026-12-09T14:17:44] [Stickies] FAIL wall=34928ms calls=27 retries=1 :: sticky flow incomplete marker='verify-20-colg' typed+verified=True emptied=True via cmd+a+delete window closed=False via activate+cmd+w then close-button e5 ok=True (pressed e5 "close" via AXPress) wi
+[2026-12-09T14:18:15] [Weather] PASS wall=29874ms calls=9 retries=0 :: clicked e21 'Now, Sunny, 32°'; post snapshot ok=True windows=1
+[2026-12-09T14:18:49] [Stocks] PASS wall=34388ms calls=10 retries=0 :: no watchlist row/control present (welcome screen; elems=e1 Window 'Stocks'; e2 Group ''; e3 Heading 'Welcome to Stocks'; e4 Heading 'Market Data'; e5 StaticText 'View stock quotes, interacti'; e6 Head
+[2026-12-09T14:18:57] [Maps] PASS wall=6705ms calls=10 retries=0 :: searched Sydney via set_value e10 + Return; post snapshot contains Sydney: ['[e10] TextField "Sydney" (focused)', '[e37] Button "Sydney, NSW, Australia"', '[e42] Button "Sydney Airport, Sydney"'] | pr
+[2026-12-09T14:19:08] [Mail] PASS wall=10651ms calls=9 retries=0 :: read-only; windows=2->2; selected first message row e18 ok=False (error: not clicked: e18 is covered at (690, 215) by AXMenuBa); nothing opened/sent
+[2026-12-09T14:19:43] [Contacts] PASS wall=34062ms calls=13 retries=0 :: clicked contact row e5 'Lydia' (read-only select, post-activate); post snapshot ok=True windows=1
+[2026-12-09T14:20:14] [Preview] PASS wall=30941ms calls=7 retries=0 :: state call succeeded (objective criterion); windows=1 elems=30
+[2026-12-09T14:20:20] [Font Book] PASS wall=5256ms calls=9 retries=0 :: clicked font family control e165 CheckBox 'Show info pane'; post snapshot ok=True windows=1
+[2026-12-09T14:20:51] [Image Capture] PASS wall=30842ms calls=8 retries=0 :: read-only snapshot ok=True windows=1; no permission dialog present
+[2026-12-09T14:20:52] DONE passed=17/20 wall=430371ms calls=237 med_state=104 med_click=748 med_launch=25676
+[2026-12-09T14:22:11] START aside-only verify-20 driver-v3 FINAL (v2 + uniform activate-before-row-click, focus-verified Notes delete, FontBook role-preference; same 20 objectives) server=/Users/srihari/.local/bin/munim-computer-use only=all
+[2026-12-09T14:22:19] [Calculator] PASS wall=6485ms calls=17 retries=0 :: display shows 15 | display StaticTexts=['7+8', '15'] windows=1
+[2026-12-09T14:22:50] [TextEdit] PASS wall=30384ms calls=14 retries=0 :: marker 'verify-20-psla' read back from fresh snapshot | windows=1
+[2026-12-09T14:22:52] [Finder] PASS wall=1885ms calls=5 retries=0 :: windows=4->4 hover_target=e58 Button 'Name' ok=True (Finder left running)
+[2026-12-09T14:23:30] [Safari] PASS wall=37416ms calls=11 retries=0 :: page contains 'Example' after navigating to https://example.com (field=cmd+l) | win=1
+[2026-12-09T14:23:35] [Terminal] PASS wall=4650ms calls=13 retries=0 :: protocol-level pass: AX cannot read terminal output; press/type/return all ok + snapshot windows>=1 | ctrl+c ok=True (pressed ctrl+c) type ok=True (typed 21 characters) windows=1 shell_value_seen=Fals
+[2026-12-09T14:23:41] [Calendar] PASS wall=5266ms calls=9 retries=0 :: Today button e11 clicked; post-click snapshot ok=True windows=1
+[2026-12-09T14:24:14] [Clock] PASS wall=31931ms calls=9 retries=0 :: clicked e18 RadioButton 'World Clock'; post-click snapshot ok=True
+[2026-12-09T14:24:46] [Dictionary] PASS wall=31815ms calls=10 retries=0 :: apple content visible; e.g. ['Dictionary [com.apple.Dictionary] pid=31874 frontmost=false windows=1', 'filter: "apple" — 30 matching elements', 'StaticText "apple"'] | win=1
+[2026-12-09T14:24:49] [System Settings] PASS wall=2182ms calls=6 retries=0 :: read-only: windows=1 snapshot ok; query Wi-Fi elems=; left running
+[2026-12-09T14:24:54] [Reminders] PASS wall=5426ms calls=14 retries=0 :: Today e5 Button clicked (post-activate); post snapshot ok=True windows=1
+[2026-12-09T14:25:34] [Notes] FAIL wall=39579ms calls=29 retries=2 :: create/verify/delete incomplete title='verify-20-note' marker='verify-20-3rpt-marker' created+verified=True deleted=False (row=e13 clickok=True forwarddelete ok=True gone=False; retry delete ok=True g
+[2026-12-09T14:26:09] [Stickies] FAIL wall=34627ms calls=27 retries=1 :: sticky flow incomplete marker='verify-20-21vn' typed+verified=True emptied=True via cmd+a+delete window closed=False via activate+cmd+w then close-button e5 ok=True (pressed e5 "close" via AXPress) wi
+[2026-12-09T14:26:41] [Weather] PASS wall=30937ms calls=9 retries=0 :: clicked e21 'Now, Sunny, 32°'; post snapshot ok=True windows=1
+[2026-12-09T14:27:16] [Stocks] PASS wall=34440ms calls=10 retries=0 :: no watchlist row/control present (welcome screen; elems=e1 Window 'Stocks'; e2 Group ''; e3 Heading 'Welcome to Stocks'; e4 Heading 'Market Data'; e5 StaticText 'View stock quotes, interacti'; e6 Head
+[2026-12-09T14:27:24] [Maps] PASS wall=7403ms calls=10 retries=0 :: searched Sydney via set_value e10 + Return; post snapshot contains Sydney: ['[e10] TextField "Sydney" (focused)', '[e37] Button "Sydney, NSW, Australia"', '[e42] Button "Sydney Airport, Sydney"'] | pr
+[2026-12-09T14:27:37] [Mail] PASS wall=12789ms calls=12 retries=0 :: read-only; windows=2->2; selected first message row e18 ok=True (clicked e18 at (690, 215) in background); nothing opened/sent
+[2026-12-09T14:28:11] [Contacts] PASS wall=33507ms calls=13 retries=0 :: clicked contact row e5 'Elena' (read-only select, post-activate); post snapshot ok=True windows=1
+[2026-12-09T14:28:43] [Preview] PASS wall=30507ms calls=7 retries=0 :: state call succeeded (objective criterion); windows=1 elems=30
+[2026-12-09T14:28:49] [Font Book] PASS wall=5831ms calls=10 retries=0 :: clicked font family control e134 CheckBox 'Show info pane'; post snapshot ok=True windows=1
+[2026-12-09T14:29:20] [Image Capture] PASS wall=30633ms calls=8 retries=0 :: read-only snapshot ok=True windows=1; no permission dialog present
+[2026-12-09T14:29:21] DONE passed=18/20 wall=417693ms calls=243 med_state=145 med_click=730 med_launch=25711

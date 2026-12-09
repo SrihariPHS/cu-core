@@ -1,0 +1,98 @@
+[
+ {
+  "server": "munim",
+  "mode": "baseline",
+  "passed": "3/3",
+  "total_wall_ms": 7866,
+  "total_calls": 19,
+  "median_state_ms": 87,
+  "median_action_ms": 489,
+  "median_call_ms": 405,
+  "per_tool_median_ms": {
+   "launch_app": 1161,
+   "get_app_state": 87,
+   "click": 489,
+   "wait": 512,
+   "press_key": 86,
+   "activate_app": 457,
+   "hover": 834
+  },
+  "per_tool_calls": {
+   "launch_app": 2,
+   "get_app_state": 7,
+   "click": 4,
+   "wait": 3,
+   "press_key": 1,
+   "activate_app": 1,
+   "hover": 1
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15",
+    "wall_ms": 5279,
+    "calls": 13
+   },
+   "finder": {
+    "passed": true,
+    "detail": "windows=3 hover=yes",
+    "wall_ms": 1432,
+    "calls": 3
+   },
+   "settings": {
+    "passed": true,
+    "detail": "windows=1 (read-only task)",
+    "wall_ms": 1155,
+    "calls": 3
+   }
+  }
+ },
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "3/3",
+  "total_wall_ms": 2986,
+  "total_calls": 13,
+  "median_state_ms": 102,
+  "median_action_ms": 110,
+  "median_call_ms": 110,
+  "per_tool_median_ms": {
+   "launch_app": 631,
+   "click": 89,
+   "press_key": 110,
+   "wait": 707,
+   "activate_app": 1,
+   "get_app_state": 102,
+   "hover": 14
+  },
+  "per_tool_calls": {
+   "launch_app": 2,
+   "click": 4,
+   "press_key": 1,
+   "wait": 2,
+   "activate_app": 1,
+   "get_app_state": 2,
+   "hover": 1
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15 (via return_state)",
+    "wall_ms": 1757,
+    "calls": 7
+   },
+   "finder": {
+    "passed": true,
+    "detail": "windows=3 hover=yes",
+    "wall_ms": 85,
+    "calls": 3
+   },
+   "settings": {
+    "passed": true,
+    "detail": "windows=1 (read-only task)",
+    "wall_ms": 1144,
+    "calls": 3
+   }
+  }
+ }
+]

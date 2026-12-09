@@ -100,6 +100,21 @@ CU_SOCK=/tmp/cu-dev.sock python3 tests/smoke.py
 
 See DESIGN.md for the reasoning behind the design.
 
+## Also in this repo: `coreuse/` (Swift MCP server)
+
+`coreuse/` is a second, complementary implementation: a single signed Swift
+binary speaking MCP over stdio with 19 fine-grained tools (`list_apps`,
+`get_app_state`, `click`/`right_click`/`hover`/`drag`/`scroll`, `set_value`,
+`select_text`, `type_text`, `press_key`, `screenshot`/`zoom`, `close_window`,
+`launch_app`/`activate_app`, `run_steps`, server-side `match` targeting,
+snapshot cache, parallel AX walks). It was benchmarked head-to-head against
+aside/munim computer use on 10 apps (`bench/`) and independently verified on
+20 apps (`verify-20/VERDICT.md`): ~4x total wall time, ~5-7x click latency,
+fewer tool calls. See `coreuse/README.md` for install and safety model, and
+`coreuse/SYNTHESIS.md` for the architecture mapping. Background-operation
+hardening (window-key acts, menu-routed shortcuts) lands on the
+`background-operation` branch/PR.
+
 ## License
 
 MIT

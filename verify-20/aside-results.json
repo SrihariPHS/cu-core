@@ -1,0 +1,1455 @@
+{
+ "server": "/Users/srihari/.local/bin/munim-computer-use",
+ "started_at": "2026-12-09T03:22:11.137208+00:00",
+ "ended_at": "2026-12-09T03:29:21.156531+00:00",
+ "complete": true,
+ "totals": {
+  "apps_run": 20,
+  "passed": 18,
+  "failed": 2,
+  "total_wall_ms": 417693,
+  "total_tool_calls": 243,
+  "median_get_app_state_ms": 145,
+  "median_click_ms": 730,
+  "median_launch_app_ms": 25711,
+  "per_tool_median_ms": {
+   "launch_app": 25711,
+   "wait": 569,
+   "get_app_state": 145,
+   "click": 730,
+   "activate_app": 275,
+   "press_key": 70,
+   "set_value": 12,
+   "hover": 816,
+   "type_text": 87
+  },
+  "per_tool_calls": {
+   "launch_app": 19,
+   "wait": 74,
+   "get_app_state": 63,
+   "click": 15,
+   "activate_app": 25,
+   "press_key": 33,
+   "set_value": 3,
+   "hover": 6,
+   "type_text": 5
+  }
+ },
+ "apps": [
+  {
+   "app": "Calculator",
+   "pass": true,
+   "evidence": "display shows 15 | display StaticTexts=['7+8', '15'] windows=1",
+   "wall_ms": 6485,
+   "tool_calls": 17,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 1220,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 815,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 209,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 596,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 93,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 448,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 98,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 491,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 44,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 458,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 41,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 513,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 505,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 35,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 284,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 203,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 417,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "TextEdit",
+   "pass": true,
+   "evidence": "marker 'verify-20-psla' read back from fresh snapshot | windows=1",
+   "wall_ms": 30384,
+   "tool_calls": 14,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 26785,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 833,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 166,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 21,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 604,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 117,
+     "ok": true
+    },
+    {
+     "tool": "set_value",
+     "ms": 12,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 406,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 57,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 259,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 46,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 406,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 263,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 405,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Finder",
+   "pass": true,
+   "evidence": "windows=4->4 hover_target=e58 Button 'Name' ok=True (Finder left running)",
+   "wall_ms": 1885,
+   "tool_calls": 5,
+   "calls": [
+    {
+     "tool": "activate_app",
+     "ms": 286,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 227,
+     "ok": true
+    },
+    {
+     "tool": "hover",
+     "ms": 839,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 399,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 134,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Safari",
+   "pass": true,
+   "evidence": "page contains 'Example' after navigating to https://example.com (field=cmd+l) | win=1",
+   "wall_ms": 37416,
+   "tool_calls": 11,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 31439,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1266,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 770,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 456,
+     "ok": true
+    },
+    {
+     "tool": "type_text",
+     "ms": 95,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 481,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 2017,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 64,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 349,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 66,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 404,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Terminal",
+   "pass": true,
+   "evidence": "protocol-level pass: AX cannot read terminal output; press/type/return all ok + snapshot windows>=1 | ctrl+c ok=True (pressed ctrl+c) type ok=True (typed 21 characters) windows=1 shell_value_seen=False",
+   "wall_ms": 4650,
+   "tool_calls": 13,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 1108,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 803,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 113,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 378,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 58,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 306,
+     "ok": true
+    },
+    {
+     "tool": "type_text",
+     "ms": 87,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 70,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 825,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 145,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 295,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 50,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 410,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Calendar",
+   "pass": true,
+   "evidence": "Today button e11 clicked; post-click snapshot ok=True windows=1",
+   "wall_ms": 5266,
+   "tool_calls": 9,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 1197,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1048,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 485,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 723,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 528,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 517,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 266,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 97,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 404,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Clock",
+   "pass": true,
+   "evidence": "clicked e18 RadioButton 'World Clock'; post-click snapshot ok=True",
+   "wall_ms": 31931,
+   "tool_calls": 9,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 28583,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1006,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 117,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 892,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 509,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 100,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 275,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 47,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 402,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Dictionary",
+   "pass": true,
+   "evidence": "apple content visible; e.g. ['Dictionary [com.apple.Dictionary] pid=31874 frontmost=false windows=1', 'filter: \"apple\" \u2014 30 matching elements', 'StaticText \"apple\"'] | win=1",
+   "wall_ms": 31815,
+   "tool_calls": 10,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 28772,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1005,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 214,
+     "ok": true
+    },
+    {
+     "tool": "set_value",
+     "ms": 4,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 192,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 803,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 68,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 264,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 80,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 408,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "System Settings",
+   "pass": true,
+   "evidence": "read-only: windows=1 snapshot ok; query Wi-Fi elems=; left running",
+   "wall_ms": 2182,
+   "tool_calls": 6,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 42,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1009,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 193,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 518,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 317,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 101,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Reminders",
+   "pass": true,
+   "evidence": "Today e5 Button clicked (post-activate); post snapshot ok=True windows=1",
+   "wall_ms": 5426,
+   "tool_calls": 14,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 742,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1007,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 178,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 73,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 292,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 403,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 81,
+     "ok": true
+    },
+    {
+     "tool": "hover",
+     "ms": 740,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 730,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 401,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 58,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 257,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 56,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 406,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Notes",
+   "pass": false,
+   "evidence": "create/verify/delete incomplete title='verify-20-note' marker='verify-20-3rpt-marker' created+verified=True deleted=False (row=e13 clickok=True forwarddelete ok=True gone=False; retry delete ok=True gone=False; no toolbar Delete button found)",
+   "wall_ms": 39579,
+   "tool_calls": 29,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 28173,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1214,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 267,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 157,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1022,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 279,
+     "ok": true
+    },
+    {
+     "tool": "type_text",
+     "ms": 334,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 403,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 242,
+     "ok": true
+    },
+    {
+     "tool": "type_text",
+     "ms": 35,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 816,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 184,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 267,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 501,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 196,
+     "ok": true
+    },
+    {
+     "tool": "hover",
+     "ms": 1082,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 800,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 509,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 62,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 62,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 919,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 83,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 47,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 907,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 241,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 39,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 256,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 58,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 401,
+     "ok": true
+    }
+   ],
+   "retries": 2
+  },
+  {
+   "app": "Stickies",
+   "pass": false,
+   "evidence": "sticky flow incomplete marker='verify-20-21vn' typed+verified=True emptied=True via cmd+a+delete window closed=False via activate+cmd+w then close-button e5 ok=True (pressed e5 \"close\" via AXPress) windows 8->9->9",
+   "wall_ms": 34627,
+   "tool_calls": 27,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 25711,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 822,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 114,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 8,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 805,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 50,
+     "ok": true
+    },
+    {
+     "tool": "type_text",
+     "ms": 2,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 607,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 24,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 1413,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 31,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 200,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 504,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 64,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 270,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 505,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 52,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 49,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 615,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 120,
+     "ok": true
+    },
+    {
+     "tool": "hover",
+     "ms": 792,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 385,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 709,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 59,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 259,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 49,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 404,
+     "ok": true
+    }
+   ],
+   "retries": 1
+  },
+  {
+   "app": "Weather",
+   "pass": true,
+   "evidence": "clicked e21 'Now, Sunny, 32\u00b0'; post snapshot ok=True windows=1",
+   "wall_ms": 30937,
+   "tool_calls": 9,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 25122,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1540,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 680,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 922,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 611,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 934,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 557,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 74,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 494,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Stocks",
+   "pass": true,
+   "evidence": "no watchlist row/control present (welcome screen; elems=e1 Window 'Stocks'; e2 Group ''; e3 Heading 'Welcome to Stocks'; e4 Heading 'Market Data'; e5 StaticText 'View stock quotes, interacti'; e6 Heading 'Business News'); snapshot-only verify; post snapshot ok=True windows=1",
+   "wall_ms": 34440,
+   "tool_calls": 10,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 27957,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 2004,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 1769,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1003,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 263,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 606,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 19,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 284,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 112,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 422,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Maps",
+   "pass": true,
+   "evidence": "searched Sydney via set_value e10 + Return; post snapshot contains Sydney: ['[e10] TextField \"Sydney\" (focused)', '[e37] Button \"Sydney, NSW, Australia\"', '[e42] Button \"Sydney Airport, Sydney\"'] | pre_search_sydney_present=True windows=1",
+   "wall_ms": 7403,
+   "tool_calls": 10,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 1727,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1277,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 306,
+     "ok": true
+    },
+    {
+     "tool": "set_value",
+     "ms": 324,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 653,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 2012,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 355,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 262,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 67,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 419,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Mail",
+   "pass": true,
+   "evidence": "read-only; windows=2->2; selected first message row e18 ok=True (clicked e18 at (690, 215) in background); nothing opened/sent",
+   "wall_ms": 12789,
+   "tool_calls": 12,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 5702,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1514,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 802,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 429,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 415,
+     "ok": true
+    },
+    {
+     "tool": "hover",
+     "ms": 1296,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 783,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 606,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 145,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 254,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 50,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 790,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Contacts",
+   "pass": true,
+   "evidence": "clicked contact row e5 'Elena' (read-only select, post-activate); post snapshot ok=True windows=1",
+   "wall_ms": 33507,
+   "tool_calls": 13,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 27864,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1019,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 231,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 636,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 511,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 325,
+     "ok": true
+    },
+    {
+     "tool": "hover",
+     "ms": 741,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 772,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 534,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 119,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 277,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 73,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 404,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Preview",
+   "pass": true,
+   "evidence": "state call succeeded (objective criterion); windows=1 elems=30",
+   "wall_ms": 30507,
+   "tool_calls": 7,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 28267,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1026,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 298,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 152,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 271,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 82,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 407,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Font Book",
+   "pass": true,
+   "evidence": "clicked font family control e134 CheckBox 'Show info pane'; post snapshot ok=True windows=1",
+   "wall_ms": 5831,
+   "tool_calls": 10,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 1569,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1009,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 379,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 171,
+     "ok": true
+    },
+    {
+     "tool": "click",
+     "ms": 904,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 506,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 386,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 311,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 171,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 408,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  },
+  {
+   "app": "Image Capture",
+   "pass": true,
+   "evidence": "read-only snapshot ok=True windows=1; no permission dialog present",
+   "wall_ms": 30633,
+   "tool_calls": 8,
+   "calls": [
+    {
+     "tool": "launch_app",
+     "ms": 28148,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 1209,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 93,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 403,
+     "ok": true
+    },
+    {
+     "tool": "get_app_state",
+     "ms": 20,
+     "ok": true
+    },
+    {
+     "tool": "activate_app",
+     "ms": 269,
+     "ok": true
+    },
+    {
+     "tool": "press_key",
+     "ms": 77,
+     "ok": true
+    },
+    {
+     "tool": "wait",
+     "ms": 411,
+     "ok": true
+    }
+   ],
+   "retries": 0
+  }
+ ]
+}

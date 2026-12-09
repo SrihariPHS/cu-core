@@ -1,0 +1,1296 @@
+{
+  "server": "munim-computer-use",
+  "version": "0.17.0 (per ~/.config/opencode/AGENTS.md; binary exposes no --version output)",
+  "binary": "~/.local/bin/munim-computer-use",
+  "source": "Code Mode search({namespace:'munim-computer-use', limit:100}) on this Mac, 2026-12-09; saved tool-output tool_257b007cb001SbCF06Fd1aC7Vs",
+  "count": 41,
+  "counts": {
+    "browser": 21,
+    "desktop": 20
+  },
+  "tools": [
+    {
+      "name": "activate_app",
+      "path": "tools[\"munim-computer-use\"].activate_app",
+      "category": "desktop",
+      "description": "Bring an app's windows to the foreground and give it keyboard focus. type_text, press_key and element-id actions such as click and set_value do not need it; use it only when the app itself must be in front. Side effect: the window the user was working in loses focus.",
+      "params": [
+        {
+          "name": "app",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].activate_app({\n  /** App name, bundle id, or pid exactly as reported by list_apps */\n  app: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_click",
+      "path": "tools[\"munim-computer-use\"].browser_click",
+      "category": "browser",
+      "description": "Click in one of the agent's tabs, either an element by its index from browser_snapshot (preferred) or a point given in page coordinates. Pass index or x and y, not both; an index can name an element inside a frame, which is pressed at its place on the page. Works on a background tab with real (trusted) mouse input, without selecting the tab or raising its window. An element out of view is scrolled into view first; when something else covers it (a banner, a dialog, another control) nothing is pressed and the call fails, naming what is in front. A checkbox, radio or switch reports what it is now. A tab the click opens (a target=_blank link or a popup) becomes one of the agent's tabs; find it with browser_list_tabs. Use click for native app windows. A click can submit forms or follow links, so snapshot first.",
+      "params": [
+        {
+          "name": "x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "index",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "y",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_click({\n  /** Page x coordinate in CSS pixels, used together with y when no index is given */\n  x?: number,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /** Element index from the latest browser_snapshot of this tab. Preferred over coordinates. @integer */\n  index?: number,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /** Page y coordinate in CSS pixels, used together with x when no index is given */\n  y?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_close_all_tabs",
+      "path": "tools[\"munim-computer-use\"].browser_close_all_tabs",
+      "category": "browser",
+      "description": "Close every tab the agent opened, including tabs its clicks opened, and remove its tab group. Tabs taken over with browser_use_tab are released back to the user, not closed. Call this when finished with the browser so no empty group is left in the user's tab strip. The MCP process also runs this automatically when the Computer Use session ends, so hand a tab the user should keep to them with browser_release_tab first. Unsaved state in the agent's tabs is lost.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_close_all_tabs({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_close_tab",
+      "path": "tools[\"munim-computer-use\"].browser_close_tab",
+      "category": "browser",
+      "description": "Close one of the agent's tabs, discarding any unsaved page state. A tab taken over with browser_use_tab is released rather than closed — it belongs to the user. Use browser_close_all_tabs to clean up everything at the end of a task.",
+      "params": [
+        {
+          "name": "index",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "tab_id",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_close_tab({\n  /** 1-based position within the agent's tabs; fallback mode only, when tab_id is unavailable. @integer */\n  index?: number,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id?: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_fill",
+      "path": "tools[\"munim-computer-use\"].browser_fill",
+      "category": "browser",
+      "description": "Replace the whole value of a text field in one of the agent's tabs: focuses the element by its browser_snapshot index, selects everything in it and puts the text in through Chrome's own text input, so the page sees the same trusted input events as typing. Works on input, textarea and contenteditable fields, including inside web components (open shadow roots), in a background tab without selecting it or raising its window. Pass an empty string to clear the field. The reply says whether the field now holds exactly the text, and what it holds when the page changed or limited it (not for password fields). Use browser_type to add at the caret instead, and browser_request_credentials for passwords and codes. Never use the desktop press_key or type_text for a Chrome tab: those go to whichever Chrome window is in front, which can be the user's.",
+      "params": [
+        {
+          "name": "index",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "text",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_fill({\n  /**\n   * Element index of the field from the latest browser_snapshot of this tab. An index naming a wrapper that holds exactly one field fills that field.\n   * @integer\n   */\n  index: number,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /** The field's new value, replacing everything in it. Empty clears the field. */\n  text: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_handle_dialog",
+      "path": "tools[\"munim-computer-use\"].browser_handle_dialog",
+      "category": "browser",
+      "description": "Answer the JavaScript dialog (alert, confirm, prompt or leave-page) open in one of the agent's tabs. While one is open the page is paused: browser_snapshot shows the dialog's type, message and dialog_id instead of the page, and other browser commands on the tab say a dialog is open. accept presses OK and dismiss presses Cancel. prompt_text is entered into a prompt before accepting it; without it, a prompt is accepted with its default text. Pass the dialog_id from the snapshot, so a dialog that replaced the one you read is refused instead of answered. Works on a background tab without showing it or using the keyboard. A dialog that opened before the agent attached to the tab cannot be seen or answered; the user answers that one in Chrome. Accepting a confirm can submit, delete or leave a page with unsaved changes, so read the message, and ask the user before confirming anything irreversible.",
+      "params": [
+        {
+          "name": "action",
+          "optional": false,
+          "type": "\"accept\" | \"dismiss\""
+        },
+        {
+          "name": "prompt_text",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "dialog_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_handle_dialog({\n  /** accept (OK) or dismiss (Cancel) */\n  action: \"accept\" | \"dismiss\",\n  /** Text to enter into a prompt dialog before accepting it. Only with action=accept on a prompt */\n  prompt_text?: string,\n  /**\n   * dialog_id of the dialog being answered, from browser_snapshot (such as d3). A different dialog open now is refused instead of answered\n   */\n  dialog_id?: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_hover",
+      "path": "tools[\"munim-computer-use\"].browser_hover",
+      "category": "browser",
+      "description": "Rest the agent's pointer on an element in one of the agent's tabs, by its browser_snapshot index (preferred) or at a point in page coordinates, to open a menu, submenu or tooltip that appears on hover. Nothing is pressed. Works on a background tab with real (trusted) mouse movement, without selecting the tab or raising its window; the element is scrolled into view and checked the way browser_click checks it, and when something else covers it the call fails, naming what is in front. Pass return_state with wait_for_selector to see what the hover opened in the same call. Use hover for native app windows.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "y",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "index",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_hover({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /** Page x coordinate in CSS pixels, used together with y when no index is given */\n  x?: number,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /** Page y coordinate in CSS pixels, used together with x when no index is given */\n  y?: number,\n  /** Element index from the latest browser_snapshot of this tab. Preferred over coordinates. @integer */\n  index?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_list_tabs",
+      "path": "tools[\"munim-computer-use\"].browser_list_tabs",
+      "category": "browser",
+      "description": "List the tabs in the agent's own Chrome tab group, marking the active one, with the tab_id each other browser tool needs. Pass all=true to see every tab open in the browser, including the user's, so you can pick one to drive with browser_use_tab. It also lists the agent tabs closed in the last hour, with who closed each one and why. Read-only.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "all",
+          "optional": true,
+          "type": "boolean"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_list_tabs({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /** List every tab in the browser, not just the agent's (default false) */\n  all?: boolean,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_navigate",
+      "path": "tools[\"munim-computer-use\"].browser_navigate",
+      "category": "browser",
+      "description": "Point one of the agent's tabs at a different URL, replacing the current page; unsaved page state is lost. Use browser_open_tab to keep the current page and open another. Follow with browser_snapshot, since element indices reset after navigation.",
+      "params": [
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "url",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_navigate({\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /** Absolute URL to load in the tab */\n  url: string,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_open_tab",
+      "path": "tools[\"munim-computer-use\"].browser_open_tab",
+      "category": "browser",
+      "description": "Open a URL in a new background tab inside the agent's own labelled tab group in the user's signed-in Chrome, and return its tab_id for browser_snapshot, browser_click, browser_type and browser_navigate. The tab opens in the background, so the user's browsing is not interrupted. Use browser_use_tab instead when the user already has the page open and signed in. The agent's tabs close when this MCP server exits; hand one the user should keep to them with browser_release_tab. Requires the Computer Use Chrome extension; a limited fallback mode applies without it.",
+      "params": [
+        {
+          "name": "url",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_open_tab({\n  /** Absolute URL to open (default about:blank) */\n  url?: string,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_page_errors",
+      "path": "tools[\"munim-computer-use\"].browser_page_errors",
+      "category": "browser",
+      "description": "List the problems the page in one of the agent's tabs has reported: uncaught JavaScript exceptions and console errors the page has logged since it loaded (Chrome keeps a limited number), and requests that failed since the agent attached to the tab (network errors and HTTP status 400 or above), oldest first, with how long ago each happened. Use it when a page is empty, broken or ignores an action, before navigating again or assuming a sign-in problem. The reply says when watching for failed requests began; ones Chrome still held from before are marked as earlier. Exceptions and console errors are read from what Chrome keeps for the page during this call only, so the page is not watched for them in between. The latest 50 are listed. URLs are shown without query strings, fragments or credentials, and request headers, cookies and bodies are never read. Read-only: it does not reload, navigate or show the tab.",
+      "params": [
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_page_errors({\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_press_key",
+      "path": "tools[\"munim-computer-use\"].browser_press_key",
+      "category": "browser",
+      "description": "Press a key in one of the agent's tabs, optionally with modifiers held: Enter to submit, Tab to move to the next field, Escape, Backspace, Delete, arrows, Home/End, PageUp/PageDown, F1-F12, a character, or a shortcut such as key='a' modifiers=['cmd'] to select all in the focused field. Works in a background tab: the key goes to that tab's page only, never to the user's windows, and browser shortcuts (close tab, quit) never reach Chrome itself. Editing shortcuts (select all, copy, cut, paste, undo) work with cmd or ctrl on every platform. The reply says where focus is and how many characters are selected. Tab fails rather than leave focus where it was, and Backspace checks the focused field changed. Use browser_type for text and browser_fill to replace a field's value. Never use the desktop press_key or type_text for a Chrome tab: those go to whichever Chrome window is in front, which can be the user's. Enter can submit forms and Backspace deletes, so check the page state with browser_snapshot first.",
+      "params": [
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "modifiers",
+          "optional": true,
+          "type": "Array<\"cmd\" | \"ctrl\" | \"alt\" | \"shift\">"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_press_key({\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /**\n   * Modifier keys held during the press. cmd is Command on macOS and the Windows key elsewhere; for editing shortcuts cmd and ctrl mean the same on every platform.\n   * @maxItems 4\n   */\n  modifiers?: Array<\"cmd\" | \"ctrl\" | \"alt\" | \"shift\">,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /**\n   * Key to press: Enter, Tab, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, F1-F12 or a single character. A combination such as 'cmd+a' is accepted too.\n   * @minLength 1 @maxLength 40\n   */\n  key: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_read",
+      "path": "tools[\"munim-computer-use\"].browser_read",
+      "category": "browser",
+      "description": "Read the text of the page in one of the agent's tabs: headings marked with #, then paragraphs, lists and table text in reading order, including content scrolled out of view. Text inside frames (an embedded chat, a form from another site) follows the page's, each under a [frame \"name\"] line. Use it to read an article, results or documentation; use browser_snapshot to find something to click. Works on a background tab. Long pages come back in chunks: the result says where it stopped, and offset continues from there. Read-only.",
+      "params": [
+        {
+          "name": "max_chars",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "include_links",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "offset",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_read({\n  /** Characters to return (default 20000, at most 200000). @integer */\n  max_chars?: number,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /** Also list the page's links as text and URL (up to 150) */\n  include_links?: boolean,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Only return lines containing this text (case-insensitive), each with its neighbouring lines and the heading above it\n   */\n  query?: string,\n  /** Character offset to start from, to continue a page that was cut off (default 0). @integer */\n  offset?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_release_tab",
+      "path": "tools[\"munim-computer-use\"].browser_release_tab",
+      "category": "browser",
+      "description": "Hand one of the agent's tabs to the user. A tab taken over with browser_use_tab goes back as it was: the agent stops driving it and the page is left exactly as it is; call this as soon as you are done with it. A tab the agent opened is handed off: it leaves the agent's tab group and stays open where it is, as the user's tab, so no cleanup closes it — not browser_close_all_tabs, and not the cleanup that runs when this MCP server exits. Hand off a tab the user will keep working in (a form the agent filled in, a draft, a page they asked to see); the agent can take it over again later with browser_use_tab.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_release_tab({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /** tab_id of a tab previously adopted with browser_use_tab. @integer */\n  tab_id: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_request_credentials",
+      "path": "tools[\"munim-computer-use\"].browser_request_credentials",
+      "category": "browser",
+      "description": "Ask the user to sign in on the page in one of the agent's tabs without the values passing through you. Chrome shows the user a small window naming the site's real origin, with one field per input you list; what they type goes straight into those inputs and is never returned to you. Use it for passwords, verification codes and any secret instead of browser_type, and never ask the user to paste a secret into the conversation. Take the input indices from browser_snapshot (password inputs show as input[password]), then click the page's sign-in button yourself. Waits until the user answers, cancels, or the time runs out; if the user types into the page's own fields instead, or the page moves on, the window closes by itself and the reply says so, so do not ask again for the same fields. If your host app has its own private secret prompt that writes the answer to a file (MT Code's request_secret with delivery file, for example), ask there and pass each file as value_file instead: the server reads it and fills the field with no window in Chrome, and the value still never reaches you.",
+      "params": [
+        {
+          "name": "reason",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "timeout_seconds",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "fields",
+          "optional": false,
+          "type": "Array<{"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_request_credentials({\n  /** One sentence the user sees explaining why you need to sign in */\n  reason?: string,\n  /** How long to wait for the user (default 180, at most 600). @integer */\n  timeout_seconds?: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /** The inputs to fill, in the order the user should see them (1 to 6) */\n  fields: Array<{\n      /** What the user is asked for; inferred from the input's type when omitted */\n      kind?: \"username\" | \"email\" | \"password\" | \"code\" | \"text\",\n      /** Input index from the latest browser_snapshot of this tab. @integer */\n      index: number,\n      /**\n       * Absolute path of a file holding this field's value, written by the host app's own secret prompt. Read by the server and never shown to you; accepted only inside the folders the host app allows, so a path from anywhere else is refused. Give it on every field or on none.\n       */\n      value_file?: string,\n    }>,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_screenshot",
+      "path": "tools[\"munim-computer-use\"].browser_screenshot",
+      "category": "browser",
+      "description": "See one of the agent's tabs as an image while it stays in the background: the visible part of the page as Chrome renders it for that tab alone, frames included (an embedded chat, a payment form, a canvas or video). The tab is not selected, its window is not raised and the screen is not captured, so the user keeps working in their own tab; never bring a tab to front to look at it. Use it to check a result or to see what browser_snapshot and browser_read cannot describe. The result text gives the page's size in CSS pixels and how to turn an image pixel into browser_click x and y. Read-only.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "max_width",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "quality",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "format",
+          "optional": true,
+          "type": "\"png\" | \"jpeg\""
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_screenshot({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /** Downscale the image to this width in pixels (default 1400). Lower it to save tokens. @integer */\n  max_width?: number,\n  /**\n   * JPEG quality from 1 to 100 (default 55). Ignored for png. Raise it when small text must stay sharp.\n   * @integer @minimum 1 @maximum 100\n   */\n  quality?: number,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /** Image encoding (default png). jpeg is smaller. */\n  format?: \"png\" | \"jpeg\",\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_select_option",
+      "path": "tools[\"munim-computer-use\"].browser_select_option",
+      "category": "browser",
+      "description": "Choose an option of a native select (dropdown) in one of the agent's tabs, by the select's browser_snapshot index and the option's value or visible label, the way a person's choice in Chrome's dropdown lands: the selection changes and the page gets its input and change events. Chrome draws a select's dropdown outside the page, where browser_snapshot and browser_click cannot reach it, so use this instead of clicking. A label matches whole, ignoring case when nothing matches exactly. Several values choose several options of a select that allows multiple. Nothing is chosen when an option is missing or disabled, and the reply lists the options. Snapshots show each select's current choice. Works in a background tab without selecting it or raising its window. For a custom dropdown built from other elements, open it with browser_click and click its option.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "index",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "values",
+          "optional": false,
+          "type": "Array<string>"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_select_option({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /** Element index of the select from the latest browser_snapshot of this tab. @integer */\n  index: number,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /**\n   * Option values or visible labels to choose. One for an ordinary select; several only for a select that allows multiple, which then holds exactly these.\n   * @minItems 1 @maxItems 100\n   */\n  values: Array<string>,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_select_tab",
+      "path": "tools[\"munim-computer-use\"].browser_select_tab",
+      "category": "browser",
+      "description": "Make one of the agent's tabs the visible one in its window. Rarely needed: browser_snapshot, browser_read, browser_screenshot, browser_click, browser_type, browser_fill and browser_press_key all work on a background tab, frames included, so the user can keep using their own tab. By default the tab is only shown when the user is already looking at one of the agent's tabs; otherwise it stays in the background, the user keeps their tab, and the reply says it was not brought to front. bring_to_front=true switches the user's window to this tab and raises it over whatever they are doing, which interrupts them: it is a last resort, only for native keyboard input or a desktop capture that cannot work any other way, never to look at a page (use browser_screenshot). The user's own tabs are never selected.",
+      "params": [
+        {
+          "name": "tab_id",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "index",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "bring_to_front",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_select_tab({\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id?: number,\n  /** 1-based position within the agent's tabs; fallback mode only, when tab_id is unavailable. @integer */\n  index?: number,\n  /**\n   * Show the tab and raise its Chrome window even when the user is on one of their own tabs. This interrupts the user; last resort only, never to look at the page (browser_screenshot does that in the background). Default false: the tab is only shown when the user is already on an agent tab.\n   */\n  bring_to_front?: boolean,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_snapshot",
+      "path": "tools[\"munim-computer-use\"].browser_snapshot",
+      "category": "browser",
+      "description": "List the interactive elements (links, buttons, inputs, tabs, checkboxes, table and grid rows listed as row with their cell text, and other clickable elements) on the page in one of the agent's tabs, with the index each one has for browser_click, plus the page title and URL. Inputs show their type, such as input[password], and text the page lets you edit in place shows as [editable], such as span[editable] (click it, or browser_fill it); checkboxes, radios and switches are named by their label and show their state, such as (checked) or (unchecked, disabled). Controls inside frames (iframes), such as an embedded support chat, payment form or sign-in box, are listed after the page's own, each marked with the frame it is in; their indices work with browser_click, browser_fill and browser_upload_file like any other. Works on a background tab, so the user can be looking at something else. Use it before every browser_click, because indices change when the page changes; use browser_read for the page's text. Read-only. Automatically scopes to the topmost visible dialog when one is open, naming it on a dialog: line, excluding hidden/inert controls but retaining reachable offscreen controls. Results report scope, total and truncation. Continue with offset and limit on the same tab/session; indices stay global across pages of an unchanged UI. Snapshot again after UI changes. While the page has a JavaScript dialog open (alert, confirm, prompt), the snapshot shows the dialog's type, message and dialog_id instead, for browser_handle_dialog.",
+      "params": [
+        {
+          "name": "offset",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "limit",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_snapshot({\n  /**\n   * Control offset for pagination (default 0). Use the continuation offset from the previous result on an unchanged UI.\n   * @integer @minimum 0 @maximum 2147483647\n   */\n  offset?: number,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /** Maximum controls returned per page (default 250, maximum 250). @integer @minimum 1 @maximum 250 */\n  limit?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_type",
+      "path": "tools[\"munim-computer-use\"].browser_type",
+      "category": "browser",
+      "description": "Type text into the field that currently has focus in one of the agent's tabs; browser_click the field first. Text is inserted at the caret without clearing existing content: to replace a field's whole value use browser_fill. Use browser_press_key for Enter, Tab, Backspace, arrows and shortcuts such as Cmd+A, and type_text for native apps. Never use the desktop press_key or type_text for a Chrome tab: those go to whichever Chrome window is in front, which can be the user's.",
+      "params": [
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "text",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_type({\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /** Exact text to type into the focused field */\n  text: string,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_upload_file",
+      "path": "tools[\"munim-computer-use\"].browser_upload_file",
+      "category": "browser",
+      "description": "Attach local files to a file input in one of the agent's tabs, by its browser_snapshot index, as if the user had picked them: Chrome sets the input's files and the page gets its usual input and change events. No file picker opens, the tab is not selected or raised, and no keyboard or mouse input is used. Snapshots list file inputs as input[file], including ones a page hides behind a styled upload button; the index of a label for one works too, and any other element is refused. Paths are absolute paths of regular files on the computer running Chrome and this server, which may not be the machine you run on; each is checked before anything is sent. Several paths need an input that takes several files (multiple). It never submits a form, but the page gets its change event, and many sites start uploading on it at once and then empty or replace the input; the reply names the files the page got and says when it took them that way. Check the page's own upload state before submitting or attaching again, so nothing is uploaded twice. Where the page waits for it, submit or press its upload button yourself when the user wants that, then check the page. Never click a file input or its upload button to open the picker: the native dialog cannot be driven from here.",
+      "params": [
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "index",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "wait_timeout_ms",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "wait_for_selector",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "paths",
+          "optional": false,
+          "type": "Array<string>"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_upload_file({\n  /** tab_id of one of the agent's tabs, from browser_open_tab or browser_list_tabs. @integer */\n  tab_id: number,\n  /**\n   * Element index of the file input (input[file]), or of a label for one, from the latest browser_snapshot of this tab.\n   * @integer\n   */\n  index: number,\n  /**\n   * Append a current snapshot and readiness status after acting. Without wait_for_selector, only a short pause and bounded navigation wait are used; SPA readiness is not guaranteed. Snapshot indices replace earlier ones. A timeout does not mean the action failed: re-observe with browser_snapshot before repeating it.\n   */\n  return_state?: boolean,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n  /**\n   * Bound for wait_for_selector in milliseconds (default 8000, maximum 10000; 0 checks once). Requires wait_for_selector. Timeout preserves action success and returns current state. Use browser_snapshot with the same wait to re-observe without repeating an action.\n   * @integer @minimum 0 @maximum 10000\n   */\n  wait_timeout_ms?: number,\n  /**\n   * Wait for any visible element matching this CSS selector in the page or any of its frames (iframes), including open shadow roots (web components); a timeout says how many frames could not be searched. On actions requires return_state=true. Returns readiness met, timeout or error; only this condition is checked, not general app readiness. Prefer a selector specific to the expected new UI.\n   * @minLength 1 @maxLength 2000\n   */\n  wait_for_selector?: string,\n  /**\n   * Absolute paths of the files to attach, on the computer running Chrome and this server. Each must exist and be a regular file, not a folder. More than one needs an input with the multiple attribute. Replaces whatever files the input held.\n   * @minItems 1 @maxItems 50\n   */\n  paths: Array<string>,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "browser_use_tab",
+      "path": "tools[\"munim-computer-use\"].browser_use_tab",
+      "category": "browser",
+      "description": "Take over a tab the user already has open, instead of opening a new one. Use this when the page is already signed in or mid-flow — a checkout, a draft, a dashboard behind SSO — and re-opening the URL would lose that state. Find the tab_id with browser_list_tabs all=true. The tab stays exactly where it is in the user's window; it is not moved into the agent's group, not activated, and not reloaded. It is never closed by cleanup — call browser_release_tab to hand it back. Ask the user before taking over a tab they are actively working in. It also takes back a tab still held under the same session_id by an earlier MCP server process, for instance after an interrupted call restarted this server.",
+      "params": [
+        {
+          "name": "tab_id",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "session_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].browser_use_tab({\n  /** tab_id of the user's tab, from browser_list_tabs all=true. @integer */\n  tab_id: number,\n  /**\n   * Stable task or thread ID. Pass the same value on every browser call for this task. Different IDs isolate tabs and cleanup within one MCP process. Omit for the default process session.\n   * @minLength 1 @maxLength 128\n   */\n  session_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "click",
+      "path": "tools[\"munim-computer-use\"].click",
+      "category": "desktop",
+      "description": "Click an element by element_id (preferred: it uses the accessibility press action, so it works even when the element is scrolled out of view) or at absolute screen coordinates taken from a screenshot or zoom. Pass element_id or x and y, not both. When element_id is clicked by position (web content, or no press action), the point is checked with the app's own hit test first, and the element is scrolled into view if needed; if something else is there the call fails without clicking. A checkbox or radio button says what it is now, and a click that left it unchanged is reported as an error. Use browser_click for pages in the agent's Chrome tabs, right_click for context menus, and drag for press-move-release. The click reaches the target app for real and can trigger any action the user could, so read the target with get_app_state first. The agent's own pointer overlay moves to the target. On macOS the user's mouse pointer never moves; on Windows and Linux a target that ignores background input gets real mouse input, which moves the user's pointer, and the result then says via cursor.",
+      "params": [
+        {
+          "name": "x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "click_count",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "y",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "element_id",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].click({\n  /** Screen x coordinate in points, used together with y when no element_id is given */\n  x?: number,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** 1 for a single click (default), 2 for a double-click. @integer */\n  click_count?: number,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Screen y coordinate in points, used together with x when no element_id is given */\n  y?: number,\n  /** Element id from the most recent get_app_state snapshot, e.g. e12. Preferred over coordinates. */\n  element_id?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "clipboard_read",
+      "path": "tools[\"munim-computer-use\"].clipboard_read",
+      "category": "desktop",
+      "description": "Read the plain text on the system clipboard, for example after press_key cmd+c (ctrl+c off macOS) copied a selection, or when the user says they copied something for you. Prefer get_app_state, browser_snapshot or screenshot to read what is on screen; use this for text that was deliberately copied. Images and files on the clipboard are reported as no text. Read-only, but the clipboard can hold private data the user copied, such as passwords, so do not repeat it beyond what the task needs.",
+      "params": [
+        {
+          "name": "max_chars",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].clipboard_read({\n  /**\n   * Maximum characters to return (default 20000, maximum 200000). Longer text is cut off with a note giving its full length.\n   * @integer\n   */\n  max_chars?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "clipboard_write",
+      "path": "tools[\"munim-computer-use\"].clipboard_write",
+      "category": "desktop",
+      "description": "Replace the system clipboard with plain text, typically so a long or multi-line value can be pasted with press_key cmd+v (ctrl+v off macOS) where set_value is rejected and type_text would be slow. This tool does not paste anything itself. Side effect: whatever the user had on the clipboard is overwritten and not restored, so tell the user when you use it. Prefer set_value or type_text when they work.",
+      "params": [
+        {
+          "name": "text",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].clipboard_write({\n  /** Exact text to place on the clipboard, replacing its current contents */\n  text: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "drag",
+      "path": "tools[\"munim-computer-use\"].drag",
+      "category": "desktop",
+      "description": "Press at one point, move, and release at another to drag and drop, move a slider, or select a range. Give each end as an element id or as screen coordinates; the two ends may use different forms. A drop can move or reorder items in the app, so verify the result with get_app_state. On macOS a drag must stay inside one app window and never moves the user's pointer; on Windows and Linux most drags use real mouse input, which moves the user's pointer (the result then says via cursor).",
+      "params": [
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "to_x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "to_element_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "from_element_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "from_x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "from_y",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "to_y",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].drag({\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Screen x to release at, used with to_y when no to_element_id is given */\n  to_x?: number,\n  /** Element to release on, from get_app_state */\n  to_element_id?: string,\n  /** Element to start the drag on, from get_app_state */\n  from_element_id?: string,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** Screen x to start at, used with from_y when no from_element_id is given */\n  from_x?: number,\n  /** Screen y to start at, used with from_x when no from_element_id is given */\n  from_y?: number,\n  /** Screen y to release at, used with to_x when no to_element_id is given */\n  to_y?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "get_app_state",
+      "path": "tools[\"munim-computer-use\"].get_app_state",
+      "category": "desktop",
+      "description": "Read an app's accessibility tree as an indented outline in which interactive elements carry ids like [e12] that click, type_text, set_value, scroll, hover and select_text accept. Use it instead of screenshot whenever you intend to act: it is far cheaper in tokens and gives exact targets. Call it before interacting and again after the UI changes, because ids are per-snapshot. Each id is rechecked before an action: one whose element is gone or has changed fails instead of acting on something else. The outline lists what is on screen: rows of long lists and content scrolled out of view are skipped (scroll, or pass offscreen), and while a dialog, sheet or popover blocks a window only its controls are listed. When an app exposes little to accessibility, its on-screen text is read with OCR and listed with ids too. Read-only; it does not change focus.",
+      "params": [
+        {
+          "name": "app",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "window",
+          "optional": true,
+          "type": "number | string"
+        },
+        {
+          "name": "query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "max_elements",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "max_depth",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "ocr",
+          "optional": true,
+          "type": "\"auto\" | \"always\" | \"never\""
+        },
+        {
+          "name": "offscreen",
+          "optional": true,
+          "type": "boolean"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].get_app_state({\n  /** App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\" for the app the user is looking at */\n  app: string,\n  /** Limit to one window: a 0-based index, or \"agent\" for the browser window this agent owns */\n  window?: number | string,\n  /**\n   * Only list elements whose role, label or value contains this text (case-insensitive). Ids stay valid. It searches the whole outline, not just the first max_elements elements, and says when the read stopped early. Use it instead of raising max_elements when you know what you are looking for.\n   */\n  query?: string,\n  /**\n   * Maximum elements to emit before the outline is truncated (default 800). With `query`, the maximum matches to list instead: a query searches past this cap. Prefer `query` over raising this.\n   * @integer\n   */\n  max_elements?: number,\n  /** Maximum nesting depth to descend (default 18). Lower it for a quick overview of a large window. @integer */\n  max_depth?: number,\n  /**\n   * Read on-screen text with OCR and list it with ids that click, hover, right_click and drag accept: auto (default) only when the app exposes no labelled controls to accessibility, always, or never. macOS and Windows; macOS needs Screen Recording permission.\n   */\n  ocr?: \"auto\" | \"always\" | \"never\",\n  /**\n   * Also list elements scrolled out of view, such as every row of a long list (default false). Prefer scrolling or `query`: this can make the outline far larger.\n   */\n  offscreen?: boolean,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "hover",
+      "path": "tools[\"munim-computer-use\"].hover",
+      "category": "desktop",
+      "description": "Move the agent pointer over an element or screen position without clicking, to reveal hover menus, toolbars, tooltips or drag handles. Follow with get_app_state or screenshot to see what appeared. Use click to activate. Pass element_id or x and y, not both. On macOS the user's own mouse pointer is not moved; on Windows and Linux it may be, and the result then says via cursor.",
+      "params": [
+        {
+          "name": "y",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "element_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].hover({\n  /** Screen y coordinate in points, used together with x when no element_id is given */\n  y?: number,\n  /** Element id from the most recent get_app_state snapshot, e.g. e12 */\n  element_id?: string,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** Screen x coordinate in points, used together with y when no element_id is given */\n  x?: number,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "launch_app",
+      "path": "tools[\"munim-computer-use\"].launch_app",
+      "category": "desktop",
+      "description": "Start an installed app that is not running yet, by the name the system's app list shows (the Start menu on Windows, the app launcher on Linux, Applications on macOS) or its id (bundle id on macOS, Start menu AppID on Windows, desktop file id on Linux), then wait for its first window. A unique start of a name is enough (\"calc\" for Calculator); several matches are listed instead of guessed. If the app is already running, nothing is started and the reply gives its pid: use get_app_state or activate_app. The reply names the running app and its pid for get_app_state. macOS opens it without bringing it to the front; on Windows and Linux its first window may come to the front, so the user's foreground rule applies. The user's app rules apply as they do to every app.",
+      "params": [
+        {
+          "name": "wait_seconds",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "app",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].launch_app({\n  /**\n   * How long to wait for the app's first window (default 10). 0 starts it and returns at once.\n   * @minimum 0 @maximum 30\n   */\n  wait_seconds?: number,\n  /**\n   * App name as the system lists installed apps (\"Calculator\", \"Visual Studio Code\"), or its bundle id, Start menu AppID or desktop file id\n   */\n  app: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "list_apps",
+      "path": "tools[\"munim-computer-use\"].list_apps",
+      "category": "desktop",
+      "description": "List running applications with their bundle id, pid, window count, and which one is frontmost. Call it first to learn the exact `app` value that get_app_state, screenshot and activate_app accept. One app can have several running instances and only some own windows, so prefer the instance that has windows. Instances that share a name each show their main window title, and a closing note lists their pids: pass the pid to choose one. Read-only: no window or input is touched.",
+      "params": [],
+      "signature": "tools[\"munim-computer-use\"].list_apps(): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "list_displays",
+      "path": "tools[\"munim-computer-use\"].list_displays",
+      "category": "desktop",
+      "description": "List every attached display with its index, resolution and position, for use with screenshot(display: N) and for interpreting screen coordinates on multi-monitor setups. Read-only.",
+      "params": [],
+      "signature": "tools[\"munim-computer-use\"].list_displays(): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "press_key",
+      "path": "tools[\"munim-computer-use\"].press_key",
+      "category": "desktop",
+      "description": "Press one named key, optionally with modifiers held, e.g. key='s' modifiers=['cmd'] to save or key='return' to submit. Use it for shortcuts and navigation keys; use type_text for literal text. Never use it for a Chrome tab the agent works in: it goes to whichever Chrome window is in front, which can be the user's; use browser_press_key, browser_type or browser_fill there. The key goes to the app you are working in (the one you last clicked or focused); on macOS and Windows the user can keep typing elsewhere meanwhile, so call activate_app only when nothing has targeted the app yet. Shortcuts can close windows or delete content, so confirm the target before pressing.",
+      "params": [
+        {
+          "name": "key",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "modifiers",
+          "optional": true,
+          "type": "Array<string>"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].press_key({\n  /**\n   * Key name: a single character such as 's' or '/' (resolved through the current keyboard layout), or a named key: return, tab, escape, space, delete, backspace, forwarddelete, up, down, left, right, home, end, pageup, pagedown, insert, f1 to f20, punctuation names (minus, equal, leftbracket, rightbracket, backslash, semicolon, quote, comma, period, slash, grave), numpad0 to numpad9, numpadadd, numpadsubtract, numpadmultiply, numpaddivide, numpaddecimal, numpadenter\n   */\n  key: string,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /**\n   * Modifier keys to hold while pressing: any of cmd, shift, alt, ctrl, fn. cmd maps to the Windows/Super key off macOS.\n   */\n  modifiers?: Array<string>,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "right_click",
+      "path": "tools[\"munim-computer-use\"].right_click",
+      "category": "desktop",
+      "description": "Right-click (secondary click) an element or screen position to open its context menu. Follow with get_app_state to read the menu items, then click one. Use click for normal activation. Pass element_id or x and y, not both. The user's pointer is treated as for click.",
+      "params": [
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "element_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "y",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "x",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].right_click({\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Element id from the most recent get_app_state snapshot, e.g. e12 */\n  element_id?: string,\n  /** Screen y coordinate in points, used together with x when no element_id is given */\n  y?: number,\n  /** Screen x coordinate in points, used together with y when no element_id is given */\n  x?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "run_steps",
+      "path": "tools[\"munim-computer-use\"].run_steps",
+      "category": "desktop",
+      "description": "Run a sequence of actions in one call, in order, stopping at the first step that fails. Each step names another tool and its arguments, and runs exactly as if you had called it: the same app and site rules, element id checks and password-field refusals apply. Use it for steps you already know will follow each other, like click a field, type, press return, after reading the app with get_app_state. Element ids from that snapshot stay valid until a step reads the app again. The result lists every step's outcome; when a step fails, the steps after it do not run and the call reports an error. Put return_state on run_steps, not on a step, to get the state after the last step. At most 20 steps; run_steps cannot contain run_steps.",
+      "params": [
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "steps",
+          "optional": false,
+          "type": "Array<{"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].run_steps({\n  /**\n   * Pass return_state to the last step, so the result ends with the state after it (the app you last read, or the page for a browser step)\n   */\n  return_state?: boolean,\n  /** The actions to run, in order */\n  steps: Array<{\n      /** Name of the tool to call, e.g. click, type_text, press_key, wait, browser_click */\n      tool: string,\n      /** That tool's arguments, as you would pass them to it directly */\n      args?: {},\n    }>,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "screenshot",
+      "path": "tools[\"munim-computer-use\"].screenshot",
+      "category": "desktop",
+      "description": "Capture an app's largest window, or a whole display, as an image. The result text states the capture's screen origin and pixels-per-point so an image pixel can be converted into click or hover coordinates. Prefer get_app_state for interaction, which is cheaper and returns clickable element ids; for a Chrome tab the agent works in, use browser_screenshot instead, which sees the tab without bringing it to front. Use screenshot to verify an outcome or to see content the accessibility tree cannot describe (canvas, video, custom drawing), and zoom to read small text. Read-only; the captured window is not raised or focused.",
+      "params": [
+        {
+          "name": "format",
+          "optional": true,
+          "type": "\"png\" | \"jpeg\""
+        },
+        {
+          "name": "display",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "quality",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "max_width",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "app",
+          "optional": true,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].screenshot({\n  /** Image encoding (default png). Use jpeg for live remote viewing. */\n  format?: \"png\" | \"jpeg\",\n  /** 0-based display index from list_displays. Captures the whole display instead of an app window. @integer */\n  display?: number,\n  /**\n   * JPEG quality from 1 to 100 (default 55). Ignored for png. Raise it when small text must stay sharp.\n   * @integer @minimum 1 @maximum 100\n   */\n  quality?: number,\n  /** Downscale the image to this width in pixels (default 1400). Lower it to save tokens. @integer */\n  max_width?: number,\n  /**\n   * App name, bundle id, or pid exactly as reported by list_apps. Captures that app's largest window. Provide either app or display, or \"frontmost\" for the app the user is looking at\n   */\n  app?: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "scroll",
+      "path": "tools[\"munim-computer-use\"].scroll",
+      "category": "desktop",
+      "description": "Scroll up, down, left or right by a number of lines, over element_id when given so the right pane scrolls. Use it to bring off-screen content into view before get_app_state or screenshot. It only scrolls; nothing is clicked or selected. On macOS it scrolls the target app in the background without moving the user's pointer. On Windows and Linux, without element_id it scrolls whatever is under the user's pointer, and an element with no background route gets the real pointer moved onto it (the result then says via cursor).",
+      "params": [
+        {
+          "name": "direction",
+          "optional": true,
+          "type": "\"up\" | \"down\" | \"left\" | \"right\""
+        },
+        {
+          "name": "element_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "x",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "y",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].scroll({\n  /** Scroll direction (default down) */\n  direction?: \"up\" | \"down\" | \"left\" | \"right\",\n  /**\n   * Element to scroll, from get_app_state; the nearest scrollable area around it moves. Omit to scroll the last inspected app (macOS) or whatever is under the pointer (Windows, Linux).\n   */\n  element_id?: string,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Number of scroll lines, 1 to 100 (default 5). @integer */\n  amount?: number,\n  /** Screen x to scroll over. Remote control only: the pointer moves there first. Ignored otherwise. */\n  x?: number,\n  /** Screen y to scroll over. Remote control only: the pointer moves there first. Ignored otherwise. */\n  y?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "select_text",
+      "path": "tools[\"munim-computer-use\"].select_text",
+      "category": "desktop",
+      "description": "Select a character range inside a text element through the accessibility API, for example to copy part of a value or to replace just that part with type_text. Defaults to selecting from `start` to the end of the value. Use set_value to replace the whole value instead. Only the selection changes; the text is not modified.",
+      "params": [
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "start",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "length",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "element_id",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].select_text({\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Zero-based character offset to start the selection at (default 0). @integer */\n  start?: number,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** Number of characters to select (default: through the end of the value). @integer */\n  length?: number,\n  /** Text element to select in, from get_app_state */\n  element_id: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "set_value",
+      "path": "tools[\"munim-computer-use\"].set_value",
+      "category": "desktop",
+      "description": "Replace a text field's entire contents in one step through the accessibility API, without keystrokes. Prefer it over type_text for long values or when the field already holds text; fall back to click plus type_text if the field rejects it, which the result reports. The previous value is discarded.",
+      "params": [
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "element_id",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "value",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].set_value({\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Text field to set, from get_app_state */\n  element_id: string,\n  /** New complete value for the field */\n  value: string,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "type_text",
+      "path": "tools[\"munim-computer-use\"].type_text",
+      "category": "desktop",
+      "description": "Type literal text as keystrokes into the field that currently has focus, optionally focusing element_id first. Use it for short entries and for fields that reject set_value; use set_value to replace a long value in one step, and press_key for shortcuts or keys such as return and tab. Never use it for a Chrome tab the agent works in (it goes to whichever Chrome window is in front, which can be the user's); use browser_type or browser_fill there. Text is inserted at the caret without clearing what is already there. It does not take over the user's keyboard: on macOS and Windows the text goes to the app you are working in, not the window the user is typing in, so do not call activate_app first. Typing into password fields is refused by default (see COMPUTER_USE_ALLOW_SECURE_FIELD_INPUT).",
+      "params": [
+        {
+          "name": "element_id",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "return_state",
+          "optional": true,
+          "type": "boolean"
+        },
+        {
+          "name": "state_query",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "text",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].type_text({\n  /** Element to focus before typing, from get_app_state. Omit to type into whatever currently has focus. */\n  element_id?: string,\n  /**\n   * After acting, wait for the app to finish reacting (up to 2 s) and append a fresh get_app_state of the app you last read, so you can check the result and pick the next target in the same call. Its ids replace every earlier id.\n   */\n  return_state?: boolean,\n  /** With return_state, list only elements whose role, label or value contains this text, like get_app_state's query */\n  state_query?: string,\n  /** Exact text to type, character by character */\n  text: string,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "wait",
+      "path": "tools[\"munim-computer-use\"].wait",
+      "category": "desktop",
+      "description": "Pause before the next action so the UI can catch up: page loads, animations, dialogs opening, apps launching. Follow with get_app_state or screenshot to confirm the new state instead of guessing. Sends no input.",
+      "params": [
+        {
+          "name": "seconds",
+          "optional": true,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].wait({\n  /** Seconds to wait (default 1, maximum 30) */\n  seconds?: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    },
+    {
+      "name": "zoom",
+      "path": "tools[\"munim-computer-use\"].zoom",
+      "category": "desktop",
+      "description": "Capture one region of the screen at full resolution, to read small text, dense tables, file names or tiny controls that a normal screenshot blurs. Give the region as two corners in screen coordinates (the same space click uses); the result text explains how to map pixels in the zoomed image back to screen coordinates. Use screenshot for a whole window and get_app_state when the text is exposed by accessibility. Read-only.",
+      "params": [
+        {
+          "name": "max_width",
+          "optional": true,
+          "type": "number"
+        },
+        {
+          "name": "x1",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "y1",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "x0",
+          "optional": false,
+          "type": "number"
+        },
+        {
+          "name": "y0",
+          "optional": false,
+          "type": "number"
+        }
+      ],
+      "signature": "tools[\"munim-computer-use\"].zoom({\n  /** Downscale the zoomed image to this width in pixels (default 1400). @integer */\n  max_width?: number,\n  /** Right edge, screen coordinates */\n  x1: number,\n  /** Bottom edge, screen coordinates */\n  y1: number,\n  /** Left edge, screen coordinates */\n  x0: number,\n  /** Top edge, screen coordinates */\n  y0: number,\n}): Promise<unknown>",
+      "returns": "Promise<unknown> (text result; see REVERSE_MUNIM.md for per-tool result shape inferred from description/strings)"
+    }
+  ]
+}

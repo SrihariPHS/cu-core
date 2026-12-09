@@ -1,0 +1,169 @@
+import ApplicationServices
+import Foundation
+
+// MARK: - Errors (errors-as-data: tool failures become isError content, never crashes)
+
+struct ToolFailure: Error {
+    let code: String
+    let message: String
+    let details: [String: Any]?
+
+    init(_ code: String, _ message: String, details: [String: Any]? = nil) {
+        self.code = code
+        self.message = message
+        self.details = details
+    }
+    func toObject() -> [String: Any] {
+        var o: [String: Any] = ["error": code, "message": message]
+        if let details { o["details"] = details }
+        return o
+    }
+}
+
+enum Err {
+    static func accessibility() -> ToolFailure {
+        ToolFailure("PERMISSION_ACCESSIBILITY_REQUIRED",
+            "coreuse is not trusted for Accessibility. Grant it in System Settings > Privacy & Security > Accessibility for the coreuse binary, then retry.",
+            details: ["settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+                      "binary": CommandLine.arguments.first ?? "coreuse"])
+    }
+    static func screenRecording() -> ToolFailure {
+        ToolFailure("PERMISSION_SCREEN_RECORDING_REQUIRED",
+            "coreuse lacks Screen Recording permission (needed only for screenshot/zoom). Grant it in System Settings > Privacy & Security > Screen Recording, then retry.",
+            details: ["settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                      "binary": CommandLine.arguments.first ?? "coreuse"])
+    }
+    static func invalidParams(_ msg: String) -> ToolFailure { ToolFailure("INVALID_PARAMS", msg) }
+}
+
+// MARK: - Tool outcome
+
+struct ToolOutcome {
+    var object: [String: Any] = [:]
+    var imageData: Data? = nil          // PNG or JPEG bytes
+    var imageMime: String = "image/png"
+    var imageMeta: [String: Any] = [:]  // merged into the text block alongside the image
+}
+
+// MARK: - JSON helpers
+
+func jsonData(_ obj: Any) -> Data {
+    // No sortedKeys: per-key sorting on every response is measurable on
+    // 800-element snapshots and nothing depends on key order.
+    (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+}
+func jsonText(_ obj: Any) -> String { String(decoding: jsonData(obj), as: UTF8.self) }
+
+extension Dictionary where Key == String, Value == Any {
+    func str(_ key: String) -> String? {
+        guard let v = self[key] else { return nil }
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
+    func int(_ key: String) -> Int? {
+        guard let v = self[key] else { return nil }
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String, let i = Int(s) { return i }
+        return nil
+    }
+    func double(_ key: String) -> Double? {
+        guard let v = self[key] else { return nil }
+        if let n = v as? NSNumber { return n.doubleValue }
+        if let s = v as? String, let d = Double(s) { return d }
+        return nil
+    }
+    func bool(_ key: String, default def: Bool = false) -> Bool {
+        guard let v = self[key] else { return def }
+        if let b = v as? Bool { return b }
+        if let n = v as? NSNumber { return n.boolValue }
+        if let s = v as? String { return s == "true" }
+        return def
+    }
+    func dict(_ key: String) -> [String: Any]? { self[key] as? [String: Any] }
+    func arr(_ key: String) -> [Any]? { self[key] as? [Any] }
+}
+
+func truncated(_ s: String, _ limit: Int = 300) -> String {
+    guard s.count > limit else { return s }
+    return String(s.prefix(limit)) + "…"
+}
+
+/// log line to stderr (stdout is MCP protocol ONLY)
+func logErr(_ msg: String) {
+    FileHandle.standardError.write(Data("[coreuse] \(msg)\n".utf8))
+}
+
+// MARK: - Per-session state (ElementStore lives here)
+
+struct ElementMeta {
+    var role: String = ""
+    var subrole: String = ""
+    var title: String = ""
+    var pid: pid_t = 0
+    var bundleId: String? = nil
+    var frame: CGRect? = nil
+    var actions: [String] = []
+    var isSecure: Bool { subrole == "AXSecureTextFieldSubrole" }
+}
+
+struct SnapCacheEntry {
+    var object: [String: Any]
+    var elements: [String: AXUIElement]
+    var meta: [String: ElementMeta]
+    var lastPid: pid_t
+    var lastBundleId: String?
+    var at: Date
+}
+
+/// Tools whose execution can change a target app's AX tree (cache invalidators).
+let mutatingTools: Set<String> = ["click", "right_click", "hover", "drag", "scroll",
+                                  "set_value", "select_text", "type_text", "press_key",
+                                  "activate_app", "launch_app", "close_window"]
+
+func clearSnapCache(_ s: SessionState) { s.snapCache.removeAll() }
+
+final class SessionState {
+    var generation: Int = 0
+    var elements: [String: AXUIElement] = [:]
+    var meta: [String: ElementMeta] = [:]
+    var lastPid: pid_t = 0
+    var lastBundleId: String? = nil
+    var snapCache: [String: SnapCacheEntry] = [:]
+    var snapshotId: String { "\(lastPid)-\(generation)" }
+
+    func replaceSnapshot(pid: pid_t, bundleId: String?) {
+        generation += 1
+        elements.removeAll(keepingCapacity: true)
+        meta.removeAll(keepingCapacity: true)
+        lastPid = pid
+        lastBundleId = bundleId
+    }
+    func lookup(_ id: String) throws -> (AXUIElement, ElementMeta) {
+        guard let el = elements[id], let m = meta[id] else {
+            throw ToolFailure("ELEMENT_STALE",
+                "Element id '\(id)' is not in the current snapshot. Call get_app_state again and use a fresh id — ids expire on every snapshot.",
+                details: ["snapshot_id": snapshotId, "generation": generation])
+        }
+        // Fingerprint-lite: the element's live role must still match the snapshot's,
+        // otherwise the tree moved under us — refuse rather than act on the wrong thing.
+        if let liveRole = AX.str(el, kAXRoleAttribute), !liveRole.isEmpty, liveRole != m.role {
+            throw ToolFailure("ELEMENT_STALE",
+                "Element '\(id)' changed role (\(m.role) -> \(liveRole)) since the snapshot. Re-snapshot with get_app_state.",
+                details: ["snapshot_id": snapshotId, "generation": generation])
+        }
+        return (el, m)
+    }
+}
+
+final class ServerState {
+    private var sessions: [String: SessionState] = [:]
+    func session(_ id: String) -> SessionState {
+        if let s = sessions[id] { return s }
+        let s = SessionState()
+        sessions[id] = s
+        return s
+    }
+}
+
+let serverState = ServerState()

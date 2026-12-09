@@ -1,0 +1,96 @@
+[
+ {
+  "server": "munim",
+  "mode": "baseline",
+  "passed": "9/10",
+  "total_wall_ms": 142851,
+  "total_calls": 74,
+  "median_state_ms": 59,
+  "median_action_ms": 406,
+  "median_call_ms": 281,
+  "per_tool_median_ms": {
+   "launch_app": 1495,
+   "get_app_state": 59,
+   "click": 497,
+   "wait": 557,
+   "press_key": 10,
+   "set_value": 2,
+   "activate_app": 259,
+   "hover": 846,
+   "type_text": 22
+  },
+  "per_tool_calls": {
+   "launch_app": 9,
+   "get_app_state": 17,
+   "click": 6,
+   "wait": 22,
+   "press_key": 13,
+   "set_value": 2,
+   "activate_app": 2,
+   "hover": 1,
+   "type_text": 2
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15",
+    "wall_ms": 4246,
+    "calls": 13
+   },
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 30277,
+    "calls": 12
+   },
+   "finder": {
+    "passed": true,
+    "detail": "windows=3 hover=yes",
+    "wall_ms": 1210,
+    "calls": 3
+   },
+   "safari": {
+    "passed": true,
+    "detail": "example.com loaded",
+    "wall_ms": 34708,
+    "calls": 10
+   },
+   "terminal": {
+    "passed": false,
+    "detail": "FAIL AssertionError: type: error: cannot type: the app is no longer running",
+    "wall_ms": 1657,
+    "calls": 7
+   },
+   "calendar": {
+    "passed": true,
+    "detail": "Today clicked",
+    "wall_ms": 2695,
+    "calls": 6
+   },
+   "clock": {
+    "passed": true,
+    "detail": "World Clock activated",
+    "wall_ms": 32390,
+    "calls": 6
+   },
+   "dictionary": {
+    "passed": true,
+    "detail": "apple entry visible",
+    "wall_ms": 32536,
+    "calls": 9
+   },
+   "settings": {
+    "passed": true,
+    "detail": "windows=1 (read-only task)",
+    "wall_ms": 1169,
+    "calls": 3
+   },
+   "reminders": {
+    "passed": true,
+    "detail": "state ok windows=1",
+    "wall_ms": 1963,
+    "calls": 5
+   }
+  }
+ }
+]

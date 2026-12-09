@@ -1,0 +1,34 @@
+{
+ "munim": {
+  "state:calculator": 22.7,
+  "state_cold:calculator": 140.6,
+  "state:finder": 33.4,
+  "state_cold:finder": 109.2,
+  "state:Safari": 19.4,
+  "state_cold:Safari": 48.9,
+  "state:systempreferences": 56.5,
+  "state_cold:systempreferences": 112.7,
+  "state:TextEdit": 17.8,
+  "state_cold:TextEdit": 84.5,
+  "set_value(id)": 1.1,
+  "click(id)": 297.1,
+  "press_key": 69.0,
+  "wait_overhead_ms": 2.5
+ },
+ "coreuse": {
+  "state:calculator": 0.6,
+  "state_cold:calculator": 81.3,
+  "state:finder": 1.2,
+  "state_cold:finder": 77.5,
+  "state:Safari": 0.9,
+  "state_cold:Safari": 31.9,
+  "state:systempreferences": 0.4,
+  "state_cold:systempreferences": 152.2,
+  "state:TextEdit": 1.9,
+  "state_cold:TextEdit": 153.7,
+  "set_value(id)": 1.1,
+  "click(id)": 5.0,
+  "press_key": 4.9,
+  "wait_overhead_ms": 3.8
+ }
+}

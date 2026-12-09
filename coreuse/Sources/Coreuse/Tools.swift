@@ -1,0 +1,469 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+// Tool registry + dispatch. Tool names/params follow the incumbent munim-computer-use
+// conventions (app / element_id / x,y points / return_state) so agents transfer directly;
+// semantics adopt browse/browser lessons: generation-stamped snapshots, stale-id errors,
+// truncated/dropped honesty counters, errors-as-data, verify-after-act.
+
+struct ToolSpec {
+    let name: String
+    let description: String
+    let schema: [String: Any]
+}
+
+func objSchema(_ props: [String: Any], required: [String] = []) -> [String: Any] {
+    var s: [String: Any] = ["type": "object", "properties": props, "additionalProperties": true]
+    if !required.isEmpty { s["required"] = required }
+    return s
+}
+func p(_ type: String, _ desc: String) -> [String: Any] { ["type": type, "description": desc] }
+
+let appProp = p("string", "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\"")
+let pidProp = p("integer", "Process id (alternative to app)")
+let sessionProp = p("string", "Stable task/session id isolating element snapshots (default \"default\")")
+let returnStateProp = p("boolean", "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)")
+let matchProp: [String: Any] = ["type": "object", "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates."]
+
+let toolSpecs: [ToolSpec] = [
+    ToolSpec(name: "check_permissions",
+        description: "Report Accessibility + Screen Recording trust for the coreuse binary, with fix URLs. Call this first when a tool fails with PERMISSION_*.",
+        schema: objSchema(["prompt": p("boolean", "If true, trigger the Accessibility prompt once")], required: [])),
+    ToolSpec(name: "list_apps",
+        description: "List running regular apps (or all with include_background): pid, bundle_id, name, is_active, is_hidden. Active app first.",
+        schema: objSchema(["include_background": p("boolean", "Include accessory/background apps (default false)")], required: [])),
+    ToolSpec(name: "list_displays",
+        description: "List displays: index, frame/visible_frame in points, backing scale, main flag. Screenshot display indices refer to this list.",
+        schema: objSchema([:], required: [])),
+    ToolSpec(name: "launch_app",
+        description: "Launch an app by bundle_id, name, or absolute .app path via LaunchServices (never shell). Returns when running (default wait 10s).",
+        schema: objSchema(["app": appProp, "bundle_id": p("string", "Bundle id to launch"),
+                           "name": p("string", "App name to launch"), "path": p("string", "Absolute .app path"),
+                           "wait_seconds": p("number", "Wait for running process (default 10, max 30; 0 = start and return)")], required: [])),
+    ToolSpec(name: "activate_app",
+        description: "Bring a running app's windows to the foreground and give it keyboard focus.",
+        schema: objSchema(["app": appProp, "pid": pidProp, "bundle_id": p("string", "Bundle id"),
+                           "wait_ms": p("integer", "Poll until active (default 250)")], required: ["app"])),
+    ToolSpec(name: "get_app_state",
+        description: "Snapshot an app's accessibility tree: flat elements with ephemeral ids (e12), roles, titles, values (secure fields redacted), frames in points, and AX actions. Defaults to interactive controls only (like munim's outline); pass full=true for every element, or query=<text> to scan the whole tree for matches (query searches past max_elements — the cap is max MATCHES returned). Ids are valid only until the NEXT get_app_state in this session — re-snapshot after acting to verify. truncated/dropped counters say when the walk budget bit.",
+        schema: objSchema(["app": appProp, "pid": pidProp, "bundle_id": p("string", "Bundle id"),
+                           "session_id": sessionProp,
+                           "max_elements": p("integer", "Walk budget (default 1000, max 5000)"),
+                           "max_depth": p("integer", "Tree depth cap (default 14, max 20)"),
+                           "query": p("string", "Only return elements (plus ancestors) whose role/title/description/value contains this text"),
+                           "interactive_only": p("boolean", "Only return interactive controls (plus ancestors)"),
+                           "prune_layout": p("boolean", "Hide pure-layout nodes (AXGroup with no title/actions/value)"),
+                           "window_index": p("integer", "Limit to one window, 0-based"),
+                           "window": p("integer", "Alias of window_index"),
+                           "full": p("boolean", "Return every element (default false = interactive-only outline)"),
+                           "detailed": p("boolean", "Include help/identifier/action attributes (slower walk)"),
+                           "force_fresh": p("boolean", "Bypass the 4s snapshot cache and always re-walk")], required: ["app"])),
+    ToolSpec(name: "click",
+        description: "Click by element_id (AXPress when available — background-safe, no focus theft) or screen x/y points. Falls back to synthetic mouse events at the element's live center. Destructive-titled elements require confirm=true. Add return_state to verify in the same call.",
+        schema: objSchema(["element_id": p("string", "Element id from the latest get_app_state"), "x": p("number", "Screen x in points (with y, no element_id)"),
+                           "y": p("number", "Screen y in points"), "pid": pidProp, "button": p("string", "left|right|middle (default left)"),
+                           "double": p("boolean", "Double-click"), "confirm": p("boolean", "Confirm destructive action"),
+                           "allow_denied_app": p("boolean", "Override deny-list"), "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp, "settle_ms": p("number", "Settle wait before return_state snapshot (default 200, max 2000)")], required: [])),
+    ToolSpec(name: "right_click",
+        description: "Right-click by element_id (AXShowMenu when available) or x/y points.",
+        schema: objSchema(["element_id": p("string", "Element id from get_app_state"), "x": p("number", "Screen x"), "y": p("number", "Screen y"),
+                           "pid": pidProp, "confirm": p("boolean", "Confirm destructive action"), "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: [])),
+    ToolSpec(name: "hover",
+        description: "Move the pointer over an element (or x/y point) without clicking — opens menus/tooltips; follow with get_app_state to see what appeared.",
+        schema: objSchema(["element_id": p("string", "Element id"), "x": p("number", "Screen x"), "y": p("number", "Screen y"),
+                           "pid": pidProp, "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: [])),
+    ToolSpec(name: "drag",
+        description: "Drag from an element/coordinate to an element/coordinate (synthetic mouse drag with interpolated moves).",
+        schema: objSchema(["element_id": p("string", "Start element id"), "from_element_id": p("string", "Start element id"),
+                           "to_element_id": p("string", "End element id (or use x1/y1)"), "x": p("number", "Start x"), "y": p("number", "Start y"),
+                           "x1": p("number", "End x"), "y1": p("number", "End y"), "pid": pidProp, "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp, "to_match": matchProp], required: [])),
+    ToolSpec(name: "scroll",
+        description: "Scroll with the wheel over an element/point/page. direction up|down|left|right (default down), lines default 3.",
+        schema: objSchema(["element_id": p("string", "Element to scroll over"), "x": p("number", "Screen x"), "y": p("number", "Screen y"),
+                           "direction": p("string", "up|down|left|right"), "lines": p("number", "Wheel lines (default 5)"),
+                           "pid": pidProp, "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: [])),
+    ToolSpec(name: "set_value",
+        description: "Set an element's value via AX (text fields, checkboxes 1/0, sliders). Replaces content — use type_text to append. Secure fields are refused. submit=true presses Return after.",
+        schema: objSchema(["element_id": p("string", "Element id from get_app_state"), "value": ["description": "string|number|boolean value to set"],
+                           "submit": p("boolean", "Press Return after setting"), "confirm": p("boolean", "Confirm destructive action"),
+                           "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: ["value"])),
+    ToolSpec(name: "select_text",
+        description: "Select text in a field: with start/length selects that character range via AX; otherwise selects all (Cmd+A) in the focused field.",
+        schema: objSchema(["element_id": p("string", "Element id"), "start": p("integer", "0-based character offset"),
+                           "length": p("integer", "Character count (default: to end of value)"), "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: [])),
+    ToolSpec(name: "type_text",
+        description: "Type literal text (keyboard-layout-independent unicode events) into an element (focused first) or the focused field of pid/app. Appends; set replace=true to AX-set instead. Secure fields refused. submit=true appends Return.",
+        schema: objSchema(["text": p("string", "Text to type"), "element_id": p("string", "Element to focus first"),
+                           "pid": pidProp, "app": appProp, "replace": p("boolean", "AX-set (replace) instead of typing"),
+                           "submit": p("boolean", "Press Return after"), "activate": p("boolean", "Bring app to front first (default false; AX focus + pid-posted typing usually suffices)"), "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: ["text"])),
+    ToolSpec(name: "press_key",
+        description: "Press a key or chord: single characters, named keys (return tab escape space delete backspace forwarddelete up down left right home end pageup pagedown f1-f12), modifiers with '+' (cmd+shift+t). cmd+q requires confirm=true.",
+        schema: objSchema(["key": p("string", "Key name or chord"), "keys": ["type": "array", "description": "Sequence of chords to press in order within this one call", "items": ["type": "string"]], "pid": pidProp, "app": appProp,
+                           "confirm": p("boolean", "Confirm quit/lock chords"), "allow_denied_app": p("boolean", "Override deny-list"), "session_id": sessionProp, "return_state": returnStateProp], required: ["key"])),
+    ToolSpec(name: "close_window",
+        description: "Close one of an app's windows via its AXClose action (background-safe; prompts like Save remain the app's own dialog — follow with get_app_state). Falls back to pressing the window's close button. window_index 0-based (default: main window).",
+        schema: objSchema(["app": appProp, "pid": pidProp, "bundle_id": p("string", "Bundle id"),
+                           "window_index": p("integer", "Which window to close (default main/first)"), "session_id": sessionProp, "return_state": returnStateProp], required: [])),
+    ToolSpec(name: "screenshot",
+        description: "Capture a display (default), an app's largest window (app/pid), or a window_id, via ScreenCaptureKit. Requires Screen Recording permission. AX/CGEvent coordinates are points; this image is pixels — meta states both-relevant sizes.",
+        schema: objSchema(["app": appProp, "pid": pidProp, "window_id": p("integer", "CG window id"),
+                           "display": p("integer", "0-based display index from list_displays (default 0)"),
+                           "format": p("string", "png (default) | jpeg"), "max_dimension": p("integer", "Cap longest side in pixels (default 1920)")], required: [])),
+    ToolSpec(name: "zoom",
+        description: "Capture a screen region (x0,y0)-(x1,y1 in points) and downscale to max_width pixels (default 1400).",
+        schema: objSchema(["x0": p("number", "Left edge"), "y0": p("number", "Top edge"), "x1": p("number", "Right edge"), "y1": p("number", "Bottom edge"),
+                           "format": p("string", "png (default) | jpeg"), "max_width": p("integer", "Downscale width in pixels (default 1400)")], required: ["x0", "y0", "x1", "y1"])),
+    ToolSpec(name: "wait",
+        description: "Pause for seconds (default 1, max 30) or ms. Bounded sleep only — poll get_app_state for conditions.",
+        schema: objSchema(["seconds": p("number", "Seconds to wait (default 1, max 30)"), "ms": p("integer", "Milliseconds (overrides seconds)")], required: [])),
+    ToolSpec(name: "run_steps",
+        description: "Execute tool calls server-side in order (same safety gates per step), max 50, stop_on_error default true. Element ids stay coherent within the run if steps snapshot once. Images inside steps are summarized, not returned.",
+        schema: objSchema(["steps": ["type": "array", "description": "Each: {tool, arguments}", "items": ["type": "object"]],
+                           "stop_on_error": p("boolean", "Stop at first failing step (default true)"), "session_id": sessionProp], required: ["steps"])),
+]
+
+// MARK: - Dispatch
+
+func dispatchTool(_ name: String, _ a: [String: Any]) throws -> ToolOutcome {
+    switch name {
+    case "check_permissions": return try handleCheckPermissions(a)
+    case "list_apps": return ToolOutcome(object: ["apps": AppLifecycle.list(includeBackground: a.bool("include_background"))])
+    case "list_displays": return ToolOutcome(object: ["displays": listDisplays()])
+    case "launch_app": return try handleLaunchApp(a)
+    case "activate_app": return try handleActivateApp(a)
+    case "get_app_state": return try handleGetAppState(a)
+    case "click": return try handleClick(a, forceButton: nil)
+    case "right_click": return try handleClick(a, forceButton: "right")
+    case "hover": return try handleHover(a)
+    case "drag": return try handleDrag(a)
+    case "scroll": return try handleScroll(a)
+    case "set_value": return try handleSetValue(a)
+    case "select_text": return try handleSelectText(a)
+    case "type_text": return try handleTypeText(a)
+    case "press_key": return try handlePressKey(a)
+    case "screenshot": return try handleScreenshot(a)
+    case "zoom": return try handleZoom(a)
+    case "wait": return handleWait(a)
+    case "close_window": return try handleCloseWindow(a)
+    case "run_steps": return try handleRunSteps(a)
+    default:
+        throw ToolFailure("TOOL_NOT_FOUND", "Unknown tool '\(name)'.", details: ["tools": toolSpecs.map { $0.name }])
+    }
+}
+
+func sessionOf(_ a: [String: Any]) -> SessionState {
+    serverState.session(a.str("session_id") ?? "default")
+}
+
+func requireAX() throws {
+    guard AXIsProcessTrusted() else { throw Err.accessibility() }
+}
+
+func resolveAppArg(_ a: [String: Any]) throws -> ResolvedApp {
+    let pidArg: pid_t? = a.int("pid").map { pid_t($0) }
+    return try AppLifecycle.resolve(appArg: a["app"], pidArg: pidArg, bundleArg: a.str("bundle_id"))
+}
+
+func listDisplays() -> [[String: Any]] {
+    NSScreen.screens.enumerated().map { i, s in
+        var o: [String: Any] = [
+            "index": i,
+            "name": s.localizedName,
+            "frame": ["x": s.frame.origin.x, "y": s.frame.origin.y, "w": s.frame.width, "h": s.frame.height],
+            "visible_frame": ["x": s.visibleFrame.origin.x, "y": s.visibleFrame.origin.y, "w": s.visibleFrame.width, "h": s.visibleFrame.height],
+            "scale": s.backingScaleFactor,
+            "main": s == NSScreen.main,
+        ]
+        if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            o["display_id"] = n.uint32Value
+        }
+        return o
+    }
+}
+
+// MARK: - Lifecycle handlers
+
+func handleCheckPermissions(_ a: [String: Any]) throws -> ToolOutcome {
+    var trusted = AXIsProcessTrusted()
+    if a.bool("prompt", default: false) && !trusted {
+        let opts: [String: Any] = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        trusted = AXIsProcessTrustedWithOptions(opts as CFDictionary)
+    }
+    var sr = Screenshotter.hasPermission()
+    if !sr && a.bool("prompt", default: false) { sr = Screenshotter.requestPermission() }
+    return ToolOutcome(object: [
+        "accessibility": trusted,
+        "screen_recording": sr,
+        "binary": CommandLine.arguments.first ?? "coreuse",
+        "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.",
+    ])
+}
+
+func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
+    try requireAX()
+    let wait = min(max(a.double("wait_seconds") ?? (a.str("app") == nil && a.str("bundle_id") == nil && a.str("name") == nil && a.str("path") == nil ? 10 : 10), 0), 30)
+    let appStr = a.str("bundle_id") ?? a.str("name") ?? a.str("app")
+    let isBundle = a.str("bundle_id") != nil || (appStr?.contains(".") ?? false)
+    let r = try AppLifecycle.launch(bundleId: isBundle ? appStr : nil,
+                                    name: isBundle ? nil : (a.str("path") == nil ? appStr : nil),
+                                    path: a.str("path"), waitSeconds: wait, activate: a.bool("activate"))
+    var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": r.isActive, "running": true]
+    if let b = r.bundleId { o["bundle_id"] = b }
+    return ToolOutcome(object: o)
+}
+
+func handleActivateApp(_ a: [String: Any]) throws -> ToolOutcome {
+    let r = try resolveAppArg(a)
+    let active = AppLifecycle.activate(pid: r.pid, waitMs: a.int("wait_ms") ?? 250)
+    var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": active]
+    if let b = r.bundleId { o["bundle_id"] = b }
+    return ToolOutcome(object: o)
+}
+
+// MARK: - Observation
+
+func snapshotObject(session: SessionState, app: ResolvedApp, a: [String: Any], forceFresh: Bool = false) -> [String: Any] {
+    let maxElements = min(max(a.int("max_elements") ?? 800, 1), 5000)
+    let maxDepth = min(max(a.int("max_depth") ?? 14, 1), 20)
+    let prune = a.bool("prune_layout")
+    let query0 = a.str("query")
+    // Interactive-only outline by default (munim parity); query or full=true override.
+    let interactiveOnly = a.bool("interactive_only") || (query0 == nil && !a.bool("full"))
+    let rootIndex0 = a.int("window_index") ?? a.int("window")
+    let cacheKey = "\(app.pid)|\(rootIndex0 ?? -1)|\(query0 ?? "")|\(interactiveOnly)|\(a.bool("detailed"))|\(prune)|\(maxElements)|\(maxDepth)"
+    // Snapshot cache (munim caches its tree via AX observers; we approximate
+    // with a 4s TTL + invalidation on every mutating tool call).
+    // return_state / match-resolution snapshots always pass forceFresh.
+    if !forceFresh, let hit = session.snapCache[cacheKey],
+       Date().timeIntervalSince(hit.at) < 4.0 {
+        session.elements = hit.elements
+        session.meta = hit.meta
+        session.lastPid = hit.lastPid
+        session.lastBundleId = hit.lastBundleId
+        var obj = hit.object
+        obj["cached"] = true
+        obj["cache_age_ms"] = Int(Date().timeIntervalSince(hit.at) * 1000)
+        return obj
+    }
+    session.replaceSnapshot(pid: app.pid, bundleId: app.bundleId)
+    let rootIndex = a.int("window_index") ?? a.int("window")
+    let walk = AXWalk.walk(session: session, pid: app.pid, bundleId: app.bundleId,
+                           maxElements: maxElements, maxDepth: maxDepth, pruneLayout: prune,
+                           rootIndex: rootIndex, query: query0,
+                           interactiveOnly: interactiveOnly, detailed: a.bool("detailed"))
+
+    // Filtering keeps ids stable (store holds every walked element) and retains ancestors.
+    let visible = walk.records.filter { !$0.pruned }
+    var keepIds: Set<String>? = nil
+    let query = query0
+    if query != nil || interactiveOnly {
+        let byId = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
+        var seeds: Set<String> = []
+        for r in visible {
+            if let q = query {
+                let hay = [r.role, r.title ?? "", r.desc ?? "", r.value ?? ""]
+                if hay.contains(where: { $0.localizedCaseInsensitiveContains(q) }) { seeds.insert(r.id) }
+            }
+            if interactiveOnly && AXWalk.interactiveRoles.contains(r.role) { seeds.insert(r.id) }
+        }
+        var keep = seeds
+        for id in seeds {
+            var cur = byId[id]?.parentId
+            while let p = cur { keep.insert(p); cur = byId[p]?.parentId }
+        }
+        keepIds = keep
+    }
+    let outRecords = visible.filter { keepIds?.contains($0.id) ?? true }
+
+    var appObj: [String: Any] = ["pid": Int(app.pid), "name": app.name, "is_active": app.isActive]
+    if let b = app.bundleId { appObj["bundle_id"] = b }
+    let result: [String: Any] = [
+        "app": appObj,
+        "snapshot_id": session.snapshotId,
+        "generation": session.generation,
+        "truncated": walk.truncated,
+        "dropped_queued": walk.dropped,
+        "element_count": walk.records.count,
+        "matched_count": walk.matched,
+        "returned_count": outRecords.count,
+        "content_untrusted": true,
+        "windows": walk.windows,
+        "elements": outRecords.map { $0.toObject() },
+    ]
+    session.snapCache[cacheKey] = SnapCacheEntry(object: result, elements: session.elements,
+                                                  meta: session.meta, lastPid: session.lastPid,
+                                                  lastBundleId: session.lastBundleId, at: Date())
+    return result
+}
+
+func handleGetAppState(_ a: [String: Any]) throws -> ToolOutcome {
+    try requireAX()
+    let app = try resolveAppArg(a)
+    let session = sessionOf(a)
+    return ToolOutcome(object: snapshotObject(session: session, app: app, a: a, forceFresh: a.bool("force_fresh")))
+}
+
+/// munim-style return_state: fresh snapshot of `pid` stored under "state".
+func appendReturnState(_ a: [String: Any], session: SessionState,
+                       into outcome: inout ToolOutcome, pid: pid_t, bundleId: String?) {
+    guard a.bool("return_state") else { return }
+    guard let rna = AppLifecycle.runningApp(pid: pid) else { return }
+    let desc = AppLifecycle.describe(rna)
+    var snapArgs: [String: Any] = ["max_elements": a["max_elements"] ?? 800]
+    if let q = a.str("state_query") { snapArgs["query"] = q }
+    // Short settle so async UI can react (munim waits up to 2s; we default 200ms,
+    // with up to 2 re-checks when a state_query is given and hasn't matched yet).
+    let settleMs = min(max(a.double("settle_ms") ?? 200, 0), 2000)
+    if settleMs > 0 { Thread.sleep(forTimeInterval: settleMs / 1000.0) }
+    var snap = snapshotObject(session: session, app: desc, a: snapArgs, forceFresh: true)
+    if let q = a.str("state_query") {
+        func contains(_ snap: [String: Any]) -> Bool {
+            guard let elems = snap["elements"] as? [[String: Any]] else { return false }
+            return elems.contains { e in
+                [e["role"] as? String ?? "", e["title"] as? String ?? "",
+                 e["description"] as? String ?? "", e["value"] as? String ?? ""]
+                    .contains { $0.localizedCaseInsensitiveContains(q) }
+            }
+        }
+        var retries = 0
+        while !contains(snap) && retries < 2 {
+            retries += 1
+            Thread.sleep(forTimeInterval: 0.25)
+            snap = snapshotObject(session: session, app: desc, a: snapArgs, forceFresh: true)
+        }
+    }
+    outcome.object["state"] = snap
+    _ = bundleId
+}
+
+// MARK: - Screenshot / zoom / wait
+
+func handleScreenshot(_ a: [String: Any]) throws -> ToolOutcome {
+    guard Screenshotter.hasPermission() else {
+        _ = Screenshotter.requestPermission()
+        if !Screenshotter.hasPermission() { throw Err.screenRecording() }
+        throw Err.screenRecording()
+    }
+    let maxDim = min(max(a.int("max_dimension") ?? a.int("max_width") ?? 1920, 200), 4096)
+    let format = (a.str("format") ?? "png").lowercased()
+    var img: CGImage
+    var meta: [String: Any]
+    if let wid = a.int("window_id") {
+        (img, meta) = try Screenshotter.captureWindow(windowID: UInt32(max(wid, 0)), maxDimension: maxDim)
+    } else if a["app"] != nil || a.int("pid") != nil {
+        let app = try resolveAppArg(a)
+        (img, meta) = try Screenshotter.captureAppWindow(pid: app.pid, maxDimension: maxDim)
+    } else {
+        (img, meta) = try Screenshotter.captureDisplay(index: a.int("display") ?? 0, maxDimension: maxDim)
+    }
+    if format == "jpeg" { img = Screenshotter.downscale(img, maxWidth: maxDim) ?? img }
+    let quality = min(max((a.double("quality") ?? 55) / 100.0, 0.05), 1.0)
+    guard let data = format == "jpeg" ? Screenshotter.encodeJPEG(img, quality: CGFloat(quality)) : Screenshotter.encodePNG(img) else {
+        throw ToolFailure("SCREENSHOT_FAILED", "Could not encode screenshot.")
+    }
+    meta["width_px"] = img.width
+    meta["height_px"] = img.height
+    meta["format"] = format
+    if let s = NSScreen.main { meta["main_screen_scale"] = s.backingScaleFactor }
+    if meta["target"] as? String == "display", let di = meta["display_index"] as? Int,
+       NSScreen.screens.indices.contains(di) {
+        let scr = NSScreen.screens[di]
+        meta["display_frame"] = ["x": scr.frame.origin.x, "y": scr.frame.origin.y, "w": scr.frame.width, "h": scr.frame.height]
+        meta["pixels_per_point"] = scr.backingScaleFactor
+        meta["mapping_note"] = "Screenshot pixels -> screen points: point = display_origin + pixel / pixels_per_point"
+    }
+    return ToolOutcome(object: [:], imageData: data,
+                       imageMime: format == "jpeg" ? "image/jpeg" : "image/png", imageMeta: meta)
+}
+
+func handleZoom(_ a: [String: Any]) throws -> ToolOutcome {
+    guard Screenshotter.hasPermission() else {
+        _ = Screenshotter.requestPermission()
+        throw Err.screenRecording()
+    }
+    guard let x0 = a.double("x0"), let y0 = a.double("y0"), let x1 = a.double("x1"), let y1 = a.double("y1") else {
+        throw Err.invalidParams("zoom needs numeric x0, y0, x1, y1 (points).")
+    }
+    let rect = CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
+    guard rect.width > 0, rect.height > 0 else { throw Err.invalidParams("zoom rect is empty.") }
+    var img = try Screenshotter.captureRect(rect)
+    let maxW = min(max(a.int("max_width") ?? 1400, 100), 4096)
+    if img.width > maxW { img = Screenshotter.downscale(img, maxWidth: maxW) ?? img }
+    let format = (a.str("format") ?? "png").lowercased()
+    guard let data = format == "jpeg" ? Screenshotter.encodeJPEG(img) : Screenshotter.encodePNG(img) else {
+        throw ToolFailure("SCREENSHOT_FAILED", "Could not encode zoom capture.")
+    }
+    return ToolOutcome(object: [:], imageData: data,
+                       imageMime: format == "jpeg" ? "image/jpeg" : "image/png",
+                       imageMeta: ["target": "rect", "rect": ["x": rect.origin.x, "y": rect.origin.y, "w": rect.width, "h": rect.height],
+                                   "width_px": img.width, "height_px": img.height, "format": format])
+}
+
+func handleWait(_ a: [String: Any]) -> ToolOutcome {
+    let seconds: Double
+    if let ms = a.int("ms") {
+        seconds = min(Double(ms) / 1000.0, 30.0)
+    } else {
+        seconds = min(max(a.double("seconds") ?? 1, 0), 30)
+    }
+    Thread.sleep(forTimeInterval: seconds)
+    return ToolOutcome(object: ["waited_seconds": seconds])
+}
+
+func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
+    guard let steps = a.arr("steps"), !steps.isEmpty else {
+        throw Err.invalidParams("run_steps needs a non-empty steps array of {tool, arguments}.")
+    }
+    guard steps.count <= 50 else { throw Err.invalidParams("run_steps is capped at 50 steps (got \(steps.count)).") }
+    let stopOnError = a.bool("stop_on_error", default: true)
+    let sessionId = a.str("session_id") ?? "default"
+    var results: [[String: Any]] = []
+    var completed = 0
+    for (i, raw) in steps.enumerated() {
+        guard let step = raw as? [String: Any], let tool = step.str("tool") else {
+            results.append(["index": i, "ok": false, "error_code": "INVALID_PARAMS"])
+            if stopOnError { break }
+            continue
+        }
+        var stepArgs = step.dict("arguments") ?? step.dict("args") ?? [:] // munim uses `args`; accept both
+        if stepArgs["session_id"] == nil { stepArgs["session_id"] = sessionId }
+        let t0 = Date()
+        do {
+            if tool == "run_steps" { throw ToolFailure("INVALID_PARAMS", "Nested run_steps is not allowed.") }
+            let outcome = try dispatchTool(tool, stepArgs)
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: true, ms: ms)
+            if mutatingTools.contains(tool) { clearSnapCache(serverState.session(sessionId)) }
+            var r: [String: Any] = ["index": i, "tool": tool, "ok": true, "result": outcome.object]
+            if outcome.imageData != nil {
+                r["result"] = ["image_omitted_in_run_steps": true, "meta": outcome.imageMeta]
+            }
+            results.append(r)
+            completed += 1
+        } catch let f as ToolFailure {
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: false, errorCode: f.code, ms: ms)
+            if mutatingTools.contains(tool) { clearSnapCache(serverState.session(sessionId)) }
+            results.append(["index": i, "tool": tool, "ok": false,
+                            "error_code": f.code, "error": f.message])
+            if stopOnError { break }
+        } catch {
+            results.append(["index": i, "tool": tool, "ok": false, "error_code": "INTERNAL",
+                            "error": "\(error)"])
+            if stopOnError { break }
+        }
+    }
+    var o: [String: Any] = ["results": results, "completed_steps": completed, "total_steps": steps.count]
+    let session = serverState.session(sessionId)
+    if a.bool("return_state"), session.lastPid > 0,
+       let rna = AppLifecycle.runningApp(pid: session.lastPid), completed > 0 {
+        var snapArgs: [String: Any] = ["max_elements": a["max_elements"] ?? 1000]
+        if let q = a.str("state_query") { snapArgs["query"] = q }
+        o["state"] = snapshotObject(session: session, app: AppLifecycle.describe(rna), a: snapArgs, forceFresh: true)
+    }
+    if session.generation > 0 { o["snapshot_id"] = session.snapshotId }
+    return ToolOutcome(object: o)
+}

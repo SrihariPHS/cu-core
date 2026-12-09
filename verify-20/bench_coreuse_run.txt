@@ -1,0 +1,35 @@
+[2026-12-09T14:31:49] START coreuse-only verify-20 driver (subagent B) server=/Users/srihari/.local/bin/coreuse only=all
+[2026-12-09T14:31:49] ADAPTATIONS: JSON elements AX-roles label=title|description|value; full=true+force_fresh for verify snapshots (default interactive-only excludes StaticText); click match needs app field; press_key chords cmd+q confirm; windows=len(windows); ImageCapture bundle fallback com.apple.Image_Capture if com.apple.ImageCapture fails.
+[2026-12-09T14:31:49] NOTE: prior subagent-A leftovers possible (Notes 'verify-20-note', blank Stickies); recorded in evidence, not silently passed.
+[2026-12-09T14:31:54] [Calculator] PASS wall=3402ms calls=12 retries=0 :: display shows 15 | display StaticText values=['7+8', '15'] windows=1
+[2026-12-09T14:31:59] [TextEdit] PASS wall=4815ms calls=14 retries=0 :: marker 'verify-20-ppvv' read back from fresh full snapshot | windows=1
+[2026-12-09T14:32:01] [Finder] PASS wall=915ms calls=5 retries=0 :: windows=4->4 hover_target=e23 AXButton 'Share' ok=True (Finder left running; coreuse hover exists)
+[2026-12-09T14:32:08] [Safari] PASS wall=7317ms calls=11 retries=0 :: page contains 'Example' after navigating to https://example.com (cmd+l+type+Return) | win=1
+[2026-12-09T14:32:12] [Terminal] PASS wall=3460ms calls=13 retries=0 :: protocol-level pass: AX cannot read terminal output; press/type/return all ok + snapshot windows>=1 | ctrl+c ok=True ({"vk":8,"key":"ctrl+c","snapshot_id":"34284-15","pressed":true,"pid":34284}) type ok=True ({"snapshot_
+[2026-12-09T14:32:17] [Calendar] PASS wall=4361ms calls=9 retries=0 :: Today e14 clicked ok=True; post-click snapshot ok=True windows=1
+[2026-12-09T14:32:21] [Clock] PASS wall=3736ms calls=9 retries=0 :: clicked e14 AXRadioButton 'World Clock'; post-click snapshot ok=True
+[2026-12-09T14:32:25] [Dictionary] PASS wall=3691ms calls=10 retries=0 :: apple content in non-search-field elements; e.g. ["AXRadioButton label='Apple' value=''", "AXTextField label='apple' value='apple'", "AXWebArea label='apple' value=''"] | win=1
+[2026-12-09T14:32:28] [System Settings] PASS wall=2035ms calls=6 retries=0 :: read-only: windows=1 snapshot ok; query Wi-Fi elems=; left running
+[2026-12-09T14:32:32] [Reminders] PASS wall=3713ms calls=10 retries=0 :: Today e54 AXButton clicked; post snapshot ok=True windows=1
+[2026-12-09T14:32:43] [Notes] FAIL wall=10765ms calls=27 retries=1 :: create/verify/delete incomplete title='verify-20-note' marker='verify-20-l4qi-marker' preexisting_title_from_prior_bench=True created+verified=True deleted=False (row=e28 clickok=True forwarddelete ok=True marker_gone=Fa
+[2026-12-09T14:32:50] [Stickies] FAIL wall=5914ms calls=27 retries=1 :: sticky flow incomplete marker='verify-20-rncx' typed+verified=True emptied=True via cmd+a+delete window closed=False via activate+cmd+w then close-button e18 ok=True ({"generation":41,"snapshot_id":"34571-41","button":"l
+[2026-12-09T14:32:56] [Weather] PASS wall=5897ms calls=9 retries=0 :: clicked e41 'Pemulwuy, My Location, Home, 32°, Severe weather, '; post snapshot ok=True windows=1
+[2026-12-09T14:33:02] [Stocks] PASS wall=5279ms calls=10 retries=0 :: no watchlist row/control present (recorded; elems=e0 AXWindow 'Stocks'; e1 AXGroup ''; e2 AXToolbar ''; e3 AXButton ''; e4 AXButton ''; e5 AXButton ''); snapshot-only verify; post snapshot ok=True windows=1
+[2026-12-09T14:33:08] [Maps] PASS wall=5599ms calls=10 retries=0 :: searched Sydney via set_value e50 + Return; Sydney outside search field: ["AXGenericElement 'Sydney'", "AXTextField 'Sydney'", "AXButton 'Sydney, NSW, Australia'"] | pre_search_sydney_outside_field=True windows=1
+[2026-12-09T14:33:30] [Mail] PASS wall=21004ms calls=8 retries=0 :: read-only; windows=1->2; no message row found; snapshot-only; nothing opened/sent
+[2026-12-09T14:33:38] [Contacts] PASS wall=6653ms calls=8 retries=0 :: no contact row present (recorded); snapshot-only verify; post snapshot ok=True windows=1
+[2026-12-09T14:33:43] [Preview] PASS wall=4636ms calls=9 retries=0 :: state call succeeded (objective criterion); windows=1 elems=25
+[2026-12-09T14:33:49] [Font Book] PASS wall=5131ms calls=9 retries=0 :: clicked font family control e23 AXCheckBox 'Show info pane'; post snapshot ok=True windows=1
+[2026-12-09T14:33:52] [Image Capture] FAIL wall=2307ms calls=10 retries=1 :: read-only snapshot ok=False windows=0; no permission dialog present; bundle_used=com.apple.Image_Capture
+[2026-12-09T14:33:52] DONE passed=17/20 wall=110630ms calls=226 med_state=139 med_click=102 med_launch=1500
+{
+ "passed": 17,
+ "apps_run": 20,
+ "total_wall_ms": 110630,
+ "total_tool_calls": 226,
+ "median_get_app_state_ms": 139,
+ "median_click_ms": 102,
+ "median_launch_app_ms": 1500,
+ "results": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-20/coreuse-results.json",
+ "log": "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-20/coreuse-log.txt"
+}

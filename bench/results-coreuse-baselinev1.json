@@ -1,0 +1,96 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "baseline",
+  "passed": "8/10",
+  "total_wall_ms": 24539,
+  "total_calls": 75,
+  "median_state_ms": 107,
+  "median_action_ms": 401,
+  "median_call_ms": 135,
+  "per_tool_median_ms": {
+   "launch_app": 1051,
+   "get_app_state": 107,
+   "click": 35,
+   "wait": 705,
+   "press_key": 31,
+   "set_value": 16,
+   "activate_app": 2,
+   "hover": 17,
+   "type_text": 44
+  },
+  "per_tool_calls": {
+   "launch_app": 9,
+   "get_app_state": 18,
+   "click": 6,
+   "wait": 22,
+   "press_key": 13,
+   "set_value": 2,
+   "activate_app": 2,
+   "hover": 1,
+   "type_text": 2
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15",
+    "wall_ms": 2263,
+    "calls": 13
+   },
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 3034,
+    "calls": 10
+   },
+   "finder": {
+    "passed": true,
+    "detail": "windows=2 hover=yes",
+    "wall_ms": 155,
+    "calls": 3
+   },
+   "safari": {
+    "passed": false,
+    "detail": "Example title/text not found",
+    "wall_ms": 6417,
+    "calls": 10
+   },
+   "terminal": {
+    "passed": true,
+    "detail": "windows=2 (output not AX-verifiable; protocol-level pass)",
+    "wall_ms": 2359,
+    "calls": 10
+   },
+   "calendar": {
+    "passed": true,
+    "detail": "Today clicked",
+    "wall_ms": 2435,
+    "calls": 6
+   },
+   "clock": {
+    "passed": false,
+    "detail": "FAIL AssertionError: click: {\"details\":{\"element_id\":\"e14\",\"role\":\"AXRadioButton\"},\"error\":\"TOGGLE_UNCHANGED\",\"message\":\"Pressed 'e14' but its toggle state did not change (1). Th",
+    "wall_ms": 2337,
+    "calls": 6
+   },
+   "dictionary": {
+    "passed": true,
+    "detail": "apple entry visible",
+    "wall_ms": 2531,
+    "calls": 9
+   },
+   "settings": {
+    "passed": true,
+    "detail": "windows=1 (read-only task)",
+    "wall_ms": 1206,
+    "calls": 3
+   },
+   "reminders": {
+    "passed": true,
+    "detail": "state ok windows=1",
+    "wall_ms": 1802,
+    "calls": 5
+   }
+  }
+ }
+]

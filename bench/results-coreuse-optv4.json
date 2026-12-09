@@ -1,0 +1,96 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "10/10",
+  "total_wall_ms": 23844,
+  "total_calls": 67,
+  "median_state_ms": 63,
+  "median_action_ms": 401,
+  "median_call_ms": 165,
+  "per_tool_median_ms": {
+   "launch_app": 1140,
+   "click": 104,
+   "press_key": 5,
+   "wait": 702,
+   "get_app_state": 63,
+   "set_value": 55,
+   "activate_app": 1,
+   "hover": 16,
+   "type_text": 6
+  },
+  "per_tool_calls": {
+   "launch_app": 9,
+   "click": 6,
+   "press_key": 11,
+   "wait": 22,
+   "get_app_state": 11,
+   "set_value": 4,
+   "activate_app": 2,
+   "hover": 1,
+   "type_text": 1
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15 (via return_state)",
+    "wall_ms": 2636,
+    "calls": 7
+   },
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 3347,
+    "calls": 12
+   },
+   "finder": {
+    "passed": true,
+    "detail": "windows=3 hover=yes",
+    "wall_ms": 147,
+    "calls": 3
+   },
+   "safari": {
+    "passed": true,
+    "detail": "example.com loaded (match+submit)",
+    "wall_ms": 5228,
+    "calls": 7
+   },
+   "terminal": {
+    "passed": true,
+    "detail": "windows=1 (output not AX-verifiable; protocol-level pass)",
+    "wall_ms": 2210,
+    "calls": 10
+   },
+   "calendar": {
+    "passed": true,
+    "detail": "Today clicked",
+    "wall_ms": 2490,
+    "calls": 6
+   },
+   "clock": {
+    "passed": true,
+    "detail": "World Clock activated",
+    "wall_ms": 2365,
+    "calls": 6
+   },
+   "dictionary": {
+    "passed": true,
+    "detail": "apple entry visible (match+submit)",
+    "wall_ms": 2627,
+    "calls": 8
+   },
+   "settings": {
+    "passed": true,
+    "detail": "windows=1 (read-only task)",
+    "wall_ms": 1158,
+    "calls": 3
+   },
+   "reminders": {
+    "passed": true,
+    "detail": "state ok windows=1",
+    "wall_ms": 1636,
+    "calls": 5
+   }
+  }
+ }
+]
