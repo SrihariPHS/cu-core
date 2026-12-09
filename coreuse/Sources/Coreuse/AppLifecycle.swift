@@ -220,12 +220,12 @@ enum AppLifecycle {
             throw Err.invalidParams("launch_app needs one of: bundle_id, name, path (or app).")
         }
         guard let appURL = url else { throw ToolFailure("APP_NOT_FOUND", "Could not resolve app URL.") }
+        // Launching is observation-adjacent (opens a window; no content is
+        // mutated): deny-listed apps may be launched and read, but every
+        // mutating tool on them stays gated. (Re-audit v3 regression: the
+        // launch gate made read-only Settings tasks impossible.)
         let resolvedBid = Bundle(url: appURL)?.bundleIdentifier
-        if Safety.isDenied(bundleId: resolvedBid), !allowDenied {
-            throw ToolFailure("SAFETY_DENIED_APP",
-                "Refusing to launch denied app '\(resolvedBid ?? "?")' (deny-list). Pass allow_denied_app=true to override (audited).",
-                details: ["bundle_id": resolvedBid ?? NSNull()])
-        }
+        _ = allowDenied // retained for call compatibility; launch itself is not gated
 
         // Already running? (match by bundle id of the resolved URL)
         if let bid = resolvedBid,

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate BENCHMARKS.md + charts. Primary data: verify-v2 (coreuse vs
-agent-desktop re-audit after speed fixes). Historical proper 3-way totals
-from verify-final/ are summarized compactly. Run from repo root."""
+"""Generate BENCHMARKS.md + charts. Primary data: verify-v2 re-audit
+(coreuse vs agent-desktop, proper warm protocol). Aside proper-test
+totals from verify-final/ kept as historical context. Run from repo root."""
 import json, os
 import matplotlib
 matplotlib.use("Agg")
@@ -15,6 +15,16 @@ C_COREUSE = "#7C5CFC"; C_ASIDE = "#9AA3AD"; C_AGENT = "#2E9BD6"
 def load(p):
     with open(os.path.join(ROOT, p)) as f: return json.load(f)
 
+def apps_map(d):
+    a = d["apps"]
+    return {x["name"]: x for x in a} if isinstance(a, list) else a
+
+def med(d, *keys):
+    m = d.get("medians", {})
+    for k in keys:
+        if k in m: return m[k]
+    return None
+
 def grouped(apps, series, labels, colors, title, fname, ylabel="seconds", log=False):
     n = len(series); w = 0.8 / n
     fig, ax = plt.subplots(figsize=(11, 4.4))
@@ -26,31 +36,9 @@ def grouped(apps, series, labels, colors, title, fname, ylabel="seconds", log=Fa
     ax.grid(axis="y", alpha=0.25); ax.legend(frameon=False, fontsize=9)
     plt.tight_layout(); plt.savefig(os.path.join(ASSETS, fname), dpi=170); plt.close()
 
-def apps_map(d):
-    a = d["apps"]
-    return {x["name"]: x for x in a} if isinstance(a, list) else a
-
-def med(d, *keys):
-    m = d.get("medians", {})
-    for k in keys:
-        if k in m: return m[k]
-    return None
-
-def micro_med(d, *subs_list):
-    m = d.get("micro")
-    # dict form (coreuse/aside proper): keyed by micro name
-    if isinstance(m, dict):
-        for k, v in m.items():
-            if any(all(s in k for s in subs) for subs in subs_list):
-                return v.get("median_ms", v.get("median"))
-    elif isinstance(m, list):
-        for x in m:
-            if any(all(s in x.get("name", "") for s in subs) for subs in subs_list):
-                return x.get("median_ms", x.get("median"))
-    return None
-
 core2 = load("verify-v2/coreuse-results.json")
 agent2 = load("verify-v2/agentdesktop-results.json")
+aside_hist = load("verify-final/aside-results.json")
 C2, G2 = apps_map(core2), apps_map(agent2)
 apps = list(C2.keys())
 grouped(apps,
@@ -70,7 +58,19 @@ grouped([c[0] for c in cats],
         "Median latency by operation — re-audit v2 (log scale)", "medians-v2.png", ylabel="ms", log=True)
 
 tc2, tg2 = core2["totals"], agent2["totals"]
-aside_hist = load("verify-final/aside-results.json")["totals"]
+ta = aside_hist["totals"]
+
+def micro_med(d, *subs_list):
+    m = d.get("micro")
+    if isinstance(m, dict):
+        for k, v in m.items():
+            if any(all(s in k for s in subs) for subs in subs_list):
+                return v.get("median_ms", v.get("median"))
+    elif isinstance(m, list):
+        for x in m:
+            if any(all(s in x.get("name", "") for s in subs) for subs in subs_list):
+                return x.get("median_ms", x.get("median"))
+    return None
 
 micro_spec = [
     ("snapshot Calculator (default)", [("get_app_state_calculator",)], [("desktop_snapshot",)]),
@@ -92,26 +92,24 @@ rows = "\n".join(
 md = f"""# Benchmarks — coreuse vs agent-desktop (aside historical)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
-Primary evidence: the re-audit after coreuse's speed fixes ([`verify-v2/`](verify-v2/)) —
-strictly sequential subagents, warm-up pass discarded, fresh restart, recorded pass,
-7-rep micro-medians, every >5s call investigated. Earlier suites are retained as raw
-evidence ([`verify-final/`](verify-final/), [`verify-20/`](verify-20/), [`bench/`](bench/))
-but superseded below.
+Primary evidence: re-audit v2 ([`verify-v2/`](verify-v2/)) — warm-up pass discarded, fresh
+restart, recorded pass, 7-rep micro-medians, every >5s call investigated and classified.
+Aside proper-test totals are retained as historical context ([`verify-final/`](verify-final/)).
 
 ## Headline (re-audit v2, same 10 tasks for both servers)
 
 | Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
 |---|---|---|---|---|---|---|
-| **coreuse 1.0.0** | **10/10** | {ms(tc2['total_wall_ms_apps_sum'])} | **{tc2['total_calls']}** | **{med(core2,'snapshot','get_app_state')}ms** | **{med(core2,'click')}ms** | {med(core2,'launch_app')}ms |
-| agent-desktop 1.4.0 | 9/10 | **{ms(tg2['total_wall_ms'])}** | **{tg2['total_calls']}** | {med(agent2,'snapshot','desktop_snapshot')}ms | {med(agent2,'click','desktop_click')}ms | **{med(agent2,'launch','desktop_launch')}ms** |
+| **coreuse 1.0.0** | **10/10** | {ms(tc2['total_wall_ms_apps_sum'])} | **{tc2['total_calls']}** | **{med(core2,'get_app_state','snapshot')}ms** | **{med(core2,'click')}ms** | {med(core2,'launch_app')}ms |
+| agent-desktop 1.4.0 | 9/10 | **{ms(tg2['total_wall_ms'])}** | {tg2['total_calls']} | {med(agent2,'snapshot','desktop_snapshot')}ms | {med(agent2,'click','desktop_click')}ms | **{med(agent2,'launch','desktop_launch')}ms** |
 
 Coreuse is the only server passing everything (agent-desktop's Reminders Today click is
 `POLICY_DENIED` headless) and wins the snapshot→act loop medians; agent-desktop wins total
 wall and launch (its launches return at first window; coreuse cold launches under load
 ran hotter in this run — see caveats). Full verdict: [`verify-v2/VERDICT_V2.md`](verify-v2/VERDICT_V2.md).
 
-Historical aside (munim) proper-test totals, for context: 9/10 · {ms(aside_hist['total_wall_ms'])} ·
-{aside_hist['total_calls']} calls — its total is dominated by five reproducible 26–29s
+Historical aside (munim) proper-test totals, for context: {ta['pass_count']}/10 · {ms(ta['total_wall_ms'])} ·
+{ta['total_calls']} calls — its total is dominated by five reproducible 26–29s
 first-launch-per-app server-internal waits (already-running retries: 18–47ms); steady-state
 primitives are fast (snapshot 40ms, press 11ms). Aside was dropped from re-audit scope at
 the maintainer's request. Raw data: [`verify-final/`](verify-final/).
@@ -181,7 +179,7 @@ frontmost-restore guard) and verified locally: `cmd+n` behind Finder now returns
 - **Drivers differ where a server lacks a capability** (agent-desktop batch fallbacks for
   background chords, coreuse force-fresh read-backs): per-app walls are end-to-end task
   outcomes including those fallbacks. Call counts are not like-for-like where
-  batch/match features exist (identical totals here: 64 vs 64).
+  batch/match features exist (identical totals here: 64 vs 64 in re-audit v2).
 - **Terminal is protocol-level** (snapshot windows≥1; coreuse additionally query-matches
   scrollback text).
 - Background-audit pass = task objective met **and** zero frontmost steals in the app's

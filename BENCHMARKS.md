@@ -1,18 +1,16 @@
 # Benchmarks — coreuse vs agent-desktop (aside historical)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
-Primary evidence: the re-audit after coreuse's speed fixes ([`verify-v2/`](verify-v2/)) —
-strictly sequential subagents, warm-up pass discarded, fresh restart, recorded pass,
-7-rep micro-medians, every >5s call investigated. Earlier suites are retained as raw
-evidence ([`verify-final/`](verify-final/), [`verify-20/`](verify-20/), [`bench/`](bench/))
-but superseded below.
+Primary evidence: re-audit v2 ([`verify-v2/`](verify-v2/)) — warm-up pass discarded, fresh
+restart, recorded pass, 7-rep micro-medians, every >5s call investigated and classified.
+Aside proper-test totals are retained as historical context ([`verify-final/`](verify-final/)).
 
 ## Headline (re-audit v2, same 10 tasks for both servers)
 
 | Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
 |---|---|---|---|---|---|---|
 | **coreuse 1.0.0** | **10/10** | 69.5s | **64** | **58.17ms** | **241.59ms** | 2777.04ms |
-| agent-desktop 1.4.0 | 9/10 | **46.9s** | **64** | 394.6ms | 265.8ms | **793.3ms** |
+| agent-desktop 1.4.0 | 9/10 | **46.9s** | 64 | 394.6ms | 265.8ms | **793.3ms** |
 
 Coreuse is the only server passing everything (agent-desktop's Reminders Today click is
 `POLICY_DENIED` headless) and wins the snapshot→act loop medians; agent-desktop wins total
@@ -103,7 +101,7 @@ frontmost-restore guard) and verified locally: `cmd+n` behind Finder now returns
 - **Drivers differ where a server lacks a capability** (agent-desktop batch fallbacks for
   background chords, coreuse force-fresh read-backs): per-app walls are end-to-end task
   outcomes including those fallbacks. Call counts are not like-for-like where
-  batch/match features exist (identical totals here: 64 vs 64).
+  batch/match features exist (identical totals here: 64 vs 64 in re-audit v2).
 - **Terminal is protocol-level** (snapshot windows≥1; coreuse additionally query-matches
   scrollback text).
 - Background-audit pass = task objective met **and** zero frontmost steals in the app's
