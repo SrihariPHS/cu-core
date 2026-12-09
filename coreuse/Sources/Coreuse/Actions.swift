@@ -121,6 +121,10 @@ func pollValueMatchesExpected(_ el: AXUIElement, expected: String, before: Strin
     }
     return (false, last)
 }
+/// 200-char excerpt for failure details (diagnostics, not verification).
+func verificationExcerpt(_ s: String) -> String {
+    s.count > 200 ? String(s.prefix(200)) : s
+}
 enum InsertedRangeClear { case cleared, nothingToClear, notIdentifiable }
 /// Clear ONLY the pure-insertion range identifiable from before/after:
 /// common prefix + common suffix must reconstruct `before` exactly when
@@ -1177,20 +1181,23 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
                 verified = true
             } else {
                 // Wrong/missing chars (e.g. "hi" -> "gi") must not pass on
-                // any-change grounds: clear only a safely identifiable
-                // inserted range, then retry ONCE via the other tier
-                // (AX insert); still wrong => honest EVENT_NOT_DELIVERED.
+                // any-change grounds: retry ONLY when clearInsertedRange
+                // provably reconstructs the before-value (pure insertion,
+                // clear verified by readback). Append-only fields
+                // (Terminal/shell scrollback) never reconstruct that way:
+                // do NOT retype into them — fail honestly with excerpts.
                 guard let before = beforeVal, let actual = first.actual else {
-                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing could not be verified against the expected text (no readable before/after value to identify any wrong insertion safely); refusing to claim success.", details: ["expected_chars": text.count])
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing could not be verified against the expected text (no readable before/after value to identify any wrong insertion safely); refusing to claim success.", details: ["expected_chars": text.count, "before_excerpt": beforeVal.map { verificationExcerpt($0) } ?? "<unreadable>", "after_excerpt": first.actual.map { verificationExcerpt($0) } ?? "<unreadable>"])
                 }
                 let clearResult = clearInsertedRange(insertTarget, pid: pid, before: before, current: actual)
                 guard clearResult == .cleared || clearResult == .nothingToClear else {
-                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing landed wrong text and the inserted range could not be safely identified/cleared for a retry; refusing to claim success or compound the error.", details: ["expected_chars": text.count, "actual_chars": actual.count])
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not verify against the expected text and the inserted range does not provably reconstruct the before-value (append-only field or non-pure insertion); not retyping into this field and refusing to claim success.", details: ["expected_chars": text.count, "delta_chars": actual.count - before.count, "before_chars": before.count, "after_chars": actual.count, "before_excerpt": verificationExcerpt(before), "after_excerpt": verificationExcerpt(actual)])
                 }
                 _ = tryAXInsert(insertTarget, text)
                 let retry = pollValueMatchesExpected(insertTarget, expected: text, before: before)
                 guard retry.matched else {
-                    throw ToolFailure("EVENT_NOT_DELIVERED", "Typing did not land the expected text: key-window attempt mismatched, the inserted range was cleared, and the AX-insert retry also mismatched after 800ms. Refusing to claim success.", details: ["expected_chars": text.count, "actual_chars": retry.actual?.count ?? -1])
+                    let retryDelta = (retry.actual.map { $0.count } ?? before.count) - before.count
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Typing did not land the expected text: key-window attempt mismatched, the inserted range was cleared, and the AX-insert retry also mismatched after 800ms. Refusing to claim success.", details: ["expected_chars": text.count, "delta_chars": retryDelta, "before_chars": before.count, "after_chars": retry.actual.map { $0.count } ?? -1, "before_excerpt": verificationExcerpt(before), "after_excerpt": retry.actual.map { verificationExcerpt($0) } ?? "<unreadable>"])
                 }
                 verified = true
                 via = "ax-insert-retry"
