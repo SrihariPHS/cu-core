@@ -471,20 +471,45 @@ func handleScroll(_ a: [String: Any]) throws -> ToolOutcome {
     return outcome
 }
 
+/// Parse a leading number from a spoken slider value ("15 minutes",
+/// "1 second", "0 hours", "50%") or a plain numeric string. Commas inside
+/// the digit run are thousands separators and are skipped.
+func parseLeadingNumber(_ s: String) -> Double? {
+    let t = s.trimmingCharacters(in: .whitespaces)
+    var i = t.startIndex
+    var out = ""
+    if i < t.endIndex, t[i] == "-" || t[i] == "+" { out.append(t[i]); i = t.index(after: i) }
+    var seenDigit = false
+    var seenDot = false
+    while i < t.endIndex {
+        let ch = t[i]
+        if ch.isNumber { out.append(ch); seenDigit = true }
+        else if ch == "," && seenDigit { /* thousands separator: skip */ }
+        else if ch == "." && !seenDot { out.append(ch); seenDot = true }
+        else { break }
+        i = t.index(after: i)
+    }
+    guard seenDigit, let v = Double(out) else { return nil }
+    return v
+}
 func sliderDoubleValue(_ raw: Any) -> Double? {
     if CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID() { return nil }
     if let n = raw as? NSNumber { return n.doubleValue }
-    if let s = raw as? String { return Double(s.trimmingCharacters(in: .whitespaces)) }
+    if let s = raw as? String { return parseLeadingNumber(s) }
     return nil
 }
 func sliderNumericAttr(_ el: AXUIElement, _ attr: String) -> Double? {
     guard let v = AX.copyAttr(el, attr) else { return nil }
     if CFGetTypeID(v) == CFBooleanGetTypeID() { return nil }
     if let n = v as? NSNumber { return n.doubleValue }
-    if let s = v as? String { return Double(s) }
+    if let s = v as? String { return parseLeadingNumber(s) }
     return nil
 }
-func sliderReadback(_ el: AXUIElement) -> Double? { sliderNumericAttr(el, kAXValueAttribute) }
+func sliderReadback(_ el: AXUIElement) -> Double? {
+    if let v = sliderNumericAttr(el, kAXValueAttribute as String) { return v }
+    if let desc = AX.str(el, "AXValueDescription") { return parseLeadingNumber(desc) }
+    return nil
+}
 /// AXSlider set: proper numeric (NSNumber) AXValue set, poll readback up
 /// to ~400ms; if the app ignores it (e.g. Clock timers), focus and send
 /// arrow-key steps via pressOneKey, re-reading/recomputing the delta every
@@ -492,18 +517,28 @@ func sliderReadback(_ el: AXUIElement) -> Double? { sliderNumericAttr(el, kAXVal
 func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
     let tolerance = 0.000001
     func matches(_ v: Double?) -> Bool { v.map { abs($0 - target) <= tolerance } ?? false }
+    var degenerateRange = false
     func failureDetails(final: Double?, steps: Int) -> [String: Any] {
-        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps]
+        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps, "degenerate_range": degenerateRange]
         if let final { d["final_value"] = final } else { d["final_value"] = NSNull() }
         return d
     }
-    if let lo = sliderNumericAttr(el, kAXMinValueAttribute), let hi = sliderNumericAttr(el, kAXMaxValueAttribute), target < lo || target > hi {
+    let lo = sliderNumericAttr(el, kAXMinValueAttribute)
+    let hi = sliderNumericAttr(el, kAXMaxValueAttribute)
+    if let lo, let hi, hi > lo, target < lo || target > hi {
         throw ToolFailure("ACTION_UNSUPPORTED", "Slider value \(target) is outside its range [\(lo), \(hi)]; refusing to set (no clamping).", details: failureDetails(final: sliderReadback(el), steps: 0))
     }
-    _ = AX.setAttr(el, kAXValueAttribute, NSNumber(value: target) as CFTypeRef)
-    for _ in 0..<8 {
-        Thread.sleep(forTimeInterval: 0.05)
-        if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
+    // Clock-class sliders report a degenerate range (min == max == 0)
+    // while the real value is a spoken string ("15 minutes"): the range
+    // is meaningless there — do not reject, skip the numeric AX set, and
+    // go straight to the focused arrow-key path below.
+    if let lo, let hi, hi <= lo { degenerateRange = true }
+    if !degenerateRange {
+        _ = AX.setAttr(el, kAXValueAttribute, NSNumber(value: target) as CFTypeRef)
+        for _ in 0..<8 {
+            Thread.sleep(forTimeInterval: 0.05)
+            if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
+        }
     }
     _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
     let frame = AX.frame(el) ?? meta.frame
