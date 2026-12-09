@@ -949,25 +949,15 @@ func setSliderValueCore(_ el: AXUIElement, eid: String, meta: ElementMeta, targe
     if hasIncAction || hasDecAction {
         let incStartStep = steps
         var noAXProgress = 0
-        // Focus-verify before ANY increment: candidate-9 shows Clock-class
-        // wells route AXIncrement to the focused well (increments performed
-        // on the seconds element moved minutes while seconds readback
-        // stayed 0; our AX.perform targets only the given element). Never
-        // perform increments on an unverified-focus element — skip the
-        // tier (0 steps) and let later mechanisms fail honestly instead
-        // of moving the wrong well.
-        let incFocusOk = sliderIsStrictlyFocused(el, pid: meta.pid) || focusSlider(el, meta: meta) || sliderIsFocused(el, pid: meta.pid)
-        var incRefocused = false
-        if incFocusOk {
+        // Ungated increments (round 17): every focus gate (strict in
+        // cand13, lenient in cand14 after focus drifted to a sibling)
+        // blocked minutes increments that were exact ungated in cand8.
+        // Safety is the wrapper's global verification+rollback: if
+        // increments land on a sibling well it is rolled back and the
+        // call fails honest — never success with corrupted siblings.
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
             if matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
-            if !sliderIsFocused(el, pid: meta.pid) {
-                if incRefocused { break }
-                incRefocused = true
-                _ = focusSlider(el, meta: meta)
-                if !sliderIsFocused(el, pid: meta.pid) { break }
-            }
             let increment = target > cur
             guard increment ? hasIncAction : hasDecAction else { break }
             guard AX.perform(el, increment ? "AXIncrement" : "AXDecrement") == .success else { break }
@@ -988,7 +978,6 @@ func setSliderValueCore(_ el: AXUIElement, eid: String, meta: ElementMeta, targe
                 noAXProgress += 1
                 if noAXProgress >= 2 { break }
             }
-        }
         }
         if let cur = sliderReadback(el), matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
         mechanismSteps["ax-increment-decrement"] = steps - incStartStep
