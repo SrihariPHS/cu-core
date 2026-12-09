@@ -698,6 +698,71 @@ func postPlainKeyEvent(vk: UInt16, flags: CGEventFlags, pid: pid_t) -> Bool {
 func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
     postPlainKeyEvent(vk: vk, flags: [], pid: pid)
 }
+/// HID-source events for the slider ACTIVATION tier ONLY (round 15):
+/// CGEventSource with hidSystemState, monotonically stamped
+/// mach_absolute_time timestamps, and click-state/pressure/delta
+/// fields — the fidelity profile of a real HID drag. Default-source,
+/// zero-timestamp pid-stamped sequences are ignored by SwiftUI wells
+/// (candidate-12: all tiers ran, wells unmoved). Global click/drag
+/// behavior is deliberately unchanged.
+func postHIDEvent(_ ev: CGEvent, pid: pid_t, window: UInt32?) {
+    ev.timestamp = mach_absolute_time()
+    if let window, window > 0 {
+        ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
+        ev.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
+    }
+    ev.postToPid(pid)
+}
+@discardableResult
+func postHIDArrowKey(vk: UInt16, pid: pid_t) -> Bool {
+    guard let source = CGEventSource(stateID: .hidSystemState),
+          let d = CGEvent(keyboardEventSource: source, virtualKey: vk, keyDown: true),
+          let u = CGEvent(keyboardEventSource: source, virtualKey: vk, keyDown: false) else {
+        return postPlainKeyEvent(vk: vk, flags: [], pid: pid)
+    }
+    postHIDEvent(d, pid: pid, window: nil)
+    Thread.sleep(forTimeInterval: 0.003)
+    postHIDEvent(u, pid: pid, window: nil)
+    return true
+}
+func hidSliderDrag(from: CGPoint, to: CGPoint, pid: pid_t, window: UInt32?) {
+    guard let source = CGEventSource(stateID: .hidSystemState) else {
+        EventPoster.drag(from: from, to: to, pid: pid, window: window)
+        return
+    }
+    func mouseEv(_ type: CGEventType, at pt: CGPoint) -> CGEvent? {
+        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)
+    }
+    if let m = mouseEv(.mouseMoved, at: from) {
+        postHIDEvent(m, pid: pid, window: window)
+        Thread.sleep(forTimeInterval: 0.012)
+    }
+    if let d = mouseEv(.leftMouseDown, at: from) {
+        d.setIntegerValueField(.mouseEventClickState, value: 1)
+        d.setDoubleValueField(.mouseEventPressure, value: 1.0)
+        postHIDEvent(d, pid: pid, window: window)
+        Thread.sleep(forTimeInterval: 0.012)
+    }
+    let steps = 12
+    var prev = from
+    for i in 1...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        let pt = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+        if let m = mouseEv(.leftMouseDragged, at: pt) {
+            m.setIntegerValueField(.mouseEventDeltaX, value: Int64((pt.x - prev.x).rounded()))
+            m.setIntegerValueField(.mouseEventDeltaY, value: Int64((pt.y - prev.y).rounded()))
+            m.setDoubleValueField(.mouseEventPressure, value: 1.0)
+            postHIDEvent(m, pid: pid, window: window)
+        }
+        prev = pt
+        Thread.sleep(forTimeInterval: 0.025)
+    }
+    if let u = mouseEv(.leftMouseUp, at: to) {
+        u.setIntegerValueField(.mouseEventClickState, value: 1)
+        u.setDoubleValueField(.mouseEventPressure, value: 0)
+        postHIDEvent(u, pid: pid, window: window)
+    }
+}
 /// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
 /// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
 /// actions; center-click focus (verified) + key-window stamped arrows;
@@ -1142,6 +1207,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     }
                 }
                 var reachedValue: Double? = nil
+                var activateDragReached = false
                 if clickFocused {
                     var actAxis = horizontalPrimary ? 0 : 1
                     var actSwitched = false
@@ -1158,7 +1224,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                         }
                         let mapping = axes[actAxis]
                         let increment = target > cur
-                        guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
+                        guard postHIDArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
                         steps += 1
                         var changed = false
                         var newVal = cur
@@ -1219,8 +1285,8 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     var noActDragProgress = 0
                     while steps < maxSteps {
                         guard let cur = sliderReadback(el) else { break }
-                        if matches(cur) { reachedValue = cur; break }
-                        EventPoster.drag(from: actPointForValue(cur), to: actPointForValue(target), pid: meta.pid, window: winA)
+                        if matches(cur) { reachedValue = cur; activateDragReached = true; break }
+                        hidSliderDrag(from: actPointForValue(cur), to: actPointForValue(target), pid: meta.pid, window: winA)
                         steps += 1
                         var changed = false
                         var newVal = cur
@@ -1231,7 +1297,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                                 if abs(n - cur) > tolerance { changed = true; break }
                             }
                         }
-                        if matches(newVal) { reachedValue = newVal; break }
+                        if matches(newVal) { reachedValue = newVal; activateDragReached = true; break }
                         if changed {
                             noActDragProgress = 0
                         } else {
@@ -1280,7 +1346,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 restorePreviousFrontmost()
                 mechanismSteps["activate-fallback"] = steps - actStartStep
                 if let reachedValue {
-                    return ("slider-activate-fallback", steps, reachedValue, activationFronted, activationRestored)
+                    return (activateDragReached ? "slider-activate-drag-hid" : "slider-activate-fallback", steps, reachedValue, activationFronted, activationRestored)
                 }
                 if let cur = sliderReadback(el), matches(cur) {
                     return ("slider-activate-fallback", steps, cur, activationFronted, activationRestored)
