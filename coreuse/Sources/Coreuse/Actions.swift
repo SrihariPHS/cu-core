@@ -93,31 +93,36 @@ func strippedOccurrences(_ haystack: String, needle: String) -> Int {
 /// already contained the expected text (e.g. the same command earlier
 /// in scrollback), a NEW occurrence must appear, so a dropped/garbled
 /// keystroke ("hi" -> "gi", no new "hi") still fails.
-func typingLanded(before: String?, current: String, expected: String) -> Bool {
-    let want = strippedForVerification(expected)
+func typingLanded(beforeRaw: String?, beforeStripped: String?, want: String, current: String) -> Bool {
     if want.isEmpty { return true }
     let curS = strippedForVerification(current)
     guard curS.contains(want) else { return false }
-    guard let before else { return true }
-    if current == before { return false }
-    let beforeS = strippedForVerification(before)
-    if beforeS.contains(want) {
-        return strippedOccurrences(curS, needle: want) > strippedOccurrences(beforeS, needle: want)
+    guard let beforeRaw else { return true }
+    if current == beforeRaw { return false }
+    if let beforeStripped, beforeStripped.contains(want) {
+        return strippedOccurrences(curS, needle: want) > strippedOccurrences(beforeStripped, needle: want)
     }
     return true
 }
-/// Poll the FULL 800ms window (8 x 100ms) before judging a mismatch:
-/// partial echoes ("h" then "i" across reads) must get the whole window
-/// to assemble. Unlike pollValueLanded, ANY change is not enough.
+/// Poll up to the FULL 800ms window before judging a mismatch: partial
+/// echoes ("h" then "i" across reads) must get the whole window to
+/// assemble. Unlike pollValueLanded, ANY change is not enough.
+/// Schedule (round-13b): immediate first poll, then backoff — success
+/// exits on the first poll after landing (typically poll 1-2) instead
+/// of paying a fixed 100ms before the first check. Each poll is a
+/// single-element AX.valueString read (no snapshot walk). Stripped
+/// expected/before strings are computed once, not per poll.
 func pollValueMatchesExpected(_ el: AXUIElement, expected: String, before: String?) -> (matched: Bool, actual: String?) {
-    if strippedForVerification(expected).isEmpty { return (true, AX.valueString(el)) }
+    let want = strippedForVerification(expected)
+    if want.isEmpty { return (true, AX.valueString(el)) }
+    let beforeStripped = before.map { strippedForVerification($0) }
     var last: String? = nil
-    for _ in 0..<8 {
-        Thread.sleep(forTimeInterval: 0.1)
+    for delay in [0.0, 0.03, 0.07, 0.12, 0.18, 0.20, 0.20] {
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         let cur = AX.valueString(el)
         last = cur
         guard let cur else { continue }
-        if typingLanded(before: before, current: cur, expected: expected) { return (true, cur) }
+        if typingLanded(beforeRaw: before, beforeStripped: beforeStripped, want: want, current: cur) { return (true, cur) }
     }
     return (false, last)
 }
