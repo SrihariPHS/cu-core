@@ -92,6 +92,30 @@ list_apps → get_app_state(app) → act by eXX id → get_app_state (verify)   
 - Errors are data: tool failures return `isError:true` content with a machine
   code (`ELEMENT_STALE`, `SAFETY_DENIED_APP`, `PERMISSION_*`, …), never a crash.
 
+## Background operation
+
+coreuse is background-first (the `background-operation` PR): the frontmost
+app never changes unless you call `activate_app` or pass `activate:true`.
+
+- AX actions (`AXPress`, `AXValue`, `AXClose`, row selection) run on
+  background apps directly.
+- Shortcuts route through the app's **own menu items** (found by walking its
+  menu bar by key-equivalent); Return/Escape use the focused element's
+  confirm/cancel actions.
+- Typing tries **AX caret insertion** first (verified by readback), then real
+  keystrokes stamped with the target window number inside a
+  **focus-without-raise window-key session** (SkyLight window-server records,
+  the yabai/cu-core technique): the target window becomes key, the user's
+  app stays in front, and key focus is handed back afterwards.
+- Mouse events are window-stamped (`CGEventPostToPid` + window-under-pointer
+  fields) so coordinate clicks land on the target window behind others.
+- `close_window` verifies the window actually disappeared before reporting
+  success — presses ignored in the background are honest errors, not false
+  successes.
+
+Independent background audits (20 apps, frontmost-invariance asserted per
+call) live in `../verify-bg20/` once complete.
+
 ## Safety
 
 Server-enforced (a prompt-injected client must not bypass):
