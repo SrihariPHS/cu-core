@@ -307,6 +307,14 @@ settle; drag-destination deny check; screenshot/zoom deny gate; AXFrontmost
 tier-3 restore; deterministic DFS snapshot ids + generation-pinned lookups;
 click no-effect escalation (bounded, toggle-safe).
 
+**Speed-fix loop (rounds 21-25, after the soak):** click fingerprint checks were
+staged to a 0 ms first read (common-case added latency ~0-5 ms) and typing moved to
+chunked stamped-vk transactions with per-chunk verification, in-order fallback and
+suffix-new-landing acceptance. Independent review #3 on the candidate build and the
+installed run both pass 10/10 with micro medians under target (click <=15 ms,
+type <=50 ms); exact numbers, n, loads and binary shas in
+[`verify-overnight/speed-loop-summary.json`](verify-overnight/speed-loop-summary.json).
+
 **Known platform limitations (measured, both servers):** macOS Clock's
 SwiftUI slider wells and WhatsApp's Electron chat-list rows ignore synthetic
 pid-targeted events (AX sets, increments, stamped/plain keys, drags — even

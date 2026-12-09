@@ -1,0 +1,92 @@
+{
+ "generated_from": [
+  "verifier-mini/independent-review3/coreuse-results.json",
+  "verifier-mini/installed-driver1/coreuse-results.json"
+ ],
+ "review3": {
+  "binary_sha256": "48cafaaa6368350c52e394f92d01e5d21b70a7266c68521e310bc9b31c12e852",
+  "pass": 10,
+  "wall_ms": 50614.14,
+  "calls": 64,
+  "load": [
+   [
+    49.42,
+    46.34,
+    46.21
+   ],
+   [
+    50.39,
+    47.41,
+    46.66
+   ],
+   [
+    55.04,
+    48.5,
+    47.05
+   ]
+  ],
+  "medians": {
+   "launch_app": 473.61,
+   "get_app_state": 35.55,
+   "click": 156.57,
+   "press_key": 56.76,
+   "set_value": 36.32,
+   "type_text": 53.06
+  },
+  "micro_click": {
+   "median_ms": 7.57,
+   "min_ms": 4.33,
+   "max_ms": 27.91,
+   "ok": 7
+  },
+  "micro_type": {
+   "median_ms": 35.65,
+   "min_ms": 33.92,
+   "max_ms": 37.8,
+   "ok": 7
+  }
+ },
+ "installed": {
+  "binary_sha256": "c076c3db8bce39656e8475dcb1404a467353e96d0cc91ce16f57d5f7715f6d66",
+  "pass": 10,
+  "wall_ms": 49895.91,
+  "calls": 64,
+  "load": [
+   [
+    56.65,
+    39.27,
+    39.98
+   ],
+   [
+    96.29,
+    55.41,
+    46.04
+   ],
+   [
+    91.07,
+    56.35,
+    46.54
+   ]
+  ],
+  "medians": {
+   "launch_app": 523.57,
+   "get_app_state": 35.86,
+   "click": 151.91,
+   "press_key": 6.52,
+   "set_value": 44.86,
+   "type_text": 53.94
+  },
+  "micro_click": {
+   "median_ms": 15.35,
+   "min_ms": 4.09,
+   "max_ms": 81.42,
+   "ok": 7
+  },
+  "micro_type": {
+   "median_ms": 39.52,
+   "min_ms": 34.63,
+   "max_ms": 43.29,
+   "ok": 7
+  }
+ }
+}
