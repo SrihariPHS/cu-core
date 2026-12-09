@@ -537,8 +537,11 @@ func sliderIsFocused(_ el: AXUIElement, pid: pid_t) -> Bool {
     return false
 }
 /// Focus the exact slider and verify it stuck before any arrow key is
-/// pressed: AXFocused first (polled), then the click-element events path
-/// at the live center inside a key-window session as fallback.
+/// pressed: center-click focus first (the existing events click path at
+/// the live center inside a key-window session — custom wells focus on
+/// real clicks, not AXFocused), then AXFocused as a secondary attempt.
+/// The click may move the value toward the center; callers recompute
+/// the delta from readback afterwards, so that is accounted for.
 func focusSlider(_ el: AXUIElement, meta: ElementMeta) -> Bool {
     func axFocusVerified() -> Bool {
         for _ in 0..<4 {
@@ -548,19 +551,37 @@ func focusSlider(_ el: AXUIElement, meta: ElementMeta) -> Bool {
         }
         return false
     }
-    if axFocusVerified() { return true }
-    guard let c = liveCenter(el, meta: meta) else { return false }
-    let wid = Background.windowID(of: el)
-    let win = wid > 0 ? wid : Background.windowAt(c, meta.pid)
-    Background.withKeyWindow(meta.pid) {
-        EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: win)
+    if let c = liveCenter(el, meta: meta) {
+        let wid = Background.windowID(of: el)
+        let win = wid > 0 ? wid : Background.windowAt(c, meta.pid)
+        Background.withKeyWindow(meta.pid) {
+            EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: win)
+        }
+        for _ in 0..<4 {
+            if sliderIsFocused(el, pid: meta.pid) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
     return axFocusVerified()
 }
-/// AXSlider set: proper numeric (NSNumber) AXValue set, poll readback up
-/// to ~400ms; if the app ignores it (e.g. Clock timers), focus and send
-/// arrow-key steps via pressOneKey, re-reading/recomputing the delta every
-/// step (max 70 steps). Throws EVENT_NOT_DELIVERED if not exactly reached.
+/// Deliver one arrow press as a window-stamped key event inside a
+/// key-window session (the path that reaches wells pid-posted-only keys
+/// miss), carrying the Cocoa function-key character for the arrow.
+/// Falls back to the plain CG key event inside the same session only
+/// when stamping posted nothing.
+@discardableResult
+func pressSliderArrowKeyWindow(vk: UInt16, chars: String, pid: pid_t) -> Bool {
+    Background.withKeyWindow(pid) { () -> Bool in
+        if EventPoster.pressKeyStamped(vk: vk, flags: [], pid: pid, chars: chars) { return true }
+        EventPoster.pressKey(vk: vk, flags: [], pid: pid)
+        return true
+    }
+}
+/// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
+/// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
+/// actions; center-click focus (verified) + key-window stamped arrow
+/// steps. Delta recomputed from readback every step, shared 70-step
+/// budget. Throws EVENT_NOT_DELIVERED if not exactly reached.
 func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
     let tolerance = 0.000001
     var steps = 0
@@ -629,15 +650,15 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     // Focus the exact slider and verify before pressing anything:
     // arrow keys to an unfocused/wrongly-focused slider go nowhere.
     guard focusSlider(el, meta: meta) else {
-        throw ToolFailure("EVENT_NOT_DELIVERED", "Could not focus and verify focus on the slider before arrow-key steps toward requested value \(target) (AX focus and click-focus both failed verification).", details: failureDetails(final: sliderReadback(el), steps: 0))
+        throw ToolFailure("EVENT_NOT_DELIVERED", "Could not focus and verify focus on the slider before arrow-key steps toward requested value \(target) (center-click focus and AX focus both failed verification).", details: failureDetails(final: sliderReadback(el), steps: steps))
     }
     let frame = AX.frame(el) ?? meta.frame
     let horizontalPrimary = (frame?.width ?? 1) >= (frame?.height ?? 0)
     // axes[0] = Right/Left, axes[1] = Up/Down. Primary axis from geometry;
     // if it shows no movement after 2 presses, try the other axis.
-    let axes: [(incVk: UInt16, decVk: UInt16, incName: String, decName: String)] = [
-        (124, 123, "right", "left"),
-        (126, 125, "up", "down"),
+    let axes: [(incVk: UInt16, decVk: UInt16, incChars: String, decChars: String)] = [
+        (124, 123, "\u{F703}", "\u{F702}"),
+        (126, 125, "\u{F700}", "\u{F701}"),
     ]
     var axisIndex = horizontalPrimary ? 0 : 1
     var switchedAxis = false
@@ -649,12 +670,8 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         if matches(cur) { return ("slider-arrow-keys", steps, cur) }
         let mapping = axes[axisIndex]
         let increment = target > cur
-        do {
-            _ = try pressOneKey(vk: increment ? mapping.incVk : mapping.decVk, flags: [], rawKey: increment ? mapping.incName : mapping.decName, pid: meta.pid, confirm: false)
-        } catch let f as ToolFailure {
-            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step failed (\(f.code): \(f.message)) before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
-        } catch {
-            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step failed before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
+        guard pressSliderArrowKeyWindow(vk: increment ? mapping.incVk : mapping.decVk, chars: increment ? mapping.incChars : mapping.decChars, pid: meta.pid) else {
+            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step could not be delivered (key-window stamped events failed) before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
         }
         steps += 1
         // Recompute the delta from parsed readback after EACH press.
@@ -688,7 +705,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     let final = sliderReadback(el)
     if let final, matches(final) { return ("slider-arrow-keys", steps, final) }
     let finalText = final.map { String($0) } ?? "<unreadable>"
-    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after AX set + \(steps) arrow-key step(s) (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
+    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
 }
 
 // MARK: - set_value
