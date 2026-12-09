@@ -510,6 +510,53 @@ func sliderReadback(_ el: AXUIElement) -> Double? {
     if let desc = AX.str(el, "AXValueDescription") { return parseLeadingNumber(desc) }
     return nil
 }
+func axParentOf(_ el: AXUIElement) -> AXUIElement? {
+    guard let parent = AX.copyAttr(el, kAXParentAttribute),
+          CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+    return unsafeBitCast(parent, to: AXUIElement.self)
+}
+/// True when the app's AX-focused element is the slider itself, a
+/// descendant of it, or an ancestor of it (SwiftUI often reports a
+/// container as the focused element).
+func sliderIsFocused(_ el: AXUIElement, pid: pid_t) -> Bool {
+    guard let focused = AX.focusedElement(pid: pid) else { return false }
+    if CFEqual(focused as CFTypeRef, el as CFTypeRef) { return true }
+    var node: AXUIElement? = focused
+    for _ in 0..<10 {
+        guard let n = node, let parent = axParentOf(n) else { break }
+        if CFEqual(parent as CFTypeRef, el as CFTypeRef) { return true }
+        node = parent
+    }
+    node = el
+    for _ in 0..<10 {
+        guard let n = node, let parent = axParentOf(n) else { break }
+        if (AX.str(parent, kAXRoleAttribute) ?? "") == "AXApplication" { break }
+        if CFEqual(parent as CFTypeRef, focused as CFTypeRef) { return true }
+        node = parent
+    }
+    return false
+}
+/// Focus the exact slider and verify it stuck before any arrow key is
+/// pressed: AXFocused first (polled), then the click-element events path
+/// at the live center inside a key-window session as fallback.
+func focusSlider(_ el: AXUIElement, meta: ElementMeta) -> Bool {
+    func axFocusVerified() -> Bool {
+        for _ in 0..<4 {
+            _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+            Thread.sleep(forTimeInterval: 0.05)
+            if sliderIsFocused(el, pid: meta.pid) { return true }
+        }
+        return false
+    }
+    if axFocusVerified() { return true }
+    guard let c = liveCenter(el, meta: meta) else { return false }
+    let wid = Background.windowID(of: el)
+    let win = wid > 0 ? wid : Background.windowAt(c, meta.pid)
+    Background.withKeyWindow(meta.pid) {
+        EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: win)
+    }
+    return axFocusVerified()
+}
 /// AXSlider set: proper numeric (NSNumber) AXValue set, poll readback up
 /// to ~400ms; if the app ignores it (e.g. Clock timers), focus and send
 /// arrow-key steps via pressOneKey, re-reading/recomputing the delta every
@@ -540,30 +587,40 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
             if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
         }
     }
-    _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+    // Focus the exact slider and verify before pressing anything:
+    // arrow keys to an unfocused/wrongly-focused slider go nowhere.
+    guard focusSlider(el, meta: meta) else {
+        throw ToolFailure("EVENT_NOT_DELIVERED", "Could not focus and verify focus on the slider before arrow-key steps toward requested value \(target) (AX focus and click-focus both failed verification).", details: failureDetails(final: sliderReadback(el), steps: 0))
+    }
     let frame = AX.frame(el) ?? meta.frame
-    let horizontal = (frame?.width ?? 1) >= (frame?.height ?? 0)
-    let incVk: UInt16 = horizontal ? 124 : 126
-    let decVk: UInt16 = horizontal ? 123 : 125
-    let incName = horizontal ? "right" : "up"
-    let decName = horizontal ? "left" : "down"
+    let horizontalPrimary = (frame?.width ?? 1) >= (frame?.height ?? 0)
+    // axes[0] = Right/Left, axes[1] = Up/Down. Primary axis from geometry;
+    // if it shows no movement after 2 presses, try the other axis.
+    let axes: [(incVk: UInt16, decVk: UInt16, incName: String, decName: String)] = [
+        (124, 123, "right", "left"),
+        (126, 125, "up", "down"),
+    ]
+    var axisIndex = horizontalPrimary ? 0 : 1
+    var switchedAxis = false
+    var noAxisProgress = 0
     var steps = 0
-    var noProgress = 0
     let maxSteps = 70
     while steps < maxSteps {
         guard let cur = sliderReadback(el) else {
             throw ToolFailure("EVENT_NOT_DELIVERED", "Slider value could not be read back to drive arrow-key steps toward requested value \(target).", details: failureDetails(final: nil, steps: steps))
         }
         if matches(cur) { return ("slider-arrow-keys", steps, cur) }
+        let mapping = axes[axisIndex]
         let increment = target > cur
         do {
-            _ = try pressOneKey(vk: increment ? incVk : decVk, flags: [], rawKey: increment ? incName : decName, pid: meta.pid, confirm: false)
+            _ = try pressOneKey(vk: increment ? mapping.incVk : mapping.decVk, flags: [], rawKey: increment ? mapping.incName : mapping.decName, pid: meta.pid, confirm: false)
         } catch let f as ToolFailure {
             throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step failed (\(f.code): \(f.message)) before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
         } catch {
             throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step failed before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
         }
         steps += 1
+        // Recompute the delta from parsed readback after EACH press.
         var changed = false
         var newVal = cur
         for _ in 0..<5 {
@@ -575,11 +632,20 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         }
         if matches(newVal) { return ("slider-arrow-keys", steps, newVal) }
         if changed {
-            noProgress = 0
+            noAxisProgress = 0
         } else {
-            noProgress += 1
-            if noProgress >= 2 { break }
-            _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+            noAxisProgress += 1
+            if noAxisProgress >= 2 {
+                if !switchedAxis {
+                    axisIndex = 1 - axisIndex
+                    switchedAxis = true
+                    noAxisProgress = 0
+                    _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+                    Thread.sleep(forTimeInterval: 0.05)
+                } else {
+                    break
+                }
+            }
         }
     }
     let final = sliderReadback(el)
