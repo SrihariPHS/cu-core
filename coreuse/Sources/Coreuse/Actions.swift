@@ -581,33 +581,82 @@ func sliderIsFocused(_ el: AXUIElement, pid: pid_t) -> Bool {
     }
     return false
 }
-/// Focus the exact slider and verify it stuck before any arrow key is
-/// pressed: center-click focus first (the existing events click path at
-/// the live center inside a key-window session — custom wells focus on
-/// real clicks, not AXFocused), then AXFocused as a secondary attempt.
-/// The click may move the value toward the center; callers recompute
-/// the delta from readback afterwards, so that is accounted for.
+/// STRICT focus equality for slider actuation tiers: the AX-focused
+/// element must CFEqual the slider element itself. The lenient
+/// ancestor/descendant check above false-passes when the wells
+/// CONTAINER holds focus (candidate-10: increments then routed to the
+/// app's default well). Lenient helper kept for non-slider callers.
+func sliderIsStrictlyFocused(_ el: AXUIElement, pid: pid_t) -> Bool {
+    guard let focused = AX.focusedElement(pid: pid) else { return false }
+    return CFEqual(focused as CFTypeRef, el as CFTypeRef)
+}
+/// Focused element role/path for failure details, e.g.
+/// "AXSlider(15 minutes) > AXGroup > AXWindow(...)".
+func focusedElementPath(_ pid: pid_t) -> String {
+    guard let focused = AX.focusedElement(pid: pid) else { return "<none>" }
+    var parts: [String] = []
+    var node: AXUIElement? = focused
+    for _ in 0..<5 {
+        guard let n = node else { break }
+        let role = AX.str(n, kAXRoleAttribute) ?? "?"
+        let label = AX.str(n, kAXTitleAttribute) ?? AX.str(n, kAXValueAttribute) ?? ""
+        parts.append(label.isEmpty ? role : "\(role)(\(label))")
+        node = axParentOf(n)
+    }
+    return parts.joined(separator: " > ")
+}
+/// Assumed value range for position math: sane AX min/max if present,
+/// else unit heuristics from the spoken value text.
+func sliderAssumedRange(_ el: AXUIElement) -> (lo: Double, hi: Double) {
+    if let lo = sliderNumericAttr(el, kAXMinValueAttribute),
+       let hi = sliderNumericAttr(el, kAXMaxValueAttribute), hi > lo { return (lo, hi) }
+    let t = (AX.valueString(el) ?? AX.str(el, "AXValueDescription") ?? "").lowercased()
+    if t.contains("second") || t.contains("minute") { return (0, 59) }
+    if t.contains("hour") { return (0, 23) }
+    return (0, 100)
+}
+func sliderPointForValue(frame: CGRect, horizontal: Bool, lo: Double, hi: Double, value: Double) -> CGPoint {
+    let frac = min(1, max(0, (value - lo) / (hi - lo)))
+    return horizontal
+        ? CGPoint(x: frame.origin.x + frac * frame.width, y: frame.origin.y + frame.height / 2)
+        : CGPoint(x: frame.origin.x + frame.width / 2, y: frame.origin.y + (1 - frac) * frame.height)
+}
+/// Focus the exact slider and STRICT-verify (CFEqual) before any key is
+/// pressed: thumb-point click at the CURRENT value's track position
+/// first (custom wells focus on clicks at the thumb), center-click
+/// fallback, then AXFocused attempts — each followed by strict
+/// verification. Clicks may move the value; callers recompute the
+/// delta from readback afterwards, so that is accounted for.
 func focusSlider(_ el: AXUIElement, meta: ElementMeta) -> Bool {
-    func axFocusVerified() -> Bool {
+    func pollStrict() -> Bool {
         for _ in 0..<4 {
-            _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+            if sliderIsStrictlyFocused(el, pid: meta.pid) { return true }
             Thread.sleep(forTimeInterval: 0.05)
-            if sliderIsFocused(el, pid: meta.pid) { return true }
         }
         return false
     }
-    if let c = liveCenter(el, meta: meta) {
+    func clickAt(_ pt: CGPoint) {
         let wid = Background.windowID(of: el)
-        let win = wid > 0 ? wid : Background.windowAt(c, meta.pid)
+        let win = wid > 0 ? wid : Background.windowAt(pt, meta.pid)
         Background.withKeyWindow(meta.pid) {
-            EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: win)
-        }
-        for _ in 0..<4 {
-            if sliderIsFocused(el, pid: meta.pid) { return true }
-            Thread.sleep(forTimeInterval: 0.05)
+            EventPoster.click(at: pt, pid: meta.pid, button: "left", count: 1, window: win)
         }
     }
-    return axFocusVerified()
+    if let cur = sliderReadback(el), let frame = AX.frame(el) ?? meta.frame, frame.width > 0, frame.height > 0 {
+        let (alo, ahi) = sliderAssumedRange(el)
+        clickAt(sliderPointForValue(frame: frame, horizontal: frame.width >= frame.height, lo: alo, hi: ahi, value: cur))
+        if pollStrict() { return true }
+    }
+    if let c = liveCenter(el, meta: meta) {
+        clickAt(c)
+        if pollStrict() { return true }
+    }
+    for _ in 0..<4 {
+        _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+        Thread.sleep(forTimeInterval: 0.05)
+        if sliderIsStrictlyFocused(el, pid: meta.pid) { return true }
+    }
+    return false
 }
 /// Deliver one arrow press as a window-stamped key event inside a
 /// key-window session (the path that reaches wells pid-posted-only keys
@@ -665,7 +714,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     var activationFronted = false
     var activationRestored = true
     func failureDetails(final: Double?, steps: Int) -> [String: Any] {
-        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps, "degenerate_range": degenerateRange, "mechanism_steps": mechanismSteps, "fronted": activationFronted, "restored": activationRestored]
+        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps, "degenerate_range": degenerateRange, "mechanism_steps": mechanismSteps, "fronted": activationFronted, "restored": activationRestored, "focused_observed": focusedElementPath(meta.pid)]
         if let final { d["final_value"] = final } else { d["final_value"] = NSNull() }
         return d
     }
