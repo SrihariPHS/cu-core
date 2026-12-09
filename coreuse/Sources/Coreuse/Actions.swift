@@ -2232,7 +2232,16 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
         via = "key-window"
         if let insertTarget {
             let first = pollValueMatchesExpected(insertTarget, expected: text, before: beforeVal)
-            if first.matched {
+            // Delta-equality gate (round 23): contains alone would pass a
+            // stray-prefixed landing ("aecho..." contains "echo...").
+            // For single-line text with readable before/after, the landed
+            // delta must equal expected exactly; newline/submit flows and
+            // unreadable values keep the contains+changed rule.
+            let deltaOk: Bool = {
+                guard let before = beforeVal, let actual = first.actual, !text.contains("\n") else { return true }
+                return actual.count - before.count == text.count
+            }()
+            if first.matched && deltaOk {
                 verified = true
             } else {
                 // Wrong/missing chars (e.g. "hi" -> "gi") must not pass on
