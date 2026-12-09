@@ -608,6 +608,20 @@ func pressSliderArrowKeyWindow(vk: UInt16, chars: String, pid: pid_t) -> Bool {
         return true
     }
 }
+/// Mechanism A delivery: plain CG keycode keyDown/keyUp posted directly
+/// to the pid (no NSEvent stamping / function-key characters) — the raw
+/// keycode shape stamped arrows apparently miss on SwiftUI wells.
+/// Only ever called after verified focus on the slider.
+@discardableResult
+func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
+    guard pid > 0,
+          let d = CGEvent(keyboardEventSource: nil, virtualKey: vk, keyDown: true),
+          let u = CGEvent(keyboardEventSource: nil, virtualKey: vk, keyDown: false) else { return false }
+    d.postToPid(pid)
+    Thread.sleep(forTimeInterval: 0.003)
+    u.postToPid(pid)
+    return true
+}
 /// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
 /// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
 /// actions; center-click focus (verified) + key-window stamped arrow
@@ -732,6 +746,49 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 }
             }
         }
+    }
+    // Mechanism A: plain posted arrow keycodes (Up/Down/Right/Left CG
+    // keyDown/keyUp straight to pid). Never fires blind: re-verify focus
+    // first (refocus once if lost); skipped entirely when unverifiable.
+    // Dual-axis switch retained; readback/delta recomputed every press.
+    if !sliderIsFocused(el, pid: meta.pid) { _ = focusSlider(el, meta: meta) }
+    if sliderIsFocused(el, pid: meta.pid) {
+        axisIndex = horizontalPrimary ? 0 : 1
+        switchedAxis = false
+        noAxisProgress = 0
+        while steps < maxSteps {
+            guard let cur = sliderReadback(el) else { break }
+            if matches(cur) { return ("slider-plain-keycodes", steps, cur) }
+            let mapping = axes[axisIndex]
+            let increment = target > cur
+            guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
+            steps += 1
+            var changed = false
+            var newVal = cur
+            for _ in 0..<5 {
+                Thread.sleep(forTimeInterval: 0.03)
+                if let n = sliderReadback(el) {
+                    newVal = n
+                    if abs(n - cur) > tolerance { changed = true; break }
+                }
+            }
+            if matches(newVal) { return ("slider-plain-keycodes", steps, newVal) }
+            if changed {
+                noAxisProgress = 0
+            } else {
+                noAxisProgress += 1
+                if noAxisProgress >= 2 {
+                    if !switchedAxis {
+                        axisIndex = 1 - axisIndex
+                        switchedAxis = true
+                        noAxisProgress = 0
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+        if let cur = sliderReadback(el), matches(cur) { return ("slider-plain-keycodes", steps, cur) }
     }
     let final = sliderReadback(el)
     if let final, matches(final) { return ("slider-arrow-keys", steps, final) }
