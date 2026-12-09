@@ -641,7 +641,8 @@ func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
 /// actions; center-click focus (verified) + key-window stamped arrows;
 /// plain posted keycodes (verified focus only); track-drag nudges;
 /// hold-focus plain keys (one held key-window scope); slow position
-/// drag; transient-activation fallback (last resort, fronted/restored
+/// drag; transient-activation fallback (last resort: arrow keys, then
+/// slow drag + position clicks while frontmost; fronted/restored
 /// reported, skipped under strict_background). Delta recomputed from
 /// readback every step, shared 70-step
 /// budget, per-mechanism steps in failure details.
@@ -1063,6 +1064,97 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                                 }
                             }
                         }
+                    }
+                }
+                // Arrow keys (every delivery) do not move Clock wells even
+                // focused+frontmost; wells respond to pointer drags.
+                // Slow position drag UNDER activation first (same assumed
+                // range/heuristic as mechanism D), then position clicks.
+                if reachedValue == nil, let frame, frame.width > 0, frame.height > 0 {
+                    let actLo: Double
+                    let actHi: Double
+                    if let lo, let hi, hi > lo {
+                        actLo = lo
+                        actHi = hi
+                    } else {
+                        let valueText = (AX.valueString(el) ?? AX.str(el, "AXValueDescription") ?? "").lowercased()
+                        if valueText.contains("second") || valueText.contains("minute") {
+                            actLo = 0; actHi = 59
+                        } else if valueText.contains("hour") {
+                            actLo = 0; actHi = 23
+                        } else {
+                            actLo = 0; actHi = 100
+                        }
+                    }
+                    let actSpan = actHi - actLo
+                    func actPointForValue(_ v: Double) -> CGPoint {
+                        let frac = min(1, max(0, (v - actLo) / actSpan))
+                        return horizontalPrimary
+                            ? CGPoint(x: frame.origin.x + frac * frame.width, y: frame.origin.y + frame.height / 2)
+                            : CGPoint(x: frame.origin.x + frame.width / 2, y: frame.origin.y + (1 - frac) * frame.height)
+                    }
+                    let widA = Background.windowID(of: el)
+                    let winA = widA > 0 ? widA : Background.windowAt(actPointForValue(target), meta.pid)
+                    let actDragStartStep = steps
+                    var noActDragProgress = 0
+                    while steps < maxSteps {
+                        guard let cur = sliderReadback(el) else { break }
+                        if matches(cur) { reachedValue = cur; break }
+                        EventPoster.drag(from: actPointForValue(cur), to: actPointForValue(target), pid: meta.pid, window: winA)
+                        steps += 1
+                        var changed = false
+                        var newVal = cur
+                        for _ in 0..<5 {
+                            Thread.sleep(forTimeInterval: 0.03)
+                            if let n = sliderReadback(el) {
+                                newVal = n
+                                if abs(n - cur) > tolerance { changed = true; break }
+                            }
+                        }
+                        if matches(newVal) { reachedValue = newVal; break }
+                        if changed {
+                            noActDragProgress = 0
+                        } else {
+                            noActDragProgress += 1
+                            if noActDragProgress >= 2 { break }
+                        }
+                    }
+                    mechanismSteps["activate-drag"] = steps - actDragStartStep
+                    if reachedValue == nil {
+                        let actClickStartStep = steps
+                        var clickPt = actPointForValue(target)
+                        var clickAttempts = 0
+                        var noClickProgress = 0
+                        while steps < maxSteps, clickAttempts < 10 {
+                            guard let cur = sliderReadback(el) else { break }
+                            if matches(cur) { reachedValue = cur; break }
+                            EventPoster.click(at: clickPt, pid: meta.pid, button: "left", count: 1, window: winA)
+                            steps += 1
+                            clickAttempts += 1
+                            var changed = false
+                            var newVal = cur
+                            for _ in 0..<5 {
+                                Thread.sleep(forTimeInterval: 0.03)
+                                if let n = sliderReadback(el) {
+                                    newVal = n
+                                    if abs(n - cur) > tolerance { changed = true; break }
+                                }
+                            }
+                            if matches(newVal) { reachedValue = newVal; break }
+                            if changed {
+                                noClickProgress = 0
+                                let fracRemaining = (target - newVal) / actSpan
+                                if horizontalPrimary {
+                                    clickPt.x += fracRemaining * frame.width
+                                } else {
+                                    clickPt.y -= fracRemaining * frame.height
+                                }
+                            } else {
+                                noClickProgress += 1
+                                if noClickProgress >= 2 { break }
+                            }
+                        }
+                        mechanismSteps["activate-position-click"] = steps - actClickStartStep
                     }
                 }
                 restorePreviousFrontmost()
