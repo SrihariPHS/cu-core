@@ -1,0 +1,58 @@
+[
+ {
+  "server": "coreuse",
+  "mode": "opt",
+  "passed": "4/4",
+  "total_wall_ms": 22656,
+  "total_calls": 36,
+  "median_state_ms": 36,
+  "median_action_ms": 400,
+  "median_call_ms": 276,
+  "per_tool_median_ms": {
+   "launch_app": 2592,
+   "click": 40,
+   "press_key": 32,
+   "wait": 554,
+   "get_app_state": 36,
+   "set_value": 20,
+   "activate_app": 268,
+   "type_text": 94
+  },
+  "per_tool_calls": {
+   "launch_app": 4,
+   "click": 4,
+   "press_key": 7,
+   "wait": 12,
+   "get_app_state": 5,
+   "set_value": 2,
+   "activate_app": 1,
+   "type_text": 1
+  },
+  "apps": {
+   "calc": {
+    "passed": true,
+    "detail": "display shows 15 (via return_state)",
+    "wall_ms": 972,
+    "calls": 7
+   },
+   "textedit": {
+    "passed": true,
+    "detail": "marker read back",
+    "wall_ms": 10633,
+    "calls": 12
+   },
+   "safari": {
+    "passed": true,
+    "detail": "example.com loaded (match+submit)",
+    "wall_ms": 6647,
+    "calls": 7
+   },
+   "terminal": {
+    "passed": true,
+    "detail": "windows=1 (output not AX-verifiable; protocol-level pass)",
+    "wall_ms": 4404,
+    "calls": 10
+   }
+  }
+ }
+]

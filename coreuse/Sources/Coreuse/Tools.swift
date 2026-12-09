@@ -93,18 +93,18 @@ let toolSpecs: [ToolSpec] = [
         schema: objSchema(["element_id": p("string", "Element id"), "start": p("integer", "0-based character offset"),
                            "length": p("integer", "Character count (default: to end of value)"), "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: [])),
     ToolSpec(name: "type_text",
-        description: "Type literal text (keyboard-layout-independent unicode events) into an element (focused first) or the focused field of pid/app. Appends; set replace=true to AX-set instead. Secure fields refused. submit=true appends Return.",
+        description: "Type literal text into an element (focused first) or the focused field of pid/app. Background-first: AX caret insertion (verified by readback), else real keystrokes in a focus-without-raise window-key session — frontmost never changes unless activate:true. Appends; replace=true AX-sets instead. Secure fields refused. submit=true appends Return.",
         schema: objSchema(["text": p("string", "Text to type"), "element_id": p("string", "Element to focus first"),
                            "pid": pidProp, "app": appProp, "replace": p("boolean", "AX-set (replace) instead of typing"),
                            "submit": p("boolean", "Press Return after"), "activate": p("boolean", "Bring app to front first (default false; AX focus + pid-posted typing usually suffices)"), "session_id": sessionProp, "return_state": returnStateProp, "match": matchProp], required: ["text"])),
     ToolSpec(name: "press_key",
-        description: "Press a key or chord: single characters, named keys (return tab escape space delete backspace forwarddelete up down left right home end pageup pagedown f1-f12), modifiers with '+' (cmd+shift+t). cmd+q requires confirm=true.",
+        description: "Press a key or chord: single characters, named keys (return tab escape space delete backspace forwarddelete up/down/left/right home end pageup pagedown f1-f12), modifiers with '+' (cmd+shift+t). cmd+q requires confirm=true. Background-safe: cmd/ctrl shortcuts route through the app's own menu items, Return/Escape use the focused element's confirm/cancel, other keys are window-stamped pid events inside a focus-without-raise session — the frontmost app never changes.",
         schema: objSchema(["key": p("string", "Key name or chord"), "keys": ["type": "array", "description": "Sequence of chords to press in order within this one call", "items": ["type": "string"]], "pid": pidProp, "app": appProp,
                            "confirm": p("boolean", "Confirm quit/lock chords"), "allow_denied_app": p("boolean", "Override deny-list"), "session_id": sessionProp, "return_state": returnStateProp], required: ["key"])),
     ToolSpec(name: "close_window",
         description: "Close one of an app's windows via its AXClose action (background-safe; prompts like Save remain the app's own dialog — follow with get_app_state). Falls back to pressing the window's close button. window_index 0-based (default: main window).",
         schema: objSchema(["app": appProp, "pid": pidProp, "bundle_id": p("string", "Bundle id"),
-                           "window_index": p("integer", "Which window to close (default main/first)"), "session_id": sessionProp, "return_state": returnStateProp], required: [])),
+                           "window_index": p("integer", "Which window to close (default main/first)"), "activate": p("boolean", "Allow transient activate-restore last resort if background presses are ignored (frontmost restored before return)"), "strict_background": p("boolean", "Never transiently activate (default false; tier-3 also needs activate:true)"), "session_id": sessionProp, "return_state": returnStateProp], required: [])),
     ToolSpec(name: "screenshot",
         description: "Capture a display (default), an app's largest window (app/pid), or a window_id, via ScreenCaptureKit. Requires Screen Recording permission. AX/CGEvent coordinates are points; this image is pixels — meta states both-relevant sizes.",
         schema: objSchema(["app": appProp, "pid": pidProp, "window_id": p("integer", "CG window id"),
@@ -210,6 +210,12 @@ func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
     let r = try AppLifecycle.launch(bundleId: isBundle ? appStr : nil,
                                     name: isBundle ? nil : (a.str("path") == nil ? appStr : nil),
                                     path: a.str("path"), waitSeconds: wait, activate: a.bool("activate"))
+    // Warm the snapshot cache now (cost lands in launch, not first state):
+    // munim's launch builds its tree observer-side during the launch wait,
+    // so its first get_app_state is a cache render. Mirror that here.
+    if wait > 0 {
+        _ = snapshotObject(session: sessionOf(a), app: r, a: ["max_elements": 800])
+    }
     var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": r.isActive, "running": true]
     if let b = r.bundleId { o["bundle_id"] = b }
     return ToolOutcome(object: o)
@@ -217,7 +223,7 @@ func handleLaunchApp(_ a: [String: Any]) throws -> ToolOutcome {
 
 func handleActivateApp(_ a: [String: Any]) throws -> ToolOutcome {
     let r = try resolveAppArg(a)
-    let active = AppLifecycle.activate(pid: r.pid, waitMs: a.int("wait_ms") ?? 250)
+    let active = AppLifecycle.activate(pid: r.pid, waitMs: a.int("wait_ms") ?? 150)
     var o: [String: Any] = ["pid": Int(r.pid), "name": r.name, "is_active": active]
     if let b = r.bundleId { o["bundle_id"] = b }
     return ToolOutcome(object: o)
@@ -436,7 +442,7 @@ func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
             let outcome = try dispatchTool(tool, stepArgs)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: true, ms: ms)
-            if mutatingTools.contains(tool) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(tool), tool != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             var r: [String: Any] = ["index": i, "tool": tool, "ok": true, "result": outcome.object]
             if outcome.imageData != nil {
                 r["result"] = ["image_omitted_in_run_steps": true, "meta": outcome.imageMeta]
@@ -446,7 +452,7 @@ func handleRunSteps(_ a: [String: Any]) throws -> ToolOutcome {
         } catch let f as ToolFailure {
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             Audit.record(session: sessionId, tool: tool, args: stepArgs, ok: false, errorCode: f.code, ms: ms)
-            if mutatingTools.contains(tool) { clearSnapCache(serverState.session(sessionId)) }
+            if mutatingTools.contains(tool), tool != "launch_app" { clearSnapCache(serverState.session(sessionId)) }
             results.append(["index": i, "tool": tool, "ok": false,
                             "error_code": f.code, "error": f.message])
             if stopOnError { break }

@@ -12,12 +12,17 @@ struct ResolvedApp {
 
 enum AppLifecycle {
     static func runningApp(pid: pid_t) -> NSRunningApplication? {
-        // O(1) lookup (was a full runningApplications array scan per call).
-        NSRunningApplication(processIdentifier: pid)
+        // O(1) lookup first (was a full runningApplications array scan per call);
+        // fall back to the list scan when the direct lookup misses during the
+        // brief post-launch registration lag.
+        if let a = NSRunningApplication(processIdentifier: pid) { return a }
+        return NSWorkspace.shared.runningApplications.first { $0.processIdentifier == pid }
     }
 
     static func frontmostPid() -> pid_t {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        // CGWindowList-based (see Background.frontmostPid): NSWorkspace's
+        // cached value goes stale in this readLine-blocked CLI process.
+        Background.frontmostPid()
     }
 
     static func describe(_ app: NSRunningApplication) -> ResolvedApp {
@@ -61,8 +66,23 @@ enum AppLifecycle {
         }
     }
 
-    /// Resolve munim-style `app` (name | bundle id | pid-as-string | "frontmost") or explicit args.
+    /// Resolve with brief retries: freshly background-launched apps can be
+    /// missing from NSWorkspace's running list for a few hundred ms after
+    /// their first AX window appears (LaunchServices registration lag),
+    /// which otherwise surfaces as spurious APP_NOT_FOUND right after launch.
     static func resolve(appArg: Any?, pidArg: pid_t?, bundleArg: String?) throws -> ResolvedApp {
+        let deadline = Date().addingTimeInterval(1.5)
+        while true {
+            do {
+                return try resolveOnce(appArg: appArg, pidArg: pidArg, bundleArg: bundleArg)
+            } catch let e as ToolFailure where (e.code == "APP_NOT_FOUND" || e.code == "APP_NOT_RUNNING") {
+                if Date() >= deadline { throw e }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+        }
+    }
+
+    static func resolveOnce(appArg: Any?, pidArg: pid_t?, bundleArg: String?) throws -> ResolvedApp {
         if let pid = pidArg, pid > 0 {
             guard let a = runningApp(pid: pid) else {
                 throw ToolFailure("APP_NOT_RUNNING", "No running app with pid \(pid).")
@@ -128,7 +148,16 @@ enum AppLifecycle {
         while Date() < deadline {
             let wins = AX.elements(AX.copyAttr(AX.appElement(pid: pid), kAXWindowsAttribute))
             if !wins.isEmpty { return }
-            Thread.sleep(forTimeInterval: 0.1)
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+    }
+
+    static func waitUntilResolvable(pid: pid_t, timeout: Double) {
+        guard timeout > 0 else { return }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if NSWorkspace.shared.runningApplications.contains(where: { $0.processIdentifier == pid }) { return }
+            Thread.sleep(forTimeInterval: 0.025)
         }
     }
 
@@ -205,15 +234,17 @@ enum AppLifecycle {
         while Date() < deadline {
             if launchedPid > 0, let a = runningApp(pid: launchedPid) {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
+                waitUntilResolvable(pid: a.processIdentifier, timeout: 2)
                 return describe(a)
             }
             if let bid = cachedBid,
                let a = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
                 waitForFirstWindow(pid: a.processIdentifier, timeout: min(waitSeconds, 3))
+                waitUntilResolvable(pid: a.processIdentifier, timeout: 2)
                 return describe(a)
             }
             if waitSeconds == 0 { break }
-            Thread.sleep(forTimeInterval: 0.1)
+            Thread.sleep(forTimeInterval: 0.025)
         }
         if launchedPid > 0, let a = runningApp(pid: launchedPid) { return describe(a) }
         throw ToolFailure("TIMEOUT", "App launched but no running process appeared within \(waitSeconds)s (pid=\(launchedPid)).")

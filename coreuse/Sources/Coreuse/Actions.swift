@@ -179,7 +179,11 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
             guard let c = liveCenter(el, meta: meta) else {
                 throw ToolFailure("ELEMENT_STALE", "Element '\(eid)' has no live frame to click. Re-snapshot with get_app_state.")
             }
-            EventPoster.click(at: c, pid: meta.pid, button: buttonRaw, count: clickCount)
+            let winID = Background.windowID(of: el)
+            let win = winID > 0 ? winID : Background.windowAt(c, meta.pid)
+            Background.withKeyWindow(meta.pid) {
+                EventPoster.click(at: c, pid: meta.pid, button: buttonRaw, count: clickCount, window: win)
+            }
             via = "events"
         }
         obj["via"] = via as Any
@@ -191,7 +195,10 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         try denyCheck(a, pid: pid)
         pidForState = pid
         bundleForState = bundleOfPid(pid)
-        EventPoster.click(at: CGPoint(x: x, y: y), pid: pid, button: buttonRaw, count: clickCount)
+        let pt = CGPoint(x: x, y: y)
+        Background.withKeyWindow(pid) {
+            EventPoster.click(at: pt, pid: pid, button: buttonRaw, count: clickCount, window: Background.windowAt(pt, pid))
+        }
         obj["via"] = "events"
         obj["x"] = x; obj["y"] = y
     }
@@ -211,7 +218,8 @@ func handleHover(_ a: [String: Any]) throws -> ToolOutcome {
         guard let c = liveCenter(el, meta: meta) else {
             throw ToolFailure("ELEMENT_STALE", "Element '\(eid)' has no live frame. Re-snapshot with get_app_state.")
         }
-        EventPoster.move(to: c, pid: meta.pid)
+        let wid = Background.windowID(of: el)
+        EventPoster.move(to: c, pid: meta.pid, window: wid > 0 ? wid : Background.windowAt(c, meta.pid))
         obj["element_id"] = eid; obj["x"] = c.x; obj["y"] = c.y
         obj["pid"] = Int(meta.pid)
         pidForState = meta.pid
@@ -270,7 +278,8 @@ func handleDrag(_ a: [String: Any]) throws -> ToolOutcome {
     }
     let pid = fromMeta?.pid ?? workingPid(a, session: session)
     try denyCheck(a, pid: pid, meta: fromMeta)
-    EventPoster.drag(from: from, to: to, pid: pid)
+    let dragWin = Background.windowAt(from, pid) ?? Background.windowAt(to, pid)
+    Background.withKeyWindow(pid) { EventPoster.drag(from: from, to: to, pid: pid, window: dragWin) }
     var obj: [String: Any] = ["dragged": true,
                               "from": ["x": from.x, "y": from.y], "to": ["x": to.x, "y": to.y],
                               "snapshot_id": session.snapshotId]
@@ -309,7 +318,7 @@ func handleScroll(_ a: [String: Any]) throws -> ToolOutcome {
     case "right": dx = lines
     default: throw Err.invalidParams("direction must be up|down|left|right.")
     }
-    EventPoster.scroll(at: pt, pid: pid, dxLines: dx, dyLines: dy)
+    EventPoster.scroll(at: pt, pid: pid, dxLines: dx, dyLines: dy, window: Background.windowAt(pt, pid))
     var outcome = ToolOutcome(object: ["scrolled": true, "direction": direction, "lines": lines,
                                 "x": pt.x, "y": pt.y, "pid": Int(pid), "snapshot_id": session.snapshotId])
     appendReturnState(a, session: session, into: &outcome, pid: pid, bundleId: bundleOfPid(pid))
@@ -352,10 +361,43 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
                     details: ["element_id": eid, "role": meta.role])
             }
             _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
-            _ = AppLifecycle.activate(pid: meta.pid, waitMs: 150)
-            EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid) // Cmd+A
-            EventPoster.typeUnicode(s, pid: meta.pid)
-            via = "focused-type"
+            var fallbackDone = false
+            if !a.bool("activate") {
+                // AX select-all + replace selection, verified by readback.
+                let curLen = ((AX.valueString(el) ?? "") as NSString).length
+                var range = CFRange(location: 0, length: curLen)
+                var rangeSet = false
+                withUnsafeMutablePointer(to: &range) { ptr in
+                    if let axv = AXValueCreate(.cfRange, UnsafeRawPointer(ptr)) {
+                        rangeSet = AX.setAttr(el, kAXSelectedTextRangeAttribute, axv) == .success
+                    }
+                }
+                if rangeSet, AX.setAttr(el, kAXSelectedTextAttribute, s as CFString) == .success {
+                    Thread.sleep(forTimeInterval: 0.03)
+                    if AX.valueString(el) == s { via = "ax-select-insert"; fallbackDone = true }
+                }
+                if !fallbackDone {
+                    Background.withKeyWindow(meta.pid) {
+                        _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+                        EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid) // Cmd+A (stamped)
+                        EventPoster.typeKeysStamped(s, pid: meta.pid)
+                    }
+                    Thread.sleep(forTimeInterval: 0.03)
+                    if AX.valueString(el) == s { via = "key-window-type"; fallbackDone = true }
+                }
+            }
+            if !fallbackDone {
+                if a.bool("activate") {
+                    _ = AppLifecycle.activate(pid: meta.pid, waitMs: 150)
+                    EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid)
+                    EventPoster.typeUnicode(s, pid: meta.pid)
+                    via = "focused-type"
+                } else {
+                    throw ToolFailure("ACTION_UNSUPPORTED",
+                        "AX value-set and background typing both failed to set the field (verified by readback). Retry with activate=true if this app truly needs the front.",
+                        details: ["element_id": eid, "role": meta.role])
+                }
+            }
         }
     }
 
@@ -369,7 +411,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
         if via == "ax", liveActions.contains("AXConfirm") {
             _ = AX.perform(el, kAXConfirmAction)
         } else {
-            EventPoster.pressKey(vk: 36, flags: [], pid: meta.pid) // Return
+            _ = pressOneKey(vk: 36, flags: [], rawKey: "return", pid: meta.pid)
         }
         obj["submitted"] = true as Any
     }
@@ -406,8 +448,9 @@ func handleSelectText(_ a: [String: Any]) throws -> ToolOutcome {
         }
         obj["note"] = "AX range selection unsupported for this element; fell back to select-all."
     }
-    _ = AppLifecycle.activate(pid: meta.pid, waitMs: 150)
-    EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid) // Cmd+A
+    Background.withKeyWindow(meta.pid) {
+        EventPoster.pressKey(vk: 0, flags: [.maskCommand], pid: meta.pid) // Cmd+A (stamped)
+    }
     obj["via"] = "cmd+a"
     var outcome = ToolOutcome(object: obj)
     appendReturnState(a, session: session, into: &outcome, pid: meta.pid, bundleId: meta.bundleId)
@@ -430,68 +473,150 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
     let win = windows[idx]
     let title = AX.str(win, kAXTitleAttribute) ?? ""
     let targetFrame = AX.frame(win)
-    func windowGone() -> Bool {
+    func sig(_ w: AXUIElement) -> String {
+        let t = AX.str(w, kAXTitleAttribute) ?? ""
+        if let f = AX.frame(w) { return "\(t)|\(Int(f.origin.x)),\(Int(f.origin.y))" }
+        return t
+    }
+    let beforeSigs = Set(windows.map(sig))
+    enum CloseOutcome { case gone, dialog, stillPending }
+    func closeOutcome() -> CloseOutcome {
         Thread.sleep(forTimeInterval: 0.2)
         let now = AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute))
-        if now.count < windows.count { return true }
+        if now.count < windows.count { return .gone }
+        var targetStillThere = false
         for w in now {
             let t = AX.str(w, kAXTitleAttribute) ?? ""
             if t == title, let f = AX.frame(w), let tf = targetFrame,
-               abs(f.origin.x - tf.origin.x) < 2, abs(f.origin.y - tf.origin.y) < 2 { return false }
+               abs(f.origin.x - tf.origin.x) < 2, abs(f.origin.y - tf.origin.y) < 2 { targetStillThere = true }
         }
-        return true
+        if !targetStillThere { return .gone }
+        // A new window appeared (Save dialog/sheet): close was initiated and
+        // is now pending the app's own dialog — report it, don't escalate.
+        if now.contains(where: { !beforeSigs.contains(sig($0)) }) { return .dialog }
+        return .stillPending
     }
-    var via: String? = nil
-    // Strategy 1: the window's own AXClose action (verified: presses that are
-    // ignored in the background must not report success).
-    if AX.actionNames(win).contains("AXClose") {
-        if AX.perform(win, "AXClose") == .success, windowGone() { via = "ax-close" }
-    }
-    // Strategy 2: close-button candidates in the window subtree (BFS depth 10):
+    // Collect close-button candidates in the window subtree (BFS depth 10):
     // subrole AXCloseButton, then description "close", then traffic-light geometry.
-    if via == nil {
-        struct Item { let el: AXUIElement; let depth: Int }
-        var queue: [Item] = AX.children(win).map { Item(el: $0, depth: 1) }
-        var head = 0
-        var subroleBtns: [AXUIElement] = []
-        var descBtns: [AXUIElement] = []
-        var cornerBtns: [(Double, AXUIElement)] = []
-        while head < queue.count {
-            let item = queue[head]; head += 1
-            if (AX.str(item.el, kAXRoleAttribute) ?? "") == "AXButton" {
-                let sub = AX.str(item.el, kAXSubroleAttribute) ?? ""
-                if sub == "AXCloseButton" { subroleBtns.append(item.el) }
-                else {
-                    let d = (AX.str(item.el, kAXDescriptionAttribute) ?? "").lowercased()
-                    if d == "close" || d.contains("close") { descBtns.append(item.el) }
-                    else if let wf = targetFrame, let f = AX.frame(item.el),
-                            f.minX >= wf.minX, f.minX < wf.minX + 28,
-                            f.minY >= wf.minY, f.minY < wf.minY + 28,
-                            f.width <= 32, f.height <= 32, f.width > 0 {
-                        cornerBtns.append((f.minX + f.minY, item.el))
+    struct Item { let el: AXUIElement; let depth: Int }
+    var queue: [Item] = AX.children(win).map { Item(el: $0, depth: 1) }
+    var head = 0
+    var subroleBtns: [AXUIElement] = []
+    var descBtns: [AXUIElement] = []
+    var cornerBtns: [(Double, AXUIElement)] = []
+    while head < queue.count {
+        let item = queue[head]; head += 1
+        if (AX.str(item.el, kAXRoleAttribute) ?? "") == "AXButton" {
+            let sub = AX.str(item.el, kAXSubroleAttribute) ?? ""
+            if sub == "AXCloseButton" { subroleBtns.append(item.el) }
+            else {
+                let d = (AX.str(item.el, kAXDescriptionAttribute) ?? "").lowercased()
+                if d == "close" || d.contains("close") { descBtns.append(item.el) }
+                else if let wf = targetFrame, let f = AX.frame(item.el),
+                        f.minX >= wf.minX, f.minX < wf.minX + 28,
+                        f.minY >= wf.minY, f.minY < wf.minY + 28,
+                        f.width <= 32, f.height <= 32, f.width > 0 {
+                    cornerBtns.append((f.minX + f.minY, item.el))
+                }
+            }
+        }
+        if item.depth < 10 {
+            for kid in AX.children(item.el) { queue.append(Item(el: kid, depth: item.depth + 1)) }
+        }
+    }
+    cornerBtns.sort { $0.0 < $1.0 }
+    let attempts: [(AXUIElement, String)] =
+        subroleBtns.map { ($0, "ax-close-button") } +
+        descBtns.map { ($0, "ax-close-desc-button") } +
+        cornerBtns.prefix(4).map { ($0.1, "ax-close-corner-button") }
+
+    var via: String? = nil
+    // Tier 1+2 (background): AXClose / menu Close Window / button presses /
+    // window-stamped mouse click, all inside a focus-without-raise session.
+    var dialogPending = false
+    Background.withKeyWindow(app.pid) {
+        if AX.actionNames(win).contains("AXClose") {
+            if AX.perform(win, "AXClose") == .success {
+                switch closeOutcome() {
+                case .gone: via = "ax-close"
+                case .dialog: via = "ax-close"; dialogPending = true
+                case .stillPending: break
+                }
+            }
+        }
+        if via == nil {
+            if let barVal = AX.copyAttr(appEl, kAXMenuBarAttribute) {
+                let bar = unsafeBitCast(barVal, to: AXUIElement.self)
+                var menuItem: AXUIElement? = nil
+                func scanMenu(_ node: AXUIElement, _ depth: Int) {
+                    if menuItem != nil || depth > 4 { return }
+                    for item in menuChildren(node) {
+                        let t = (AX.str(item, kAXTitleAttribute) ?? "")
+                        if t == "Close Window" || t == "Close" || t.lowercased().hasPrefix("close ") { menuItem = item; return }
+                        scanMenu(item, depth + 1)
+                    }
+                }
+                scanMenu(bar, 0)
+                if let item = menuItem, AX.perform(item, kAXPressAction) == .success {
+                    switch closeOutcome() {
+                    case .gone: via = "menu-close-window"
+                    case .dialog: via = "menu-close-window"; dialogPending = true
+                    case .stillPending: break
                     }
                 }
             }
-            if item.depth < 10 {
-                for kid in AX.children(item.el) { queue.append(Item(el: kid, depth: item.depth + 1)) }
+        }
+        for (btn, kind) in attempts where via == nil {
+            if AX.perform(btn, kAXPressAction) == .success {
+                switch closeOutcome() {
+                case .gone: via = kind
+                case .dialog: via = kind; dialogPending = true
+                case .stillPending: continue
+                }
+                break
             }
         }
-        cornerBtns.sort { $0.0 < $1.0 }
-        let attempts: [(AXUIElement, String)] =
-            subroleBtns.map { ($0, "ax-close-button") } +
-            descBtns.map { ($0, "ax-close-desc-button") } +
-            cornerBtns.prefix(4).map { ($0.1, "ax-close-corner-button") }
-        for (btn, kind) in attempts {
-            if AX.perform(btn, kAXPressAction) == .success, windowGone() { via = kind; break }
+        if via == nil, let (btn, _) = attempts.first {
+            if let f = AX.frame(btn) {
+                let c = CGPoint(x: f.origin.x + f.width / 2, y: f.origin.y + f.height / 2)
+                let wid = Background.windowID(of: win)
+                EventPoster.click(at: c, pid: app.pid, button: "left", count: 1, window: wid > 0 ? wid : nil)
+                switch closeOutcome() {
+                case .gone: via = "mouse-close-button"
+                case .dialog: via = "mouse-close-button"; dialogPending = true
+                case .stillPending: break
+                }
+            }
         }
+    }
+    // Tier 3 (opt-in only): some apps only honor close while active.
+    // Transiently activate, press, then restore the previous frontmost app
+    // BEFORE returning (frontmost unchanged at return; reported in via).
+    // Pure-background by default: requires activate:true.
+    if via == nil, a.bool("activate"), !a.bool("strict_background"),
+       let prev = NSWorkspace.shared.frontmostApplication,
+       prev.processIdentifier != app.pid {
+        _ = AppLifecycle.activate(pid: app.pid, waitMs: 200)
+        var tier3: String? = nil
+        if AX.actionNames(win).contains("AXClose") {
+            if AX.perform(win, "AXClose") == .success, closeOutcome() == .gone { tier3 = "activate-restore-ax-close" }
+        }
+        if tier3 == nil, let (btn, _) = attempts.first {
+            if AX.perform(btn, kAXPressAction) == .success, closeOutcome() == .gone { tier3 = "activate-restore-button" }
+        }
+        _ = prev.activate()
+        _ = AppLifecycle.activate(pid: prev.processIdentifier, waitMs: 120)
+        via = tier3
     }
     guard let how = via else {
         throw ToolFailure("ACTION_UNSUPPORTED",
-            "Window \(idx) of \(app.name) did not close: AXClose/close-button presses were ignored (the app may need to be key — see background-operation work). Nothing was closed.",
+            "Window \(idx) of \(app.name) did not close: AXClose/close-button presses were ignored even in a key-window session. Nothing was closed.",
             details: ["window_index": idx, "title": title])
     }
-    let obj: [String: Any] = ["closed": true, "via": how, "window_index": idx,
+    var obj: [String: Any] = ["closed": !dialogPending, "via": how, "window_index": idx,
                               "title": title, "pid": Int(app.pid), "snapshot_id": session.snapshotId]
+    if dialogPending { obj["dialog_pending"] = true }
+    if how.hasPrefix("activate-restore") { obj["activated_transiently"] = true }
     var outcome = ToolOutcome(object: obj)
     appendReturnState(a, session: session, into: &outcome, pid: app.pid, bundleId: app.bundleId)
     return outcome
@@ -512,8 +637,10 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
 
     var pid: pid_t
     var meta: ElementMeta? = nil
+    var targetedElement: AXUIElement? = nil
     if let (eid, el, m) = try resolveTarget(a, session: session) {
         _ = eid
+        targetedElement = el
         if m.isSecure && !Safety.secureInputAllowed { throw ToolFailure("SAFETY_SECURE_FIELD", "Refusing to type into a secure (password) field. (COREUSE_ALLOW_SECURE_FIELD_INPUT=1 overrides for throwaway credentials.)") }
         try denyCheck(a, pid: m.pid, meta: m)
         _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
@@ -531,18 +658,210 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
         pid = workingPid(a, session: session)
     }
 
-    if a.bool("activate") { _ = AppLifecycle.activate(pid: pid, waitMs: 150) }
-    EventPoster.typeUnicode(text, pid: pid)
-    if a.bool("submit") {
-        EventPoster.pressKey(vk: 36, flags: [], pid: pid)
+    // Background-first typing: AX insertion at the caret (verified), else real
+    // stamped keystrokes inside a focus-without-raise window-key session.
+    // The frontmost app never changes unless activate:true was passed.
+    var via = "events"
+    let insertTarget: AXUIElement? = targetedElement ?? AX.focusedElement(pid: pid).flatMap {
+        AXWalk.textRoles.contains(AX.str($0, kAXRoleAttribute) ?? "") ? $0 : nil
     }
-    var obj: [String: Any] = ["typed": true, "chars": text.count, "via": "events",
+    if a.bool("activate") {
+        _ = AppLifecycle.activate(pid: pid, waitMs: 150)
+        if let insertTarget, tryAXInsert(insertTarget, text) {
+            via = "ax-insert"
+        } else {
+            if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
+            EventPoster.typeKeysStamped(text, pid: pid)
+            via = "events+activate"
+        }
+    } else if let insertTarget, tryAXInsert(insertTarget, text) {
+        via = "ax-insert"
+    } else {
+        Background.withKeyWindow(pid) {
+            if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
+            EventPoster.typeKeysStamped(text, pid: pid)
+        }
+        via = "key-window"
+    }
+    if a.bool("submit") {
+        _ = pressOneKey(vk: 36, flags: [], rawKey: "return", pid: pid)
+    }
+    var obj: [String: Any] = ["typed": true, "chars": text.count, "via": via,
                               "pid": Int(pid), "snapshot_id": session.snapshotId]
     if let eid = a.str("element_id") { obj["element_id"] = eid }
     if a.bool("submit") { obj["submitted"] = true as Any }
     var outcome = ToolOutcome(object: obj)
     appendReturnState(a, session: session, into: &outcome, pid: pid, bundleId: meta?.bundleId ?? bundleOfPid(pid))
     return outcome
+}
+
+// MARK: - Background key routing (menu items first, then window-stamped keys)
+
+func menuChildren(_ el: AXUIElement) -> [AXUIElement] {
+    let kids = AX.children(el)
+    if kids.count == 1, (AX.str(kids[0], kAXRoleAttribute) ?? "") == "AXMenu" {
+        return AX.children(kids[0])
+    }
+    return kids
+}
+
+/// The app's own menu item for a shortcut (cmd+s -> File > Save), found by
+/// walking its menu bar. Pressing it works in the background (cu-core technique).
+/// Shortcut maps are cached per pid (60s TTL): a cold scan costs ~200 AX calls,
+/// a cached lookup is free. Evicted when a cached press fails.
+private var menuShortcutCache: [pid_t: (at: Date, items: [(String, Int, AXUIElement)])] = [:]
+
+func menuItemForKeyChar(_ keyChar: String, flags: CGEventFlags, pid: pid_t) -> AXUIElement? {
+    guard (flags.contains(.maskCommand) || flags.contains(.maskControl)), keyChar.count == 1 else { return nil }
+    var want = flags.contains(.maskCommand) ? 0 : 8
+    if flags.contains(.maskShift) { want |= 1 }
+    if flags.contains(.maskAlternate) { want |= 2 }
+    if flags.contains(.maskControl) { want |= 4 }
+    if let hit = menuShortcutCache[pid], Date().timeIntervalSince(hit.at) < 60 {
+        return hit.items.first { $0.0 == keyChar && $0.1 == want }?.2
+    }
+    let appEl = AX.appElement(pid: pid)
+    guard let barVal = AX.copyAttr(appEl, kAXMenuBarAttribute) else { return nil }
+    let bar = unsafeBitCast(barVal, to: AXUIElement.self)
+    var items: [(String, Int, AXUIElement)] = []
+    func scan(_ node: AXUIElement, _ depth: Int) {
+        if depth > 4 { return }
+        for item in menuChildren(node) {
+            if let ch = AX.str(item, "AXMenuItemCmdChar"), !ch.isEmpty,
+               let mods = (AX.copyAttr(item, "AXMenuItemCmdModifiers") as? NSNumber)?.intValue {
+                items.append((ch.lowercased(), mods, item))
+            }
+            scan(item, depth + 1)
+        }
+    }
+    scan(bar, 0)
+    menuShortcutCache[pid] = (Date(), items)
+    return items.first { $0.0 == keyChar && $0.1 == want }?.2
+}
+
+func evictMenuCache(_ pid: pid_t) { menuShortcutCache[pid] = nil }
+
+/// Press one key: menu item (cmd/ctrl shortcuts) -> focused element's
+/// AXConfirm/AXCancel (Return/Escape) -> window-stamped pid key event inside
+/// a focus-without-raise window-key session. Frontmost app never changes.
+func pressOneKey(vk: UInt16, flags: CGEventFlags, rawKey: String, pid: pid_t) -> String {
+    let frontBefore = Background.frontmostPid()
+    let creatingChord = flags.contains(.maskCommand) && [45, 31, 17].contains(vk)
+    let windowsBefore = creatingChord ? AX.elements(AX.copyAttr(AX.appElement(pid: pid), kAXWindowsAttribute)).count : 0
+    var resultVia: String? = nil
+    let t0 = Date()
+    func seg(_ label: String) {
+        if ProcessInfo.processInfo.environment["COREUSE_TIMING"] == "1" {
+            logErr("pressOneKey \(label): \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+        }
+    }
+    let base = rawKey.split(separator: "+").last.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    // AXConfirm probe only when backgrounded: a frontmost target receives the
+    // plain key event directly, and the probe costs two slow AX round-trips.
+    if flags.isEmpty, vk == 36 || vk == 53, !Background.isFront(pid),
+       let f = AX.focusedElement(pid: pid) {
+        let action = vk == 36 ? "AXConfirm" : "AXCancel"
+        if AX.actionNames(f).contains(action), AX.perform(f, action) == .success {
+            seg("ax-confirm")
+            resultVia = vk == 36 ? "ax-confirm" : "ax-cancel"
+        }
+    }
+    seg("after-confirm-probe")
+    // Window-stamped pid events first: empirically these land in background
+    // apps (Calculator cmd+q) where menu AXPress from a bare CLI process can
+    // report success yet be ignored. Menu routing is the fallback.
+    let stamped = Background.withKeyWindow(pid) { () -> Bool in
+        if Background.isFront(pid) {
+            EventPoster.pressKey(vk: vk, flags: flags, pid: pid)
+            return true
+        }
+        return EventPoster.pressKeyStamped(vk: vk, flags: flags, pid: pid)
+    }
+    seg("after-stamped")
+    if stamped {
+        resultVia = "events"
+    } else if base.count == 1, let item = menuItemForKeyChar(base, flags: flags, pid: pid) {
+        let ok = Background.withKeyWindow(pid) { AX.perform(item, kAXPressAction) == .success }
+        seg("after-menu")
+        if ok { resultVia = "menu" }
+        evictMenuCache(pid)
+    }
+    if resultVia == nil { resultVia = "events" }
+    // Frontmost-restore guard for window chords (cmd+n/o/t/w): AppKit often
+    // activates the target app asynchronously when a new window orders front
+    // (observed 0.3-4s after the key event under load). Poll for the steal
+    // and hand frontmost back; exit early once a new window has appeared and
+    // no activation followed within a grace period.
+    if let via = resultVia, frontBefore != 0, frontBefore != pid,
+       flags.contains(.maskCommand), [45, 31, 17, 13].contains(vk) {
+        let creating = creatingChord
+        let appEl = AX.appElement(pid: pid)
+        let beforeCount = windowsBefore
+        var increaseAt: Date? = nil
+        let deadline = Date().addingTimeInterval(creating ? 6.0 : 1.5)
+        var restored = false
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            if Background.isFront(pid) {
+                _ = AppLifecycle.activate(pid: frontBefore, waitMs: 120)
+                seg("front-restored")
+                restored = true
+                break
+            }
+            if creating, increaseAt == nil,
+               AX.elements(AX.copyAttr(appEl, kAXWindowsAttribute)).count > beforeCount {
+                increaseAt = Date()
+            } else if let inc = increaseAt, Date().timeIntervalSince(inc) > 0.5 {
+                break
+            }
+        }
+        if restored { return via + "+front-restored" }
+        if creating {
+            // Late-activation backstop: under load, new-window activation can
+            // land seconds after the key event (past any sane blocking poll).
+            // Re-check at +8s and hand frontmost back if the target took it.
+            let targetPid = pid
+            let restorePid = frontBefore
+            // NSRunningApplication.activate() from a non-main thread is
+            // unreliable here (our main thread blocks in readLine), so
+            // restore via an osascript activation subprocess (by app name —
+            // bundle-id form silently fails for Finder). Two checks: late
+            // activations under load can land after the first one.
+            let restoreName = AppLifecycle.runningApp(pid: restorePid)?.localizedName
+            // Detached thread (not GCD/main queue: our main thread blocks in
+            // readLine, which can starve queued blocks in this CLI process).
+            Thread.detachNewThread {
+                for delay in [8.0, 20.0] {
+                    Thread.sleep(forTimeInterval: delay == 8.0 ? 8.0 : 12.0)
+                    guard Background.isFront(targetPid) else { continue }
+                    if let name = restoreName {
+                        let proc = Process()
+                        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                        proc.arguments = ["-e", "tell application \"\(name)\" to activate"]
+                        try? proc.run()
+                        proc.waitUntilExit()
+                    } else {
+                        _ = AppLifecycle.activate(pid: restorePid, waitMs: 150)
+                    }
+                }
+            }
+            return via + "+late-restore-armed"
+        }
+    }
+    return resultVia!
+}
+
+/// AX insertion at the caret (replaces selection): instant, any length,
+/// background-safe. Verified by readback.
+func tryAXInsert(_ el: AXUIElement?, _ text: String) -> Bool {
+    guard let el else { return false }
+    var settable = DarwinBoolean(false)
+    guard AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute as CFString, &settable) == .success,
+          settable.boolValue else { return false }
+    _ = AX.setAttr(el, kAXFocusedAttribute, kCFBooleanTrue)
+    guard AX.setAttr(el, kAXSelectedTextAttribute, text as CFString) == .success else { return false }
+    Thread.sleep(forTimeInterval: 0.03)
+    return (AX.valueString(el) ?? "").contains(text)
 }
 
 // MARK: - press_key
@@ -553,16 +872,31 @@ func handlePressKey(_ a: [String: Any]) throws -> ToolOutcome {
     if let keys = a["keys"] as? [String], !keys.isEmpty {
         let pid0: pid_t = (a["pid"] != nil || a["app"] != nil) ? try resolveAppArg(a).pid : workingPid(a, session: session)
         try denyCheck(a, pid: pid0)
+        var seqVias: [String] = []
         for k in keys {
-            guard let p0 = KeyCodes.parse(k) else {
+            guard var p0 = KeyCodes.parse(k) else {
                 throw ToolFailure("INVALID_PARAMS", "Unknown key '\(k)' in sequence. \(KeyCodes.supportedHint)")
+            }
+            if let mods = a["modifiers"] as? [String] {
+                var extra: CGEventFlags = []
+                for mm in mods {
+                    switch mm.lowercased() {
+                    case "cmd", "command", "meta": extra.insert(.maskCommand)
+                    case "ctrl", "control": extra.insert(.maskControl)
+                    case "alt", "option": extra.insert(.maskAlternate)
+                    case "shift": extra.insert(.maskShift)
+                    case "fn": extra.insert(.maskSecondaryFn)
+                    default: break
+                    }
+                }
+                p0 = (p0.vk, p0.flags.union(extra))
             }
             if KeyCodes.isDestructiveChord(vk: p0.vk, flags: p0.flags), !a.bool("confirm") {
                 throw ToolFailure("SAFETY_CONFIRM_REQUIRED", "'\(k)' is a quit/lock chord. Re-issue with confirm=true if intended.")
             }
-            EventPoster.pressKey(vk: p0.vk, flags: p0.flags, pid: pid0)
+            seqVias.append(pressOneKey(vk: p0.vk, flags: p0.flags, rawKey: k, pid: pid0))
         }
-        var outcome = ToolOutcome(object: ["pressed": true, "sequence": keys, "count": keys.count, "pid": Int(pid0), "snapshot_id": session.snapshotId])
+        var outcome = ToolOutcome(object: ["pressed": true, "sequence": keys, "sequence_via": seqVias, "count": keys.count, "pid": Int(pid0), "snapshot_id": session.snapshotId])
         appendReturnState(a, session: session, into: &outcome, pid: pid0, bundleId: bundleOfPid(pid0))
         return outcome
     }
@@ -597,8 +931,8 @@ func handlePressKey(_ a: [String: Any]) throws -> ToolOutcome {
         pid = workingPid(a, session: session)
     }
     try denyCheck(a, pid: pid)
-    EventPoster.pressKey(vk: parsed.vk, flags: parsed.flags, pid: pid)
-    var obj: [String: Any] = ["pressed": true, "key": key, "vk": Int(parsed.vk),
+    let pressVia = pressOneKey(vk: parsed.vk, flags: parsed.flags, rawKey: key, pid: pid)
+    var obj: [String: Any] = ["pressed": true, "key": key, "via": pressVia, "vk": Int(parsed.vk),
                               "pid": Int(pid), "snapshot_id": session.snapshotId]
     var outcome = ToolOutcome(object: obj)
     appendReturnState(a, session: session, into: &outcome, pid: pid, bundleId: bundleOfPid(pid))
