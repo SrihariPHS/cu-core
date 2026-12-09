@@ -99,6 +99,13 @@ func typingLanded(beforeRaw: String?, beforeStripped: String?, want: String, cur
     guard curS.contains(want) else { return false }
     guard let beforeRaw else { return true }
     if current == beforeRaw { return false }
+    // Pure-append region (before is a prefix of current): landed text
+    // must be a SUFFIX of the stripped current — contains alone accepts
+    // transpositions whose characters still appear in order multiset
+    // but not sequence (cand22 space moved to before "123").
+    if current.hasPrefix(beforeRaw) {
+        return curS.hasSuffix(want)
+    }
     if let beforeStripped, beforeStripped.contains(want) {
         return strippedOccurrences(curS, needle: want) > strippedOccurrences(beforeStripped, needle: want)
     }
@@ -135,6 +142,15 @@ func verificationExcerpt(_ s: String) -> String {
 /// head excerpt truncates away).
 func verificationSuffix(_ s: String) -> String {
     s.count > 120 ? String(s.suffix(120)) : s
+}
+/// First index where the landed delta region differs from expected
+/// (pure-append case), or -1 when they match / not pure-append.
+func firstMismatchIndex(expected: String, before: String, actual: String) -> Int {
+    guard actual.hasPrefix(before) else { return -1 }
+    let delta = Array(actual.dropFirst(before.count))
+    let exp = Array(expected)
+    for i in 0..<min(delta.count, exp.count) where delta[i] != exp[i] { return i }
+    return -1
 }
 enum InsertedRangeClear { case cleared, nothingToClear, notIdentifiable }
 /// Clear ONLY the pure-insertion range identifiable from before/after:
@@ -2261,13 +2277,13 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
                 }
                 let clearResult = clearInsertedRange(insertTarget, pid: pid, before: before, current: actual)
                 guard clearResult == .cleared || clearResult == .nothingToClear else {
-                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not verify against the expected text and the inserted range does not provably reconstruct the before-value (append-only field or non-pure insertion); not retyping into this field and refusing to claim success.", details: ["expected_chars": text.count, "delta_chars": actual.count - before.count, "before_chars": before.count, "after_chars": actual.count, "before_excerpt": verificationExcerpt(before), "after_excerpt": verificationExcerpt(actual), "before_suffix": verificationSuffix(before), "after_suffix": verificationSuffix(actual), "dropped_chars": typingDroppedChars, "garbled_chars": max(0, text.count - typingDroppedChars - max(0, actual.count - before.count))])
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Key-window typing did not verify against the expected text and the inserted range does not provably reconstruct the before-value (append-only field or non-pure insertion); not retyping into this field and refusing to claim success.", details: ["expected_chars": text.count, "delta_chars": actual.count - before.count, "before_chars": before.count, "after_chars": actual.count, "before_excerpt": verificationExcerpt(before), "after_excerpt": verificationExcerpt(actual), "before_suffix": verificationSuffix(before), "after_suffix": verificationSuffix(actual), "dropped_chars": typingDroppedChars, "garbled_chars": max(0, text.count - typingDroppedChars - max(0, actual.count - before.count)), "first_mismatch_index": firstMismatchIndex(expected: text, before: before, actual: actual)])
                 }
                 _ = tryAXInsert(insertTarget, text)
                 let retry = pollValueMatchesExpected(insertTarget, expected: text, before: before)
                 guard retry.matched else {
                     let retryDelta = (retry.actual.map { $0.count } ?? before.count) - before.count
-                    throw ToolFailure("EVENT_NOT_DELIVERED", "Typing did not land the expected text: key-window attempt mismatched, the inserted range was cleared, and the AX-insert retry also mismatched after 800ms. Refusing to claim success.", details: ["expected_chars": text.count, "delta_chars": retryDelta, "before_chars": before.count, "after_chars": retry.actual.map { $0.count } ?? -1, "before_excerpt": verificationExcerpt(before), "after_excerpt": retry.actual.map { verificationExcerpt($0) } ?? "<unreadable>", "before_suffix": verificationSuffix(before), "after_suffix": retry.actual.map { verificationSuffix($0) } ?? "<unreadable>", "dropped_chars": typingDroppedChars, "garbled_chars": max(0, text.count - max(0, retryDelta))])
+                    throw ToolFailure("EVENT_NOT_DELIVERED", "Typing did not land the expected text: key-window attempt mismatched, the inserted range was cleared, and the AX-insert retry also mismatched after 800ms. Refusing to claim success.", details: ["expected_chars": text.count, "delta_chars": retryDelta, "before_chars": before.count, "after_chars": retry.actual.map { $0.count } ?? -1, "before_excerpt": verificationExcerpt(before), "after_excerpt": retry.actual.map { verificationExcerpt($0) } ?? "<unreadable>", "before_suffix": verificationSuffix(before), "after_suffix": retry.actual.map { verificationSuffix($0) } ?? "<unreadable>", "dropped_chars": typingDroppedChars, "garbled_chars": max(0, text.count - max(0, retryDelta)), "first_mismatch_index": firstMismatchIndex(expected: text, before: before, actual: retry.actual ?? "")])
                 }
                 verified = true
                 via = "ax-insert-retry"
