@@ -633,18 +633,22 @@ func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
 /// actions; center-click focus (verified) + key-window stamped arrows;
 /// plain posted keycodes (verified focus only); track-drag nudges;
 /// hold-focus plain keys (one held key-window scope); slow position
-/// drag. Delta recomputed from readback every step, shared 70-step
+/// drag; transient-activation fallback (last resort, fronted/restored
+/// reported, skipped under strict_background). Delta recomputed from
+/// readback every step, shared 70-step
 /// budget, per-mechanism steps in failure details.
 /// Throws EVENT_NOT_DELIVERED if not exactly reached.
-func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
+func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double, strictBackground: Bool = false) throws -> (via: String, steps: Int, finalValue: Double, fronted: Bool, restored: Bool) {
     let tolerance = 0.000001
     var steps = 0
     let maxSteps = 70
     func matches(_ v: Double?) -> Bool { v.map { abs($0 - target) <= tolerance } ?? false }
     var degenerateRange = false
     var mechanismSteps: [String: Int] = [:]
+    var activationFronted = false
+    var activationRestored = true
     func failureDetails(final: Double?, steps: Int) -> [String: Any] {
-        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps, "degenerate_range": degenerateRange, "mechanism_steps": mechanismSteps]
+        var d: [String: Any] = ["element_id": eid, "role": meta.role, "requested_value": target, "steps_used": steps, "degenerate_range": degenerateRange, "mechanism_steps": mechanismSteps, "fronted": activationFronted, "restored": activationRestored]
         if let final { d["final_value"] = final } else { d["final_value"] = NSNull() }
         return d
     }
@@ -658,13 +662,13 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     // is meaningless there — do not reject, skip the numeric AX set, and
     // go straight to the focused arrow-key path below.
     if let lo, let hi, hi <= lo { degenerateRange = true }
-    if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
+    if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur, false, true) }
     if !degenerateRange {
         mechanismSteps["ax-set"] = 0
         _ = AX.setAttr(el, kAXValueAttribute, NSNumber(value: target) as CFTypeRef)
         for _ in 0..<8 {
             Thread.sleep(forTimeInterval: 0.05)
-            if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
+            if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur, false, true) }
         }
     }
     // Mechanism 1: AX-native increment/decrement actions, when offered.
@@ -680,7 +684,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         var noAXProgress = 0
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
-            if matches(cur) { return ("ax-increment-decrement", steps, cur) }
+            if matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
             let increment = target > cur
             guard increment ? hasIncAction : hasDecAction else { break }
             guard AX.perform(el, increment ? "AXIncrement" : "AXDecrement") == .success else { break }
@@ -694,7 +698,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     if abs(n - cur) > tolerance { changed = true; break }
                 }
             }
-            if matches(newVal) { return ("ax-increment-decrement", steps, newVal) }
+            if matches(newVal) { return ("ax-increment-decrement", steps, newVal, false, true) }
             if changed {
                 noAXProgress = 0
             } else {
@@ -702,7 +706,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 if noAXProgress >= 2 { break }
             }
         }
-        if let cur = sliderReadback(el), matches(cur) { return ("ax-increment-decrement", steps, cur) }
+        if let cur = sliderReadback(el), matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
         mechanismSteps["ax-increment-decrement"] = steps - incStartStep
     }
     // Focus the exact slider and verify before pressing anything:
@@ -726,7 +730,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         guard let cur = sliderReadback(el) else {
             throw ToolFailure("EVENT_NOT_DELIVERED", "Slider value could not be read back to drive arrow-key steps toward requested value \(target).", details: failureDetails(final: nil, steps: steps))
         }
-        if matches(cur) { return ("slider-arrow-keys", steps, cur) }
+        if matches(cur) { return ("slider-arrow-keys", steps, cur, false, true) }
         let mapping = axes[axisIndex]
         let increment = target > cur
         guard pressSliderArrowKeyWindow(vk: increment ? mapping.incVk : mapping.decVk, chars: increment ? mapping.incChars : mapping.decChars, pid: meta.pid) else {
@@ -743,7 +747,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 if abs(n - cur) > tolerance { changed = true; break }
             }
         }
-        if matches(newVal) { return ("slider-arrow-keys", steps, newVal) }
+        if matches(newVal) { return ("slider-arrow-keys", steps, newVal, false, true) }
         if changed {
             noAxisProgress = 0
         } else {
@@ -774,7 +778,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         noAxisProgress = 0
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
-            if matches(cur) { return ("slider-plain-keycodes", steps, cur) }
+            if matches(cur) { return ("slider-plain-keycodes", steps, cur, false, true) }
             let mapping = axes[axisIndex]
             let increment = target > cur
             guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
@@ -788,7 +792,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     if abs(n - cur) > tolerance { changed = true; break }
                 }
             }
-            if matches(newVal) { return ("slider-plain-keycodes", steps, newVal) }
+            if matches(newVal) { return ("slider-plain-keycodes", steps, newVal, false, true) }
             if changed {
                 noAxisProgress = 0
             } else {
@@ -804,7 +808,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 }
             }
         }
-        if let cur = sliderReadback(el), matches(cur) { return ("slider-plain-keycodes", steps, cur) }
+        if let cur = sliderReadback(el), matches(cur) { return ("slider-plain-keycodes", steps, cur, false, true) }
         mechanismSteps["plain-keycodes"] = steps - plainStartStep
     }
     // Mechanism B: track-drag nudges from the slider frame center via
@@ -823,7 +827,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         var noDragProgress = 0
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
-            if matches(cur) { return ("slider-track-drag", steps, cur) }
+            if matches(cur) { return ("slider-track-drag", steps, cur, false, true) }
             let increment = target > cur
             let toPt: CGPoint = horizontalPrimary
                 ? CGPoint(x: center.x + (increment ? stepPxX : -stepPxX), y: center.y)
@@ -841,7 +845,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     if abs(n - cur) > tolerance { changed = true; break }
                 }
             }
-            if matches(newVal) { return ("slider-track-drag", steps, newVal) }
+            if matches(newVal) { return ("slider-track-drag", steps, newVal, false, true) }
             if changed {
                 noDragProgress = 0
             } else {
@@ -849,7 +853,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 if noDragProgress >= 2 { break }
             }
         }
-        if let cur = sliderReadback(el), matches(cur) { return ("slider-track-drag", steps, cur) }
+        if let cur = sliderReadback(el), matches(cur) { return ("slider-track-drag", steps, cur, false, true) }
         mechanismSteps["drag-micro"] = steps - microDragStartStep
     }
     // Mechanism C: hold-focus press. One withKeyWindow scope held for
@@ -909,8 +913,8 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         }
     }
     mechanismSteps["hold-focus-plain-keys"] = steps - holdStartStep
-    if let v = holdReachedValue { return ("slider-hold-focus-plain-keys", steps, v) }
-    if let cur = sliderReadback(el), matches(cur) { return ("slider-hold-focus-plain-keys", steps, cur) }
+    if let v = holdReachedValue { return ("slider-hold-focus-plain-keys", steps, v, false, true) }
+    if let cur = sliderReadback(el), matches(cur) { return ("slider-hold-focus-plain-keys", steps, cur, false, true) }
     // Mechanism D: slow position drag. Mouse-down at the track position
     // for the CURRENT value, interpolated move to the target position,
     // mouse-up (EventPoster.drag: 10 interpolated steps x 16ms + 12ms
@@ -947,7 +951,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         var noSlowProgress = 0
         while steps < maxSteps {
             guard let cur = sliderReadback(el) else { break }
-            if matches(cur) { return ("slider-slow-drag", steps, cur) }
+            if matches(cur) { return ("slider-slow-drag", steps, cur, false, true) }
             Background.withKeyWindow(meta.pid) {
                 EventPoster.drag(from: pointForValue(cur), to: pointForValue(target), pid: meta.pid, window: winD)
             }
@@ -961,7 +965,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                     if abs(n - cur) > tolerance { changed = true; break }
                 }
             }
-            if matches(newVal) { return ("slider-slow-drag", steps, newVal) }
+            if matches(newVal) { return ("slider-slow-drag", steps, newVal, false, true) }
             if changed {
                 noSlowProgress = 0
             } else {
@@ -970,12 +974,109 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
             }
         }
         mechanismSteps["drag-slow-position"] = steps - slowDragStartStep
-        if let cur = sliderReadback(el), matches(cur) { return ("slider-slow-drag", steps, cur) }
+        if let cur = sliderReadback(el), matches(cur) { return ("slider-slow-drag", steps, cur, false, true) }
+    }
+    // Final mechanism: transient activation tier (LAST RESORT, only after
+    // every background mechanism above has failed). NOTE: set_value on
+    // sliders may transiently front the target app here — frontmost is
+    // saved, activation verified (AXFrontmost poll <=1s), presses happen
+    // in that scope, and the previous frontmost is restored (verified)
+    // BEFORE returning. fronted/restored are always reported honestly.
+    // Skipped entirely when strict_background was passed, or when no
+    // previous frontmost pid can be recorded to restore to.
+    if !strictBackground, steps < maxSteps {
+        let actStartStep = steps
+        let prevFrontPid = Background.frontmostPid()
+        if prevFrontPid != 0 {
+            activationFronted = prevFrontPid != meta.pid
+            func restorePreviousFrontmost() {
+                guard activationFronted else { activationRestored = true; return }
+                _ = AppLifecycle.activate(pid: prevFrontPid, waitMs: 250)
+                let restoreDeadline = Date().addingTimeInterval(1.0)
+                while Date() < restoreDeadline {
+                    if Background.isFront(prevFrontPid) { break }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                activationRestored = Background.isFront(prevFrontPid)
+            }
+            var frontVerified = prevFrontPid == meta.pid
+            if activationFronted {
+                _ = AppLifecycle.activate(pid: meta.pid, waitMs: 250)
+                let frontDeadline = Date().addingTimeInterval(1.0)
+                while Date() < frontDeadline {
+                    if Background.isFront(meta.pid) { frontVerified = true; break }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+            }
+            if frontVerified {
+                var clickFocused = false
+                if let c = liveCenter(el, meta: meta) {
+                    let widF = Background.windowID(of: el)
+                    let winF = widF > 0 ? widF : Background.windowAt(c, meta.pid)
+                    EventPoster.click(at: c, pid: meta.pid, button: "left", count: 1, window: winF)
+                    for _ in 0..<4 {
+                        if sliderIsFocused(el, pid: meta.pid) { clickFocused = true; break }
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                }
+                var reachedValue: Double? = nil
+                if clickFocused {
+                    var actAxis = horizontalPrimary ? 0 : 1
+                    var actSwitched = false
+                    var actNoProgress = 0
+                    while steps < maxSteps {
+                        guard let cur = sliderReadback(el) else { break }
+                        if matches(cur) { reachedValue = cur; break }
+                        let mapping = axes[actAxis]
+                        let increment = target > cur
+                        guard postPlainArrowKey(vk: increment ? mapping.incVk : mapping.decVk, pid: meta.pid) else { break }
+                        steps += 1
+                        var changed = false
+                        var newVal = cur
+                        for _ in 0..<5 {
+                            Thread.sleep(forTimeInterval: 0.03)
+                            if let n = sliderReadback(el) {
+                                newVal = n
+                                if abs(n - cur) > tolerance { changed = true; break }
+                            }
+                        }
+                        if matches(newVal) { reachedValue = newVal; break }
+                        if changed {
+                            actNoProgress = 0
+                        } else {
+                            actNoProgress += 1
+                            if actNoProgress >= 2 {
+                                if !actSwitched {
+                                    actAxis = 1 - actAxis
+                                    actSwitched = true
+                                    actNoProgress = 0
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+                restorePreviousFrontmost()
+                mechanismSteps["activate-fallback"] = steps - actStartStep
+                if let reachedValue {
+                    return ("slider-activate-fallback", steps, reachedValue, activationFronted, activationRestored)
+                }
+                if let cur = sliderReadback(el), matches(cur) {
+                    return ("slider-activate-fallback", steps, cur, activationFronted, activationRestored)
+                }
+            } else {
+                restorePreviousFrontmost()
+                mechanismSteps["activate-fallback"] = steps - actStartStep
+            }
+        } else {
+            mechanismSteps["activate-fallback"] = 0
+        }
     }
     let final = sliderReadback(el)
-    if let final, matches(final) { return ("slider-arrow-keys", steps, final) }
+    if let final, matches(final) { return ("slider-arrow-keys", steps, final, false, true) }
     let finalText = final.map { String($0) } ?? "<unreadable>"
-    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow/plain-key/hold-focus/drag mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
+    throw ToolFailure("EVENT_NOT_DELIVERED", "Slider did not reach requested value \(target) after \(steps) step(s) across AX set/increment/arrow/plain-key/hold-focus/drag/activate mechanisms (final readback: \(finalText)).", details: failureDetails(final: final, steps: steps))
 }
 
 // MARK: - set_value
@@ -1000,9 +1101,10 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
         guard let target = sliderDoubleValue(raw) else {
             throw Err.invalidParams("set_value for AXSlider needs a numeric value (number or numeric string).")
         }
-        let slider = try setSliderValue(el, eid: eid, meta: meta, target: target)
+        let slider = try setSliderValue(el, eid: eid, meta: meta, target: target, strictBackground: a.bool("strict_background"))
         var obj: [String: Any] = ["set": true, "via": slider.via, "verified": true, "pid": Int(meta.pid), "element_id": eid,
                                   "value": target, "final_value": slider.finalValue, "steps": slider.steps,
+                                  "fronted": slider.fronted, "restored": slider.restored,
                                   "value_chars": -1, "snapshot_id": session.snapshotId, "generation": session.generation]
         if a.bool("submit") {
             let liveActions = meta.actions.isEmpty ? AX.actionNames(el) : meta.actions
