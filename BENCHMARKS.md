@@ -206,9 +206,13 @@ click no-effect escalation (bounded, toggle-safe).
 **Speed-fix loop (rounds 21-25, after the soak):** click fingerprint checks were
 staged to a 0 ms first read (common-case added latency ~0-5 ms) and typing moved to
 chunked stamped-vk transactions with per-chunk verification, in-order fallback and
-suffix-new-landing acceptance. Independent review #3 on the candidate build and the
-installed run both pass 10/10 with micro medians under target (click <=15 ms,
-type <=50 ms); exact numbers, n, loads and binary shas in
+suffix-new-landing acceptance. Independent review #3 ran the candidate build
+(binary sha256 `48cafaaa…`, not the installed binary): 10/10, micro click median
+7.57 ms, micro type median 35.65 ms (n=7 each, 1-min load 49–55). The installed
+binary (`c076c3db…`) was run once by the working agent, not an independent reviewer:
+10/10, micro click median 15.35 ms (misses the <=15 ms target by 0.35 ms, 1-min load
+57–96), micro type median 39.52 ms. An independent review of the installed binary is
+pending. Exact numbers, n, loads and binary shas in
 [`verify-overnight/speed-loop-summary.json`](verify-overnight/speed-loop-summary.json).
 
 **Known platform limitations (measured, both servers):** macOS Clock's
