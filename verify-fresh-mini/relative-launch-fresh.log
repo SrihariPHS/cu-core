@@ -1,0 +1,29 @@
+rep0 coreuse   Calculator  launch=    584ms state=   120ms err=False
+rep0 agent     Calculator  launch=   1400ms state=  2385ms err=False
+rep0 coreuse   Notes       launch=    896ms state=  1444ms err=False
+rep0 agent     Notes       launch=   2131ms state=  4322ms err=False
+rep0 coreuse   Safari      launch=    757ms state=   193ms err=False
+rep0 agent     Safari      launch=   1388ms state=  2295ms err=False
+rep1 coreuse   Calculator  launch=    464ms state=    81ms err=False
+rep1 agent     Calculator  launch=   1207ms state=  2366ms err=False
+rep1 coreuse   Notes       launch=    426ms state=   606ms err=False
+rep1 agent     Notes       launch=   1452ms state=  3245ms err=False
+rep1 coreuse   Safari      launch=    460ms state=   134ms err=False
+rep1 agent     Safari      launch=   1329ms state=  2269ms err=False
+rep2 coreuse   Calculator  launch=    369ms state=    71ms err=False
+rep2 agent     Calculator  launch=   1141ms state=  2356ms err=False
+rep2 coreuse   Notes       launch=    408ms state=   609ms err=False
+rep2 agent     Notes       launch=   1508ms state=  3491ms err=False
+rep2 coreuse   Safari      launch=    627ms state=   170ms err=False
+rep2 agent     Safari      launch=   1548ms state=  2306ms err=False
+
+== MEDIANS (3 reps) ==
+coreuse        Calculator  launch med=    464ms reps=[369, 464, 584] | state med=    81ms reps=[71, 81, 120]
+coreuse        Notes       launch med=    426ms reps=[408, 426, 896] | state med=   609ms reps=[606, 609, 1444]
+coreuse        Safari      launch med=    627ms reps=[460, 627, 757] | state med=   170ms reps=[134, 170, 193]
+agent-desktop  Calculator  launch med=   1207ms reps=[1141, 1207, 1400] | state med=  2366ms reps=[2356, 2366, 2385]
+agent-desktop  Notes       launch med=   1508ms reps=[1452, 1508, 2131] | state med=  3491ms reps=[3245, 3491, 4322]
+agent-desktop  Safari      launch med=   1388ms reps=[1329, 1388, 1548] | state med=  2295ms reps=[2269, 2295, 2306]
+
+OVERALL launch median: coreuse=464ms agent-desktop=1400ms
+frontmost end: T3 Code (Nightly)

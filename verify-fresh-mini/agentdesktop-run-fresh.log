@@ -1,0 +1,42 @@
+[warmup] Calculator pass=True
+[warmup] TextEdit pass=False
+[warmup] Finder pass=True
+[warmup] Safari pass=True
+[warmup] Terminal pass=True
+[warmup] Calendar pass=True
+[warmup] Clock pass=True
+[warmup] Dictionary pass=True
+[warmup] System Settings pass=True
+[warmup] Reminders pass=False
+[recorded] Calculator pass=True wall_ms=6350 calls=5
+[recorded] TextEdit pass=True wall_ms=39316 calls=17
+[recorded] Finder pass=True wall_ms=3472 calls=7
+[recorded] Safari pass=True wall_ms=7648 calls=6
+[recorded] Terminal pass=True wall_ms=11151 calls=9
+[recorded] Calendar pass=True wall_ms=7138 calls=6
+[recorded] Clock pass=True wall_ms=6038 calls=5
+[recorded] Dictionary pass=True wall_ms=6157 calls=6
+[recorded] System Settings pass=True wall_ms=5933 calls=4
+[recorded] Reminders pass=False wall_ms=3984 calls=6
+PASS 9/10 total_wall_ms=97187 total_calls=71 restarts=1
+  Calculator: pass=True wall_ms=6350 calls=5
+  TextEdit: pass=True wall_ms=39316 calls=17
+  Finder: pass=True wall_ms=3472 calls=7
+  Safari: pass=True wall_ms=7648 calls=6
+  Terminal: pass=True wall_ms=11151 calls=9
+  Calendar: pass=True wall_ms=7138 calls=6
+  Clock: pass=True wall_ms=6038 calls=5
+  Dictionary: pass=True wall_ms=6157 calls=6
+  System Settings: pass=True wall_ms=5933 calls=4
+  Reminders: pass=False wall_ms=3984 calls=6
+medians snapshot=663.6 click=5066.1 launch=1365.0 press=389.6 set_value=81.8 type=64.2
+micro desktop_snapshot: median_ms=229.9 min_ms=202.7 max_ms=2403.1 reps_ms=[2403.1, 245.8, 248.6, 218.5, 229.9, 202.7, 209.9]
+micro desktop_click: median_ms=371.0 min_ms=355.6 max_ms=426.3 reps_ms=[426.3, 373.4, 371.0, 362.8, 355.6, 359.5, 386.6]
+micro desktop_press: median_ms=318.8 min_ms=56.8 max_ms=350.3 reps_ms=[56.8, 344.9, 312.7, 317.0, 350.3, 330.1, 318.8]
+micro desktop_set_value: median_ms=56.4 min_ms=50.4 max_ms=72.8 reps_ms=[72.8, 56.4, 62.7, 54.9, 68.1, 50.5, 50.4]
+micro desktop_type: median_ms=52.9 min_ms=50.4 max_ms=70.4 reps_ms=[64.1, 50.4, 50.7, 52.9, 61.0, 70.4, 51.5]
+outliers count=3 unexplained=3
+Reminders exact error: {'code': 'ACTION_FAILED', 'message': 'Selection was delivered but its effect could not be verified'}
+loadavg={'start': {'1m': 28.6, '5m': 23.27, '15m': 22.4, 'list': [28.6, 23.27, 22.4], 'at': '2026-12-09T09:01:15.474711+00:00'}, 'mid': {'1m': 39.86, '5m': 28.29, '15m': 24.41, 'list': [39.86, 28.29, 24.41], 'at': '2026-12-09T09:02:33.652839+00:00'}, 'end': {'1m': 39.2, '5m': 31.0, '15m': 26.03, 'list': [39.2, 31.0, 26.03], 'at': '2026-12-09T09:04:53.058579+00:00'}}
+results=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/agentdesktop-results.json
+driver=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/bench_agentdesktop_freshmini.py

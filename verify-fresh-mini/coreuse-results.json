@@ -1,0 +1,2708 @@
+{
+  "server": "coreuse",
+  "binary": "/Users/srihari/.local/bin/coreuse",
+  "binary_sha256": "28bc17cfe9a4198fc674b4d2d0a7096ed7f5bbcf0819440dd14e72a88e890c40",
+  "server_binary": "/Users/srihari/.local/bin/coreuse",
+  "version": "1.0.0",
+  "protocol": "warmup+restart+recorded+outlier-retry+micro (v3)",
+  "tool_name_mapping": {
+    "launch_app": "launch",
+    "get_app_state": "snapshot",
+    "click": "click",
+    "press_key": "press",
+    "set_value": "set_value",
+    "type_text": "type",
+    "close_window": "quit",
+    "hover": "hover",
+    "screenshot": "screenshot",
+    "activate_app": "activate"
+  },
+  "started_at": "2026-12-09T08:59:05.879388+00:00",
+  "finished_at": "2026-12-09T09:01:11.931871+00:00",
+  "loadavg_samples": [
+    {
+      "label": "start",
+      "at": "2026-12-09T08:59:05.879682+00:00",
+      "loadavg": [
+        15.73,
+        18.4,
+        20.74
+      ]
+    },
+    {
+      "label": "mid_after_recorded",
+      "at": "2026-12-09T09:00:57.390460+00:00",
+      "loadavg": [
+        31.79,
+        23.49,
+        22.45
+      ]
+    },
+    {
+      "label": "end",
+      "at": "2026-12-09T09:01:11.931805+00:00",
+      "loadavg": [
+        29.0,
+        23.26,
+        22.39
+      ]
+    }
+  ],
+  "loadavg": {
+    "start": [
+      15.73,
+      18.4,
+      20.74
+    ],
+    "mid_after_recorded": [
+      31.79,
+      23.49,
+      22.45
+    ],
+    "mid": [
+      31.79,
+      23.49,
+      22.45
+    ],
+    "end": [
+      29.0,
+      23.26,
+      22.39
+    ]
+  },
+  "revision_note": "v3: fresh numbers, single warmup->restart->recorded->outlier->micro run adapted from verify-v2 driver; post-fix coreuse build (poll-based launch, async warm cache, AXFrontmost guard, stamped-first press routing)",
+  "superseded_runs": [],
+  "marker_textedit": "COREUSE_FM_225ZB3",
+  "server_info": {
+    "version": "1.0.0",
+    "name": "coreuse"
+  },
+  "tools_count": 20,
+  "tools": [
+    {
+      "name": "check_permissions",
+      "description": "Report Accessibility + Screen Recording trust for the coreuse binary, with fix URLs. Call this first when a tool fails with PERMISSION_*.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "description": "If true, trigger the Accessibility prompt once",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "List running regular apps (or all with include_background): pid, bundle_id, name, is_active, is_hidden. Active app first.",
+      "inputSchema": {
+        "properties": {
+          "include_background": {
+            "type": "boolean",
+            "description": "Include accessory/background apps (default false)"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "name": "list_displays",
+      "description": "List displays: index, frame/visible_frame in points, backing scale, main flag. Screenshot display indices refer to this list.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "launch_app",
+      "description": "Launch an app by bundle_id, name, or absolute .app path via LaunchServices (never shell). Returns when running (default wait 10s).",
+      "inputSchema": {
+        "additionalProperties": true,
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "name": {
+            "description": "App name to launch",
+            "type": "string"
+          },
+          "bundle_id": {
+            "description": "Bundle id to launch",
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute .app path"
+          },
+          "wait_seconds": {
+            "type": "number",
+            "description": "Wait for running process (default 10, max 30; 0 = start and return)"
+          }
+        }
+      }
+    },
+    {
+      "name": "activate_app",
+      "description": "Bring a running app's windows to the foreground and give it keyboard focus.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "wait_ms": {
+            "type": "integer",
+            "description": "Poll until active (default 150)"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list",
+            "type": "boolean"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "bundle_id": {
+            "type": "string",
+            "description": "Bundle id"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "get_app_state",
+      "description": "Snapshot an app's accessibility tree: flat elements with ephemeral ids (e12), roles, titles, values (secure fields redacted), frames in points, and AX actions. Defaults to interactive controls only (like munim's outline); pass full=true for every element, or query=<text> to scan the whole tree for matches (query searches past max_elements — the cap is max MATCHES returned, at most 200). Results may carry cached:true + cache_age_ms (4s snapshot cache; pass force_fresh to bypass). Ids are valid only until the NEXT snapshot in this session (match/return_state also snapshot internally) — re-snapshot after acting to verify. truncated/truncated_reason/dropped_queued say when the walk budget bit.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "type": "object",
+        "properties": {
+          "interactive_only": {
+            "description": "Only return interactive controls (plus ancestors)",
+            "type": "boolean"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "force_fresh": {
+            "type": "boolean",
+            "description": "Bypass the 4s snapshot cache and always re-walk"
+          },
+          "query": {
+            "description": "Only return elements (plus ancestors) whose role/title/description/value contains this text",
+            "type": "string"
+          },
+          "window_index": {
+            "type": "integer",
+            "description": "Limit to one window, 0-based"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "max_elements": {
+            "description": "Walk budget (default 1000, max 5000)",
+            "type": "integer"
+          },
+          "max_depth": {
+            "type": "integer",
+            "description": "Tree depth cap (default 14, max 20)"
+          },
+          "bundle_id": {
+            "description": "Bundle id",
+            "type": "string"
+          },
+          "detailed": {
+            "description": "Include help/identifier/action attributes (slower walk)",
+            "type": "boolean"
+          },
+          "prune_layout": {
+            "type": "boolean",
+            "description": "Hide pure-layout nodes (AXGroup with no title/actions/value)"
+          },
+          "window": {
+            "type": "integer",
+            "description": "Alias of window_index"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "full": {
+            "description": "Return every element (default false = interactive-only outline)",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "click",
+      "description": "Click by element_id (AXPress when available — background-safe, no focus theft) or screen x/y points. Falls back to synthetic mouse events at the element's live center. Destructive-titled elements require confirm=true. Add return_state to verify in the same call.",
+      "inputSchema": {
+        "properties": {
+          "x": {
+            "description": "Screen x in points (with y, no element_id)",
+            "type": "number"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "double": {
+            "type": "boolean",
+            "description": "Double-click"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "button": {
+            "description": "left|right|middle (default left)",
+            "type": "string"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "bundle_id": {
+            "description": "Bundle id (target app for match/element resolution)",
+            "type": "string"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "y": {
+            "type": "number",
+            "description": "Screen y in points"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element id from the latest get_app_state"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Confirm destructive action"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "name": "right_click",
+      "description": "Right-click by element_id (AXShowMenu when available) or x/y points.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "x": {
+            "type": "number",
+            "description": "Screen x"
+          },
+          "y": {
+            "type": "number",
+            "description": "Screen y"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element id from get_app_state"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "bundle_id": {
+            "type": "string",
+            "description": "Bundle id (target app for match/element resolution)"
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Confirm destructive action"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "hover",
+      "description": "Move the pointer over an element (or x/y point) without clicking — opens menus/tooltips; follow with get_app_state to see what appeared.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "bundle_id": {
+            "description": "Bundle id (target app for match/element resolution)",
+            "type": "string"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "x": {
+            "type": "number",
+            "description": "Screen x"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "y": {
+            "type": "number",
+            "description": "Screen y"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element id"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "drag",
+      "description": "Drag from an element/coordinate to an element/coordinate (synthetic mouse drag with interpolated moves).",
+      "inputSchema": {
+        "properties": {
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "bundle_id": {
+            "type": "string",
+            "description": "Bundle id (target app for match/element resolution)"
+          },
+          "to_element_id": {
+            "description": "End element id (or use x1/y1)",
+            "type": "string"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "to_match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "y1": {
+            "type": "number",
+            "description": "End y"
+          },
+          "x1": {
+            "type": "number",
+            "description": "End x"
+          },
+          "from_element_id": {
+            "description": "Start element id",
+            "type": "string"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "x": {
+            "type": "number",
+            "description": "Start x"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Start element id"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "y": {
+            "description": "Start y",
+            "type": "number"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "name": "scroll",
+      "description": "Scroll with the wheel over an element/point/page. direction up|down|left|right (default down), lines default 5.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "x": {
+            "description": "Screen x",
+            "type": "number"
+          },
+          "bundle_id": {
+            "description": "Bundle id (target app for match/element resolution)",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "y": {
+            "type": "number",
+            "description": "Screen y"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "direction": {
+            "description": "up|down|left|right",
+            "type": "string"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element to scroll over"
+          },
+          "lines": {
+            "description": "Wheel lines (default 5)",
+            "type": "number"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "set_value",
+      "description": "Set an element's value via AX (text fields, checkboxes 1/0, sliders). Replaces content — use type_text to append. Secure fields are refused. submit=true presses Return after.",
+      "inputSchema": {
+        "additionalProperties": true,
+        "type": "object",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "submit": {
+            "description": "Press Return after setting",
+            "type": "boolean"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "bundle_id": {
+            "type": "string",
+            "description": "Bundle id (target app for match/element resolution)"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element id from get_app_state"
+          },
+          "value": {
+            "description": "string|number|boolean value to set"
+          },
+          "confirm": {
+            "description": "Confirm destructive action",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "name": "select_text",
+      "description": "Select text in a field: with start/length selects that character range via AX; otherwise selects all (Cmd+A) in the focused field.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "start": {
+            "type": "integer",
+            "description": "0-based character offset"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "bundle_id": {
+            "description": "Bundle id (target app for match/element resolution)",
+            "type": "string"
+          },
+          "element_id": {
+            "description": "Element id",
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "length": {
+            "description": "Character count (default: to end of value)",
+            "type": "integer"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "Type literal text into an element (focused first) or the focused field of pid/app. Background-first: AX caret insertion (verified by readback), else real keystrokes in a focus-without-raise window-key session — frontmost never changes unless activate:true. Appends; replace=true AX-sets instead. Secure fields refused. submit=true appends Return.",
+      "inputSchema": {
+        "properties": {
+          "text": {
+            "description": "Text to type",
+            "type": "string"
+          },
+          "submit": {
+            "description": "Press Return after",
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "bundle_id": {
+            "type": "string",
+            "description": "Bundle id (target app for match/element resolution)"
+          },
+          "replace": {
+            "description": "AX-set (replace) instead of typing",
+            "type": "boolean"
+          },
+          "allow_denied_app": {
+            "description": "Override deny-list for this call (audited)",
+            "type": "boolean"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "element_id": {
+            "type": "string",
+            "description": "Element to focus first"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "activate": {
+            "type": "boolean",
+            "description": "Bring app to front first (default false; AX focus + pid-posted typing usually suffices)"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "match": {
+            "type": "object",
+            "description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string — matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches (no index) fail with MATCH_AMBIGUOUS listing candidates. NOTE: match resolution takes a fresh snapshot and expires any ids you were holding."
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "Press a key or chord: single characters, named keys (return tab escape space delete backspace forwarddelete up/down/left/right home end pageup pagedown f1-f12), modifiers with '+' (cmd+shift+t). cmd+q requires confirm=true. Background-safe: window-stamped pid events inside a focus-without-raise session first, then the app's own menu item as fallback; Return/Escape may use the focused element's confirm/cancel. Window-creating chords (cmd+n/o/t) can transiently front the target app in AppKit — coreuse detects this and restores frontmost before returning (see via suffix +front-restored).",
+      "inputSchema": {
+        "properties": {
+          "allow_denied_app": {
+            "description": "Override deny-list",
+            "type": "boolean"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "description": "Sequence of chords to press in order within this one call",
+            "type": "array"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Confirm quit/lock chords"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "Key name or chord"
+          }
+        },
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "close_window",
+      "description": "Close one of an app's windows via its AXClose action (background-safe; prompts like Save remain the app's own dialog — follow with get_app_state). Falls back to pressing the window's close button. window_index 0-based (default: main window).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "strict_background": {
+            "type": "boolean",
+            "description": "Never transiently activate (default false; tier-3 also needs activate:true)"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          },
+          "return_state": {
+            "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)",
+            "type": "boolean"
+          },
+          "state_query": {
+            "description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)",
+            "type": "string"
+          },
+          "max_elements": {
+            "type": "integer",
+            "description": "Snapshot size cap for return_state/match snapshots (default 800)"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "window_index": {
+            "type": "integer",
+            "description": "Which window to close (default main/first)"
+          },
+          "settle_ms": {
+            "type": "number",
+            "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"
+          },
+          "bundle_id": {
+            "type": "string",
+            "description": "Bundle id"
+          },
+          "activate": {
+            "description": "Allow transient activate-restore last resort if background presses are ignored (frontmost restored before return)",
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "name": "screenshot",
+      "description": "Capture a display (default), an app's largest window (app/pid), or a window_id, via ScreenCaptureKit. Requires Screen Recording permission. AX/CGEvent coordinates are points; this image is pixels — meta states both-relevant sizes.",
+      "inputSchema": {
+        "properties": {
+          "display": {
+            "description": "0-based display index from list_displays (default 0)",
+            "type": "integer"
+          },
+          "window_id": {
+            "type": "integer",
+            "description": "CG window id"
+          },
+          "format": {
+            "type": "string",
+            "description": "png (default) | jpeg"
+          },
+          "max_dimension": {
+            "type": "integer",
+            "description": "Cap longest side in pixels (default 1920)"
+          },
+          "pid": {
+            "type": "integer",
+            "description": "Process id (alternative to app)"
+          },
+          "app": {
+            "type": "string",
+            "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+          }
+        },
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "name": "zoom",
+      "description": "Capture a screen region (x0,y0)-(x1,y1 in points) and downscale to max_width pixels (default 1400).",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "format": {
+            "description": "png (default) | jpeg",
+            "type": "string"
+          },
+          "max_width": {
+            "type": "integer",
+            "description": "Downscale width in pixels (default 1400)"
+          },
+          "y0": {
+            "type": "number",
+            "description": "Top edge"
+          },
+          "x0": {
+            "type": "number",
+            "description": "Left edge"
+          },
+          "x1": {
+            "type": "number",
+            "description": "Right edge"
+          },
+          "y1": {
+            "description": "Bottom edge",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x0",
+          "y0",
+          "x1",
+          "y1"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "wait",
+      "description": "Pause for seconds (default 1, max 30) or ms. Bounded sleep only — poll get_app_state for conditions (repeat polls hit the 4s cache unless force_fresh:true).",
+      "inputSchema": {
+        "additionalProperties": true,
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "description": "Seconds to wait (default 1, max 30)"
+          },
+          "ms": {
+            "type": "integer",
+            "description": "Milliseconds (overrides seconds)"
+          }
+        }
+      }
+    },
+    {
+      "name": "run_steps",
+      "description": "Execute tool calls server-side in order (same safety gates per step), max 50, stop_on_error default true. Element ids stay coherent within the run if steps snapshot once. Images inside steps are summarized, not returned.",
+      "inputSchema": {
+        "required": [
+          "steps"
+        ],
+        "type": "object",
+        "properties": {
+          "steps": {
+            "description": "Each: {tool, arguments}",
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "stop_on_error": {
+            "type": "boolean",
+            "description": "Stop at first failing step (default true)"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Stable task/session id isolating element snapshots (default \"default\")"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  ],
+  "permissions": {
+    "warmup_first_call": {
+      "accessibility": true,
+      "screen_recording": false,
+      "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+      "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.",
+      "binary": "/Users/srihari/.local/bin/coreuse"
+    },
+    "recorded_start": {
+      "screen_recording": false,
+      "binary": "/Users/srihari/.local/bin/coreuse",
+      "accessibility": true,
+      "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+      "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting."
+    }
+  },
+  "warmup_notes": [],
+  "apps": [
+    {
+      "app": "Calculator",
+      "name": "Calculator",
+      "pass": true,
+      "detail": "7+8=15 verified in read-back (retried_after_clear=False): text-element role=AXStaticText field='\\u200e15' raw={\"role\": \"AXStaticText\", \"focused\": false, \"depth\": 6, \"parent_id\": \"e14\", \"enabled\": true, \"id\": \"e36\", \"value\": \"\\u200e15\"}; display_elements_sample=[\"role=AXWindow {'title': 'Calculator'}\", \"role=AXScrollArea {'description': 'Last Expression'}\", \"role=AXScrollArea {'description': 'Edit field'}\", \"role=AXStaticText {'value': '\\\\u200e7\\\\u200e+\\\\u200e8'}\", \"role=AXStaticText {'value': '\\\\u200e15'}\"]",
+      "error": null,
+      "wall_ms": 5949.32,
+      "calls": 9,
+      "bundle_id": "com.apple.calculator",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.calculator)",
+        "snapshot": "get_app_state(app=com.apple.calculator, full=True)",
+        "targeting": [
+          "match"
+        ],
+        "return_state": "yes",
+        "press_key_forms": [
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": null,
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": [
+          "match.query='7'",
+          "match.query='Add'",
+          "match.query='8'",
+          "match.query='Equals'"
+        ],
+        "activate": "activate_app(app=com.apple.calculator) ok"
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.calculator; payload={\"is_active\": false, \"bundle_id\": \"com.apple.calculator\", \"running\": true, \"pid\": 47791, \"name\": \"Calculator\"}",
+        "activate_app ok {'app': 'com.apple.calculator', 'bundle_id': 'com.apple.calculator'}",
+        "button labels from snapshot: 7='7' add='Add' 8='8' equals='Equals'",
+        "sequence attempt1: '7' -> 'Add' -> '8' -> 'Equals'",
+        "click ok via match.query='7' return_state=True",
+        "click ok via match.query='Add' return_state=True",
+        "click ok via match.query='8' return_state=True",
+        "click ok via match.query='Equals' return_state=True",
+        "sequence attempt1 display_elements(non-button text-ish, first 25): [\"role=AXWindow {'title': 'Calculator'}\", \"role=AXScrollArea {'description': 'Last Expression'}\", \"role=AXScrollArea {'description': 'Edit field'}\", \"role=AXStaticText {'value': '\\\\u200e7\\\\u200e+\\\\u200e8'}\", \"role=AXStaticText {'value': '\\\\u200e15'}\"]",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "TextEdit",
+      "name": "TextEdit",
+      "pass": true,
+      "detail": "marker 'COREUSE_FM_225ZB3' found in fresh get_app_state(full=True): ed\": false}, {\"focused\": true, \"parent_id\": \"e1\", \"value\": \"COREUSE_FM_225ZB3\", \"id\": \"e16\", \"role\": \"AXTextArea\", \"depth\": 2, \"frame\": {\"x\": 309, \"y\": 203, \"h\": 382, \"w\": 586}}, {\"enabled\": false,",
+      "error": null,
+      "wall_ms": 9223.01,
+      "calls": 9,
+      "bundle_id": "com.apple.TextEdit",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.TextEdit)",
+        "snapshot": "get_app_state(app=com.apple.TextEdit, full=True)",
+        "targeting": [
+          "match"
+        ],
+        "return_state": "yes",
+        "press_key_forms": [
+          "cmd+n:key='cmd+n',confirm=False",
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": "type_text(text=..., element_id=False)",
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true; save-dialog dismissed via click match 'Delete' role=Button",
+        "hover": null,
+        "clicks": [
+          "match.query='Delete',role=Button,confirm=true"
+        ]
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.TextEdit; payload={\"is_active\": false, \"bundle_id\": \"com.apple.TextEdit\", \"pid\": 47821, \"running\": true, \"name\": \"TextEdit\", \"generation\": 11, \"snapshot_id\": \"47791-11\"}",
+        "press_key cmd+n ok via key='cmd+n',confirm=False",
+        "type_text ok len=17",
+        "press_key cmd+q ok via key='cmd+q',confirm=True",
+        "post-quit button labels=['Helvetica', 'Regular', 'list style', '1.0', 'Edited', 'font size', 'Where:', 'Rich Text Document', 'Delete', 'Cancel', 'Save'] exact_dialog_candidates=['Delete']",
+        "click ok via match.query='Delete',role=Button,confirm=true return_state=True"
+      ],
+      "phase": "recorded",
+      "marker": "COREUSE_FM_225ZB3"
+    },
+    {
+      "app": "Finder",
+      "name": "Finder",
+      "pass": true,
+      "detail": "windows snapshot1=6 (windows-list), snapshot2=6 (windows-list); hover=hover(match.query='Group',index=0) ok; hover_target='Group'",
+      "error": null,
+      "wall_ms": 2516.51,
+      "calls": 5,
+      "bundle_id": "com.apple.finder",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.finder)",
+        "snapshot": "get_app_state(app=com.apple.finder, full=False)",
+        "targeting": [],
+        "return_state": "no",
+        "press_key_forms": [],
+        "type_text_form": null,
+        "set_value_form": null,
+        "quit_form": null,
+        "hover": "hover(match.query='Group',index=0) ok",
+        "clicks": []
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.finder; payload={\"pid\": 89381, \"bundle_id\": \"com.apple.finder\", \"is_active\": false, \"generation\": 18, \"name\": \"Finder\", \"snapshot_id\": \"47821-18\", \"running\": true}",
+        "hover ok via hover(match.query='Group',index=0)"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "Safari",
+      "name": "Safari",
+      "pass": true,
+      "detail": "navigated via cmd+l + type_text(url) + Return; 'Example' in read-back: StandardWindow\", \"id\": \"e0\", \"depth\": 0, \"title\": \"School — Example Domain\", \"frame\": {\"h\": 1050, \"y\": 210, \"w\": 1572, \"x\": 698}, \"role\": \"AXWindow\"}, {\"depth\": 1, \"parent_id\": \"e0\", \"foc",
+      "error": null,
+      "wall_ms": 7600.25,
+      "calls": 7,
+      "bundle_id": "com.apple.Safari",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.Safari)",
+        "snapshot": "get_app_state(app=com.apple.Safari, full=True)",
+        "targeting": [],
+        "return_state": "no",
+        "press_key_forms": [
+          "cmd+l:key='cmd+l',confirm=False",
+          "Return:key='Return',confirm=False",
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": "type_text(text=..., element_id=False)",
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": []
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.Safari; payload={\"name\": \"Safari\", \"bundle_id\": \"com.apple.Safari\", \"pid\": 47854, \"running\": true, \"snapshot_id\": \"89381-23\", \"is_active\": false, \"generation\": 23}",
+        "press_key cmd+l ok via key='cmd+l',confirm=False",
+        "type_text ok len=19",
+        "press_key Return ok via key='Return',confirm=False",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "Terminal",
+      "name": "Terminal",
+      "pass": true,
+      "detail": "windows_before=1(windows-list) windows_after=1(windows-list); ctrl+c sent; echo COREUSE_FM_225ZB3 sent via type_text+Return without server error; marker visible_in_snapshot=True",
+      "error": null,
+      "wall_ms": 5062.52,
+      "calls": 7,
+      "bundle_id": "com.apple.Terminal",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.Terminal)",
+        "snapshot": "get_app_state(app=com.apple.Terminal, full=True)",
+        "targeting": [],
+        "return_state": "no",
+        "press_key_forms": [
+          "ctrl+c(keys):key='ctrl+c',confirm=False",
+          "Return:key='Return',confirm=False",
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": "type_text(text=..., element_id=False)",
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": []
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.Terminal; payload={\"running\": true, \"snapshot_id\": \"47854-26\", \"pid\": 47908, \"bundle_id\": \"com.apple.Terminal\", \"generation\": 26, \"is_active\": false, \"name\": \"Terminal\"}",
+        "press_key ctrl+c(keys) ok via key='ctrl+c',confirm=False",
+        "type_text ok len=22",
+        "press_key Return ok via key='Return',confirm=False",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "Calendar",
+      "name": "Calendar",
+      "pass": true,
+      "detail": "windows_before=1(windows-list) windows_after=1(windows-list); Today visible=True; clicked query='Today'",
+      "error": null,
+      "wall_ms": 4224.17,
+      "calls": 5,
+      "bundle_id": "com.apple.iCal",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.iCal)",
+        "snapshot": "get_app_state(app=com.apple.iCal, full=True)",
+        "targeting": [
+          "match"
+        ],
+        "return_state": "yes",
+        "press_key_forms": [
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": null,
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": [
+          "match.query='Today'"
+        ]
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.iCal; payload={\"snapshot_id\": \"47908-29\", \"is_active\": false, \"name\": \"Calendar\", \"pid\": 47957, \"running\": true, \"bundle_id\": \"com.apple.iCal\", \"generation\": 29}",
+        "click ok via match.query='Today' return_state=True",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "Clock",
+      "name": "Clock",
+      "pass": true,
+      "detail": "windows_before=1(windows-list) windows_after=1(windows-list); World Clock visible=True; clicked query='World Clock'",
+      "error": null,
+      "wall_ms": 4196.62,
+      "calls": 5,
+      "bundle_id": "com.apple.clock",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.clock)",
+        "snapshot": "get_app_state(app=com.apple.clock, full=True)",
+        "targeting": [
+          "match"
+        ],
+        "return_state": "yes",
+        "press_key_forms": [
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": null,
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": [
+          "match.query='World Clock'"
+        ]
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.clock; payload={\"snapshot_id\": \"47957-34\", \"is_active\": false, \"name\": \"Clock\", \"pid\": 47987, \"running\": true, \"bundle_id\": \"com.apple.clock\", \"generation\": 34}",
+        "click ok via match.query='World Clock' return_state=True",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "Dictionary",
+      "name": "Dictionary",
+      "pass": true,
+      "detail": "search: set_value('apple', element_id=e26) | Return sent; apple occurrences in read-back=62; definition_words_present=True; snippet=\"name\": \"Dictionary\", \"is_active\": false, \"bundle_id\": \"com.apple.Dictionary\"}, \"dropped_queued\": 0, \"content_untrusted\": true, \"returned_count\": 161, \"snapshot_id\": \"48026-42\", \"elemen",
+      "error": null,
+      "wall_ms": 5185.89,
+      "calls": 6,
+      "bundle_id": "com.apple.Dictionary",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.Dictionary)",
+        "snapshot": "get_app_state(app=com.apple.Dictionary, full=True)",
+        "targeting": [
+          "element_id"
+        ],
+        "return_state": "no",
+        "press_key_forms": [
+          "Return:key='Return',confirm=False",
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": null,
+        "set_value_form": "set_value(element_id=e26)",
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": []
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.Dictionary; payload={\"is_active\": false, \"bundle_id\": \"com.apple.Dictionary\", \"name\": \"Dictionary\", \"running\": true, \"pid\": 48026, \"generation\": 39, \"snapshot_id\": \"47987-39\"}",
+        "dictionary search field: id=e26 label='apple'",
+        "set_value ok via set_value(element_id=e26)",
+        "press_key Return ok via key='Return',confirm=False",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "System Settings",
+      "name": "System Settings",
+      "pass": true,
+      "detail": "windows=1 (windows-list); read-only snapshot ok; quit_form=FAILED (press_key cmd+q: press_key cmd+q failed: key='cmd+q',confirm=True: {\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.a | close_window: {\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_AP)",
+      "error": null,
+      "wall_ms": 2083.56,
+      "calls": 5,
+      "bundle_id": "com.apple.systempreferences",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.systempreferences)",
+        "snapshot": "get_app_state(app=com.apple.systempreferences, full=False)",
+        "targeting": [],
+        "return_state": "no",
+        "press_key_forms": [],
+        "type_text_form": null,
+        "set_value_form": null,
+        "quit_form": "FAILED (press_key cmd+q: press_key cmd+q failed: key='cmd+q',confirm=True: {\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.a | close_window: {\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_AP)",
+        "hover": null,
+        "clicks": []
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.systempreferences; payload={\"pid\": 47688, \"bundle_id\": \"com.apple.systempreferences\", \"generation\": 42, \"snapshot_id\": \"48026-42\", \"running\": true, \"is_active\": false, \"name\": \"System Settings\"}",
+        "quit via server failed: ['press_key cmd+q: press_key cmd+q failed: key=\\'cmd+q\\',confirm=True: {\"message\":\"Refusing to drive \\'com.apple.systempreferences\\' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.a', 'close_window: {\"message\":\"Refusing to drive \\'com.apple.systempreferences\\' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_AP']"
+      ],
+      "phase": "recorded"
+    },
+    {
+      "app": "Reminders",
+      "name": "Reminders",
+      "pass": true,
+      "detail": "windows_before=1(windows-list) windows_after=1(windows-list); Today_present=True; clicked='Today'",
+      "error": null,
+      "wall_ms": 3922.7,
+      "calls": 7,
+      "bundle_id": "com.apple.reminders",
+      "mechanisms_used": {
+        "launch": "launch_app(bundle_id=com.apple.reminders)",
+        "snapshot": "get_app_state(app=com.apple.reminders, full=True)",
+        "targeting": [
+          "match"
+        ],
+        "return_state": "yes",
+        "press_key_forms": [
+          "cmd+q:key='cmd+q',confirm=True"
+        ],
+        "type_text_form": null,
+        "set_value_form": null,
+        "quit_form": "press_key key='cmd+q' confirm=true",
+        "hover": null,
+        "clicks": [
+          "match.query='Today',role=Button"
+        ]
+      },
+      "notes": [
+        "launch ok via bundle_id=com.apple.reminders; payload={\"pid\": 48066, \"bundle_id\": \"com.apple.reminders\", \"generation\": 44, \"snapshot_id\": \"47688-44\", \"running\": true, \"name\": \"Reminders\", \"is_active\": false}",
+        "click ok via match.query='Today',role=Button return_state=True",
+        "press_key cmd+q ok via key='cmd+q',confirm=True"
+      ],
+      "phase": "recorded"
+    }
+  ],
+  "tool_latencies": {
+    "launch_app": [
+      554.43,
+      3057.81,
+      2.81,
+      593.31,
+      375.33,
+      607.4,
+      668.19,
+      623.22,
+      8.5,
+      496.73
+    ],
+    "activate_app": [
+      11.61
+    ],
+    "get_app_state": [
+      32.92,
+      22.48,
+      49.47,
+      17.03,
+      29.18,
+      49.88,
+      270.28,
+      250.64,
+      14.34,
+      30.81,
+      31.9,
+      5.29,
+      49.97,
+      132.62,
+      36.79,
+      27.99,
+      42.79,
+      30.02,
+      65.72,
+      31.37,
+      20.21
+    ],
+    "click": [
+      130.73,
+      129.29,
+      121.04,
+      131.31,
+      291.2,
+      260.6,
+      238.78,
+      20.04,
+      26.61,
+      118.39
+    ],
+    "press_key": [
+      90.48,
+      776.25,
+      485.99,
+      77.4,
+      163.35,
+      51.21,
+      115.06,
+      32.18,
+      146.16,
+      54.4,
+      111.23,
+      65.92,
+      73.84,
+      1.74,
+      1.59,
+      96.23
+    ],
+    "type_text": [
+      43.44,
+      44.33,
+      233.61
+    ],
+    "hover": [
+      218.01,
+      263.36
+    ],
+    "set_value": [
+      36.73
+    ],
+    "close_window": [
+      1.73
+    ]
+  },
+  "medians": {
+    "launch_app": 573.87,
+    "activate_app": 11.61,
+    "get_app_state": 31.9,
+    "click": 130.01,
+    "press_key": 83.94,
+    "type_text": 44.33,
+    "hover": 240.69,
+    "set_value": 36.73,
+    "close_window": 1.73,
+    "snapshot": 31.9,
+    "launch": 573.87,
+    "press": 83.94,
+    "type": 44.33,
+    "quit": 1.73,
+    "activate": 11.61,
+    "screenshot": null,
+    "check_permissions": null
+  },
+  "micro": {
+    "get_app_state_calculator": {
+      "median_ms": 1.86,
+      "min_ms": 1.43,
+      "max_ms": 21.7,
+      "reps": [
+        21.7,
+        2.0,
+        1.68,
+        1.86,
+        1.43,
+        2.07,
+        1.59
+      ],
+      "reps_ms": [
+        21.7,
+        2.0,
+        1.68,
+        1.86,
+        1.43,
+        2.07,
+        1.59
+      ],
+      "ok_count": 7,
+      "note": "get_app_state (default: app only, no force_fresh/full) on Calculator, 7 reps"
+    },
+    "click_calculator_digit": {
+      "median_ms": 6.37,
+      "min_ms": 5.44,
+      "max_ms": 20.12,
+      "reps": [
+        20.12,
+        6.37,
+        6.53,
+        6.99,
+        5.52,
+        5.44,
+        5.67
+      ],
+      "reps_ms": [
+        20.12,
+        6.37,
+        6.53,
+        6.99,
+        5.52,
+        5.44,
+        5.67
+      ],
+      "ok_count": 7,
+      "note": "click Calculator digit '7' by ref/element_id (ref refreshed by untimed setup snapshot before each rep); refs=['7/e19', '7/e18', '7/e18', '7/e18', '7/e18', '7/e18', '7/e18']"
+    },
+    "press_return_calculator": {
+      "median_ms": 100.68,
+      "min_ms": 41.93,
+      "max_ms": 175.25,
+      "reps": [
+        55.42,
+        175.25,
+        41.93,
+        151.45,
+        100.68,
+        129.12,
+        100.57
+      ],
+      "reps_ms": [
+        55.42,
+        175.25,
+        41.93,
+        151.45,
+        100.68,
+        129.12,
+        100.57
+      ],
+      "ok_count": 7,
+      "note": "press_key Return with Calculator frontmost (no app arg first; app=bundle fallback on failure only)"
+    },
+    "set_value_textedit": {
+      "median_ms": 37.36,
+      "min_ms": 33.55,
+      "max_ms": 58.63,
+      "reps": [
+        58.63,
+        49.62,
+        34.69,
+        35.91,
+        38.08,
+        37.36,
+        33.55
+      ],
+      "reps_ms": [
+        58.63,
+        49.62,
+        34.69,
+        35.91,
+        38.08,
+        37.36,
+        33.55
+      ],
+      "ok_count": 7,
+      "note": "set_value on TextEdit text area by element_id/ref (initial id=e16); refreshed+retried once on stale-ref failure"
+    },
+    "type_text_textedit": {
+      "median_ms": 38.35,
+      "min_ms": 34.0,
+      "max_ms": 38.83,
+      "reps": [
+        38.55,
+        38.83,
+        38.35,
+        34.06,
+        34.0,
+        38.48,
+        35.0
+      ],
+      "reps_ms": [
+        38.55,
+        38.83,
+        38.35,
+        34.06,
+        34.0,
+        38.48,
+        35.0
+      ],
+      "ok_count": 7,
+      "note": "type_text 20 chars ('12345678901234567890') into TextEdit (app-level)"
+    }
+  },
+  "outliers": [],
+  "totals": {
+    "pass_count": 10,
+    "total_apps": 10,
+    "total_wall_ms": 49964.55,
+    "total_wall_ms_apps_sum": 49964.55,
+    "total_calls": 65,
+    "recorded_server_calls": 65,
+    "server_restarts_recorded_server": 0,
+    "elapsed_s_recorded_server_lifetime": 126.05
+  },
+  "warmup_marker_textedit": "COREUSE_FM_LN7MPK",
+  "server_info_warmup": {
+    "version": "1.0.0",
+    "name": "coreuse"
+  },
+  "warmup_summary": {
+    "pass_count": 10,
+    "total_apps": 10,
+    "note": "warmup timings intentionally not published; failures only in warmup_notes"
+  },
+  "warmup_server_calls_total": 72,
+  "warmup_completed": true,
+  "warmup_pass_count": 10,
+  "initialize_response": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "serverInfo": {
+        "version": "1.0.0",
+        "name": "coreuse"
+      },
+      "protocolVersion": "2024-11-05"
+    }
+  },
+  "server_restarted_after_warmup": true,
+  "recorded_server_pid": 47790,
+  "restart_confirmation": "warmup server stopped (kill) after warmup pass; fresh coreuse stdio subprocess started for recorded pass (new pid, re-initialize + tools/list + check_permissions first call)",
+  "call_log_recorded": [
+    {
+      "tool": "launch_app",
+      "app": "Calculator",
+      "ms": 554.43,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.calculator"
+      }
+    },
+    {
+      "tool": "activate_app",
+      "app": "Calculator",
+      "ms": 11.61,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "bundle_id": "com.apple.calculator"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Calculator",
+      "ms": 32.92,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "bundle_id": "com.apple.calculator",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Calculator",
+      "ms": 130.73,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "match": {
+          "query": "7"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Calculator",
+      "ms": 129.29,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "match": {
+          "query": "Add"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Calculator",
+      "ms": 121.04,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "match": {
+          "query": "8"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Calculator",
+      "ms": 131.31,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "match": {
+          "query": "Equals"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Calculator",
+      "ms": 22.48,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.calculator",
+        "bundle_id": "com.apple.calculator",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Calculator",
+      "ms": 90.48,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.calculator",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "TextEdit",
+      "ms": 3057.81,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.TextEdit"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "TextEdit",
+      "ms": 49.47,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.TextEdit",
+        "bundle_id": "com.apple.TextEdit",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "TextEdit",
+      "ms": 776.25,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+n",
+        "app": "com.apple.TextEdit",
+        "confirm": false
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "TextEdit",
+      "ms": 17.03,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.TextEdit",
+        "bundle_id": "com.apple.TextEdit",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "type_text",
+      "app": "TextEdit",
+      "ms": 43.44,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.TextEdit",
+        "text": "COREUSE_FM_225ZB3"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "TextEdit",
+      "ms": 29.18,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.TextEdit",
+        "bundle_id": "com.apple.TextEdit",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "TextEdit",
+      "ms": 485.99,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.TextEdit",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "TextEdit",
+      "ms": 49.88,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.TextEdit",
+        "bundle_id": "com.apple.TextEdit",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "TextEdit",
+      "ms": 291.2,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.TextEdit",
+        "match": {
+          "query": "Delete",
+          "role": "Button"
+        },
+        "confirm": true,
+        "return_state": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Finder",
+      "ms": 2.81,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.finder"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Finder",
+      "ms": 270.28,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.finder",
+        "bundle_id": "com.apple.finder",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "hover",
+      "app": "Finder",
+      "ms": 218.01,
+      "ok": false,
+      "error": "{\"error\":\"MATCH_AMBIGUOUS\",\"message\":\"4 equally good matches for 'Group'; pass match.index (0 = e42).\",\"details\":{\"candidates\":[{\"frame\":{\"w\":58,\"y\":557,\"h\":52,\"x\":993},\"label\":\"Group\",\"subrole\":null,\"value\":null,\"id\":\"e42\",\"role\":\"AXMenuButton\"},{\"label\":\"Group\",\"id\":\"e53\",\"frame\":{\"x\":964,\"y\":528,\"w\":58,\"h\":52},\"role\":\"AXMenuButton\",\"value\":null,\"subrole\":null},{\"id\":\"e72\",\"label\":\"Group\",\"frame\":{\"y\":176,\"w\":58,\"x\":1546,\"h\":52},\"role\":\"AXMenuButton\",\"subrole\":null,\"value\":null},{\"label\":\"Group\",\"subrole\":null,\"value\":null,\"role\":\"AXMenuButton\",\"id\":\"e83\",\"frame\":{\"y\":544,\"x\":1136,\"w\":58,\"h\":52}}],\"snapshot_id\":\"89381-21\"}}",
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.finder",
+        "match": {
+          "query": "Group"
+        }
+      }
+    },
+    {
+      "tool": "hover",
+      "app": "Finder",
+      "ms": 263.36,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.finder",
+        "match": {
+          "query": "Group",
+          "index": 0
+        }
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Finder",
+      "ms": 250.64,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.finder",
+        "bundle_id": "com.apple.finder",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Safari",
+      "ms": 593.31,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.Safari"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Safari",
+      "ms": 14.34,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Safari",
+        "bundle_id": "com.apple.Safari",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Safari",
+      "ms": 77.4,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+l",
+        "app": "com.apple.Safari",
+        "confirm": false
+      }
+    },
+    {
+      "tool": "type_text",
+      "app": "Safari",
+      "ms": 44.33,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Safari",
+        "text": "https://example.com"
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Safari",
+      "ms": 163.35,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "Return",
+        "app": "com.apple.Safari",
+        "confirm": false
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Safari",
+      "ms": 30.81,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Safari",
+        "bundle_id": "com.apple.Safari",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Safari",
+      "ms": 51.21,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.Safari",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Terminal",
+      "ms": 375.33,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.Terminal"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Terminal",
+      "ms": 31.9,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Terminal",
+        "bundle_id": "com.apple.Terminal",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Terminal",
+      "ms": 115.06,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "ctrl+c",
+        "app": "com.apple.Terminal",
+        "confirm": false
+      }
+    },
+    {
+      "tool": "type_text",
+      "app": "Terminal",
+      "ms": 233.61,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Terminal",
+        "text": "echo COREUSE_FM_225ZB3"
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Terminal",
+      "ms": 32.18,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "Return",
+        "app": "com.apple.Terminal",
+        "confirm": false
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Terminal",
+      "ms": 5.29,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Terminal",
+        "bundle_id": "com.apple.Terminal",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Terminal",
+      "ms": 146.16,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.Terminal",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Calendar",
+      "ms": 607.4,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.iCal"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Calendar",
+      "ms": 49.97,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.iCal",
+        "bundle_id": "com.apple.iCal",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Calendar",
+      "ms": 260.6,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.iCal",
+        "match": {
+          "query": "Today"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Calendar",
+      "ms": 132.62,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.iCal",
+        "bundle_id": "com.apple.iCal",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Calendar",
+      "ms": 54.4,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.iCal",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Clock",
+      "ms": 668.19,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.clock"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Clock",
+      "ms": 36.79,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.clock",
+        "bundle_id": "com.apple.clock",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Clock",
+      "ms": 238.78,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.clock",
+        "match": {
+          "query": "World Clock"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Clock",
+      "ms": 27.99,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.clock",
+        "bundle_id": "com.apple.clock",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Clock",
+      "ms": 111.23,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.clock",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Dictionary",
+      "ms": 623.22,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.Dictionary"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Dictionary",
+      "ms": 42.79,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Dictionary",
+        "bundle_id": "com.apple.Dictionary",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "set_value",
+      "app": "Dictionary",
+      "ms": 36.73,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Dictionary",
+        "value": "apple",
+        "element_id": "e26"
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Dictionary",
+      "ms": 65.92,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "Return",
+        "app": "com.apple.Dictionary",
+        "confirm": false
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Dictionary",
+      "ms": 30.02,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.Dictionary",
+        "bundle_id": "com.apple.Dictionary",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Dictionary",
+      "ms": 73.84,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.Dictionary",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "System Settings",
+      "ms": 8.5,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.systempreferences"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "System Settings",
+      "ms": 65.72,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.systempreferences",
+        "bundle_id": "com.apple.systempreferences",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "System Settings",
+      "ms": 1.74,
+      "ok": false,
+      "error": "{\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_APP\"}",
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.systempreferences",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "System Settings",
+      "ms": 1.59,
+      "ok": false,
+      "error": "{\"error\":\"SAFETY_DENIED_APP\",\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"}}",
+      "phase": "recorded",
+      "args": {
+        "keys": [
+          "cmd",
+          "q"
+        ],
+        "app": "com.apple.systempreferences",
+        "confirm": true
+      }
+    },
+    {
+      "tool": "close_window",
+      "app": "System Settings",
+      "ms": 1.73,
+      "ok": false,
+      "error": "{\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_APP\"}",
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.systempreferences",
+        "window_index": 0
+      }
+    },
+    {
+      "tool": "launch_app",
+      "app": "Reminders",
+      "ms": 496.73,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "bundle_id": "com.apple.reminders"
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Reminders",
+      "ms": 31.37,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.reminders",
+        "bundle_id": "com.apple.reminders",
+        "max_elements": 1000,
+        "full": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Reminders",
+      "ms": 20.04,
+      "ok": false,
+      "error": "{\"message\":\"2 equally good matches for 'Today'; pass match.index (0 = e9).\",\"details\":{\"snapshot_id\":\"48066-47\",\"candidates\":[{\"label\":\"Today \",\"value\":null,\"frame\":{\"w\":96,\"h\":40,\"x\":895,\"y\":549},\"id\":\"e9\",\"role\":\"AXTextArea\",\"subrole\":null},{\"value\":null,\"label\":\"Today, 0 reminders, Selected\",\"frame\":{\"y\":552,\"w\":164,\"x\":533,\"h\":60},\"id\":\"e55\",\"role\":\"AXButton\",\"subrole\":null}]},\"error\":\"MATCH_AMBIGUOUS\"}",
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.reminders",
+        "match": {
+          "query": "Today"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Reminders",
+      "ms": 26.61,
+      "ok": false,
+      "error": "{\"message\":\"Element 'e9' enabled state is unknown (AX fetch failed) — refusing to act.\",\"details\":{\"element_id\":\"e9\"},\"error\":\"ACTION_UNSUPPORTED\"}",
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.reminders",
+        "match": {
+          "query": "Today",
+          "index": 0
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "click",
+      "app": "Reminders",
+      "ms": 118.39,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.reminders",
+        "match": {
+          "query": "Today",
+          "role": "Button"
+        },
+        "return_state": true
+      }
+    },
+    {
+      "tool": "get_app_state",
+      "app": "Reminders",
+      "ms": 20.21,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "app": "com.apple.reminders",
+        "bundle_id": "com.apple.reminders",
+        "max_elements": 1000,
+        "full": true,
+        "interactive_only": false,
+        "force_fresh": true
+      }
+    },
+    {
+      "tool": "press_key",
+      "app": "Reminders",
+      "ms": 96.23,
+      "ok": true,
+      "phase": "recorded",
+      "args": {
+        "key": "cmd+q",
+        "app": "com.apple.reminders",
+        "confirm": true
+      }
+    }
+  ],
+  "medians_missing_reasons": {
+    "screenshot": "source tool(s) ['screenshot'] present but no successful recorded-phase samples",
+    "check_permissions": "source tool(s) ['check_permissions'] present but no successful recorded-phase samples"
+  },
+  "mechanisms": {
+    "Calculator": {
+      "launch": "launch_app(bundle_id=com.apple.calculator)",
+      "snapshot": "get_app_state(app=com.apple.calculator, full=True)",
+      "targeting": [
+        "match"
+      ],
+      "return_state": "yes",
+      "press_key_forms": [
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": null,
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": [
+        "match.query='7'",
+        "match.query='Add'",
+        "match.query='8'",
+        "match.query='Equals'"
+      ],
+      "activate": "activate_app(app=com.apple.calculator) ok"
+    },
+    "TextEdit": {
+      "launch": "launch_app(bundle_id=com.apple.TextEdit)",
+      "snapshot": "get_app_state(app=com.apple.TextEdit, full=True)",
+      "targeting": [
+        "match"
+      ],
+      "return_state": "yes",
+      "press_key_forms": [
+        "cmd+n:key='cmd+n',confirm=False",
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": "type_text(text=..., element_id=False)",
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true; save-dialog dismissed via click match 'Delete' role=Button",
+      "hover": null,
+      "clicks": [
+        "match.query='Delete',role=Button,confirm=true"
+      ]
+    },
+    "Finder": {
+      "launch": "launch_app(bundle_id=com.apple.finder)",
+      "snapshot": "get_app_state(app=com.apple.finder, full=False)",
+      "targeting": [],
+      "return_state": "no",
+      "press_key_forms": [],
+      "type_text_form": null,
+      "set_value_form": null,
+      "quit_form": null,
+      "hover": "hover(match.query='Group',index=0) ok",
+      "clicks": []
+    },
+    "Safari": {
+      "launch": "launch_app(bundle_id=com.apple.Safari)",
+      "snapshot": "get_app_state(app=com.apple.Safari, full=True)",
+      "targeting": [],
+      "return_state": "no",
+      "press_key_forms": [
+        "cmd+l:key='cmd+l',confirm=False",
+        "Return:key='Return',confirm=False",
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": "type_text(text=..., element_id=False)",
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": []
+    },
+    "Terminal": {
+      "launch": "launch_app(bundle_id=com.apple.Terminal)",
+      "snapshot": "get_app_state(app=com.apple.Terminal, full=True)",
+      "targeting": [],
+      "return_state": "no",
+      "press_key_forms": [
+        "ctrl+c(keys):key='ctrl+c',confirm=False",
+        "Return:key='Return',confirm=False",
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": "type_text(text=..., element_id=False)",
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": []
+    },
+    "Calendar": {
+      "launch": "launch_app(bundle_id=com.apple.iCal)",
+      "snapshot": "get_app_state(app=com.apple.iCal, full=True)",
+      "targeting": [
+        "match"
+      ],
+      "return_state": "yes",
+      "press_key_forms": [
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": null,
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": [
+        "match.query='Today'"
+      ]
+    },
+    "Clock": {
+      "launch": "launch_app(bundle_id=com.apple.clock)",
+      "snapshot": "get_app_state(app=com.apple.clock, full=True)",
+      "targeting": [
+        "match"
+      ],
+      "return_state": "yes",
+      "press_key_forms": [
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": null,
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": [
+        "match.query='World Clock'"
+      ]
+    },
+    "Dictionary": {
+      "launch": "launch_app(bundle_id=com.apple.Dictionary)",
+      "snapshot": "get_app_state(app=com.apple.Dictionary, full=True)",
+      "targeting": [
+        "element_id"
+      ],
+      "return_state": "no",
+      "press_key_forms": [
+        "Return:key='Return',confirm=False",
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": null,
+      "set_value_form": "set_value(element_id=e26)",
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": []
+    },
+    "System Settings": {
+      "launch": "launch_app(bundle_id=com.apple.systempreferences)",
+      "snapshot": "get_app_state(app=com.apple.systempreferences, full=False)",
+      "targeting": [],
+      "return_state": "no",
+      "press_key_forms": [],
+      "type_text_form": null,
+      "set_value_form": null,
+      "quit_form": "FAILED (press_key cmd+q: press_key cmd+q failed: key='cmd+q',confirm=True: {\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.a | close_window: {\"message\":\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\",\"details\":{\"bundle_id\":\"com.apple.systempreferences\"},\"error\":\"SAFETY_DENIED_AP)",
+      "hover": null,
+      "clicks": []
+    },
+    "Reminders": {
+      "launch": "launch_app(bundle_id=com.apple.reminders)",
+      "snapshot": "get_app_state(app=com.apple.reminders, full=True)",
+      "targeting": [
+        "match"
+      ],
+      "return_state": "yes",
+      "press_key_forms": [
+        "cmd+q:key='cmd+q',confirm=True"
+      ],
+      "type_text_form": null,
+      "set_value_form": null,
+      "quit_form": "press_key key='cmd+q' confirm=true",
+      "hover": null,
+      "clicks": [
+        "match.query='Today',role=Button"
+      ]
+    }
+  },
+  "outliers_unexplained_count": 0,
+  "outliers_unexplained": [],
+  "pass_count": 10,
+  "total_wall_ms": 49964.55,
+  "total_calls": 65,
+  "updated_at": "2026-12-09T09:01:11.931988+00:00",
+  "micro_setup_notes": [
+    "Calculator launch+snapshot ok; digit labels=7",
+    "TextEdit setup text area id=e16 label=''"
+  ],
+  "micro_notes": "Micro calls are excluded from per-app walls, recorded tool_latencies, medians, and recorded totals (phase=micro in call log). Setup snapshots/launches untimed. Medians only, never mean, for all latencies.",
+  "cleanup_notes": "pkill used at start of each pass and between apps (Calculator/TextEdit/Safari/Terminal/Calendar/Clock/Dictionary/Reminders; Finder not pkilled as persistent system app; System Settings not pkilled in v2 (read-only task, cmd+q quit attempt only, left alone otherwise) and after outlier retries / micro segment; server quit via press_key cmd+q where possible first.",
+  "workarounds": [
+    "match targeting (match.query) with role/index fallbacks where element refs unavailable; return_state=true requested where schema supports it",
+    "press_key cmd+q with confirm=true for quits; TextEdit save-dialog dismissed via exact Button-label match (Don't Save/Delete) with confirm=true",
+    "set_value/type_text via element_id when found in snapshot, else match/app-level fallback (per-app mechanisms_used records the form that worked)",
+    "Calculator display verified via full fresh snapshot (force_fresh) static/text elements, with All Clear retry once",
+    "45s per-call timeout -> app FAIL + server kill/respawn + continue (driver-enforced, never hangs)"
+  ],
+  "timing_note": "Per-call timing via time.monotonic() (monotonic clock, equivalent to time.perf_counter for interval measurement); every recorded-phase tools/call counted in per-app calls and tool_latencies; medians only, never means, for headline numbers.",
+  "mechanisms_note": "Per-app mechanisms_used + aggregated top-level mechanisms record launch/snapshot/targeting/return_state/press_key/type/set_value/quit/hover forms that actually worked; see also call_log_recorded for every recorded call (tool, ms, ok, args).",
+  "snapshot_note": "Recorded task get_app_state calls use force_fresh=True where the driver requests it (Ctx.get_state) for fresh read-back verification, bypassing the 4s snapshot cache; micro (i) measures the default (app-only, cached-allowed) path separately."
+}

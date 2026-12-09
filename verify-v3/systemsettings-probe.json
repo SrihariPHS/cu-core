@@ -1,0 +1,150 @@
+{
+  "probe": "systemsettings_supp_v3",
+  "server_info": {
+    "version": "1.0.0",
+    "name": "coreuse"
+  },
+  "launch_schema": [
+    {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "App name to launch"
+        },
+        "wait_seconds": {
+          "description": "Wait for running process (default 10, max 30; 0 = start and return)",
+          "type": "number"
+        },
+        "path": {
+          "type": "string",
+          "description": "Absolute .app path"
+        },
+        "app": {
+          "type": "string",
+          "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+        },
+        "bundle_id": {
+          "description": "Bundle id to launch",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "additionalProperties": true
+    }
+  ],
+  "snapshot_schema": [
+    {
+      "type": "object",
+      "properties": {
+        "force_fresh": {
+          "type": "boolean",
+          "description": "Bypass the 4s snapshot cache and always re-walk"
+        },
+        "pid": {
+          "type": "integer",
+          "description": "Process id (alternative to app)"
+        },
+        "interactive_only": {
+          "type": "boolean",
+          "description": "Only return interactive controls (plus ancestors)"
+        },
+        "window_index": {
+          "type": "integer",
+          "description": "Limit to one window, 0-based"
+        },
+        "max_elements": {
+          "type": "integer",
+          "description": "Walk budget (default 1000, max 5000)"
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Stable task/session id isolating element snapshots (default \"default\")"
+        },
+        "bundle_id": {
+          "type": "string",
+          "description": "Bundle id"
+        },
+        "app": {
+          "type": "string",
+          "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""
+        },
+        "prune_layout": {
+          "description": "Hide pure-layout nodes (AXGroup with no title/actions/value)",
+          "type": "boolean"
+        },
+        "window": {
+          "description": "Alias of window_index",
+          "type": "integer"
+        },
+        "full": {
+          "description": "Return every element (default false = interactive-only outline)",
+          "type": "boolean"
+        },
+        "query": {
+          "description": "Only return elements (plus ancestors) whose role/title/description/value contains this text",
+          "type": "string"
+        },
+        "detailed": {
+          "type": "boolean",
+          "description": "Include help/identifier/action attributes (slower walk)"
+        },
+        "max_depth": {
+          "type": "integer",
+          "description": "Tree depth cap (default 14, max 20)"
+        }
+      },
+      "additionalProperties": true
+    }
+  ],
+  "steps": [
+    {
+      "tool": "check_permissions",
+      "args": {},
+      "ms": 37.87,
+      "isError": false,
+      "error": null,
+      "text_snip": "{\"binary\":\"\\/Users\\/srihari\\/.local\\/bin\\/coreuse\",\"accessibility_settings_url\":\"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\",\"screen_recording\":true,\"accessibility\":true,\"screen_recording_settings_url\":\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\",\"note\":\"Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.\"}",
+      "text_len": 430,
+      "windows_hint": 0
+    },
+    {
+      "tool": "get_app_state",
+      "args": {
+        "app": "com.apple.systempreferences"
+      },
+      "ms": 263.18,
+      "isError": false,
+      "error": null,
+      "text_snip": "{\"app\":{\"pid\":7947,\"name\":\"System Settings\",\"bundle_id\":\"com.apple.systempreferences\",\"is_active\":true},\"matched_count\":73,\"content_untrusted\":true,\"generation\":1,\"snapshot_id\":\"7947-1\",\"truncated\":false,\"dropped_queued\":0,\"element_count\":403,\"returned_count\":147,\"windows\":[{\"index\":0,\"window_id\":10897,\"frame\":{\"y\":181,\"x\":484,\"w\":880,\"h\":448},\"title\":\"Open\",\"main\":false},{\"title\":\"Screen & System Audio Recording\",\"frame\":{\"x\":697,\"w\":723,\"h\":1050,\"y\":30},\"index\":1,\"main\":true,\"window_id\":9666}],\"elements\":[{\"id\":\"e0\",\"depth\":0,\"frame\":{\"h\":448,\"w\":880,\"x\":484,\"y\":181},\"focused\":false,\"title\":",
+      "text_len": 18269,
+      "windows_hint": 2
+    },
+    {
+      "tool": "launch_app",
+      "args": {
+        "bundle_id": "com.apple.systempreferences",
+        "allow_denied_app": true
+      },
+      "ms": 41.11,
+      "isError": false,
+      "error": null,
+      "text_snip": "{\"pid\":7947,\"is_active\":true,\"name\":\"System Settings\",\"bundle_id\":\"com.apple.systempreferences\",\"running\":true,\"generation\":1,\"snapshot_id\":\"7947-1\"}",
+      "text_len": 149,
+      "windows_hint": 0
+    },
+    {
+      "tool": "get_app_state",
+      "args": {
+        "app": "com.apple.systempreferences"
+      },
+      "ms": 1.4,
+      "isError": false,
+      "error": null,
+      "text_snip": "{\"cached\":true,\"windows\":[{\"index\":0,\"window_id\":10897,\"frame\":{\"y\":181,\"x\":484,\"w\":880,\"h\":448},\"title\":\"Open\",\"main\":false},{\"title\":\"Screen & System Audio Recording\",\"frame\":{\"x\":697,\"w\":723,\"h\":1050,\"y\":30},\"index\":1,\"main\":true,\"window_id\":9666}],\"returned_count\":147,\"snapshot_id\":\"7947-1\",\"matched_count\":73,\"element_count\":403,\"elements\":[{\"id\":\"e0\",\"depth\":0,\"frame\":{\"h\":448,\"w\":880,\"x\":484,\"y\":181},\"focused\":false,\"title\":\"Open\",\"subrole\":\"AXDialog\",\"role\":\"AXWindow\"},{\"role\":\"AXWindow\",\"id\":\"e1\",\"focused\":false,\"subrole\":\"AXStandardWindow\",\"title\":\"Screen & System Audio Recording\",\"de",
+      "text_len": 18301,
+      "windows_hint": 2
+    }
+  ],
+  "server_pid": 27806,
+  "server_poll_after_stop": 0
+}

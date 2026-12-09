@@ -1,0 +1,118 @@
+{
+ "binary": "/Users/srihari/.local/bin/coreuse",
+ "label": "mini-installed",
+ "sha256": "28bc17cfe9a4198fc674b4d2d0a7096ed7f5bbcf0819440dd14e72a88e890c40",
+ "loadavg_start": [
+  28.8330078125,
+  25.54248046875,
+  23.39892578125
+ ],
+ "started_at": "2026-12-09T19:50:40+1100",
+ "steps": [
+  {
+   "step": "permissions",
+   "tool": "check_permissions",
+   "ms": 21.1,
+   "isError": false,
+   "out_snip": "{\"isError\": false, \"content\": [{\"text\": \"{\\\"accessibility\\\":true,\\\"binary\\\":\\\"\\\\/Users\\\\/srihari\\\\/.local\\\\/bin\\\\/coreuse\\\",\\\"accessibility_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\\\",\\\"screen_recording_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\\\",\\\"screen_recording\\\":false,\\\"note\\\":\\\"Grants bi"
+  },
+  {
+   "step": "list_apps_before",
+   "tool": "list_apps",
+   "ms": 162.19,
+   "isError": false,
+   "out_snip": "{\"isError\": false, \"content\": [{\"text\": \"{\\\"apps\\\":[{\\\"window_count\\\":1,\\\"name\\\":\\\"System Settings\\\",\\\"is_active\\\":true,\\\"is_hidden\\\":false,\\\"bundle_id\\\":\\\"com.apple.systempreferences\\\",\\\"pid\\\":42554},{\\\"name\\\":\\\"Finder\\\",\\\"is_active\\\":false,\\\"is_hidden\\\":false,\\\"pid\\\":89381,\\\"bundle_id\\\":\\\"com.apple.finder\\\",\\\"window_count\\\":4},{\\\"is_hidden\\\":false,\\\"bundle_id\\\":\\\"com.google.Chrome\\\",\\\"pid\\\":1302"
+  },
+  {
+   "step": "calc_launch",
+   "tool": "launch_app",
+   "ms": 565.75,
+   "isError": false,
+   "out_snip": "{\"isError\": false, \"content\": [{\"type\": \"text\", \"text\": \"{\\\"running\\\":true,\\\"name\\\":\\\"Calculator\\\",\\\"is_active\\\":false,\\\"bundle_id\\\":\\\"com.apple.calculator\\\",\\\"pid\\\":43875}\"}]}"
+  },
+  {
+   "step": "calc_state_ff_0",
+   "tool": "get_app_state",
+   "ms": 120.44,
+   "isError": false,
+   "out_snip": "{\"isError\": false, \"content\": [{\"text\": \"{\\\"dropped_queued\\\":0,\\\"matched_count\\\":36,\\\"returned_count\\\":36,\\\"content_untrusted\\\":true,\\\"windows\\\":[{\\\"main\\\":true,\\\"window_id\\\":12598,\\\"frame\\\":{\\\"y\\\":718,\\\"w\\\":230,\\\"h\\\":408,\\\"x\\\":778},\\\"title\\\":\\\"Calculator\\\",\\\"index\\\":0}],\\\"snapshot_id\\\":\\\"43875-1\\\",\\\"elements\\\":[{\\\"depth\\\":0,\\\"id\\\":\\\"e0\\\",\\\"role\\\":\\\"AXWindow\\\",\\\"focused\\\":false,\\\"subrole\\\":\\\"AXSta"
+  },
+  {
+   "step": "calc_state_ff_1",
+   "tool": "get_app_state",
+   "ms": 32.17,
+   "isError": false,
+   "out_snip": "{\"content\": [{\"type\": \"text\", \"text\": \"{\\\"element_count\\\":36,\\\"generation\\\":2,\\\"matched_count\\\":36,\\\"content_untrusted\\\":true,\\\"elements\\\":[{\\\"focused\\\":false,\\\"id\\\":\\\"e0\\\",\\\"role\\\":\\\"AXWindow\\\",\\\"depth\\\":0,\\\"frame\\\":{\\\"w\\\":230,\\\"y\\\":718,\\\"x\\\":778,\\\"h\\\":408},\\\"title\\\":\\\"Calculator\\\",\\\"subrole\\\":\\\"AXStandardWindow\\\"},{\\\"role\\\":\\\"AXGroup\\\",\\\"parent_id\\\":\\\"e0\\\",\\\"subrole\\\":\\\"AXHostingView\\\",\\\"focused"
+  },
+  {
+   "step": "calc_state_ff_2",
+   "tool": "get_app_state",
+   "ms": 26.58,
+   "isError": false,
+   "out_snip": "{\"content\": [{\"type\": \"text\", \"text\": \"{\\\"dropped_queued\\\":0,\\\"windows\\\":[{\\\"title\\\":\\\"Calculator\\\",\\\"frame\\\":{\\\"w\\\":230,\\\"x\\\":778,\\\"y\\\":718,\\\"h\\\":408},\\\"main\\\":true,\\\"window_id\\\":12598,\\\"index\\\":0}],\\\"elements\\\":[{\\\"focused\\\":false,\\\"role\\\":\\\"AXWindow\\\",\\\"title\\\":\\\"Calculator\\\",\\\"depth\\\":0,\\\"frame\\\":{\\\"x\\\":778,\\\"w\\\":230,\\\"y\\\":718,\\\"h\\\":408},\\\"id\\\":\\\"e0\\\",\\\"subrole\\\":\\\"AXStandardWindow\\\"},{\\\"role\\"
+  },
+  {
+   "step": "calc_quit",
+   "tool": "press_key",
+   "ms": 232.77,
+   "isError": false,
+   "out_snip": "{\"isError\": false, \"content\": [{\"type\": \"text\", \"text\": \"{\\\"generation\\\":4,\\\"via\\\":\\\"events\\\",\\\"pressed\\\":true,\\\"key\\\":\\\"cmd+q\\\",\\\"pid\\\":43875,\\\"vk\\\":12,\\\"snapshot_id\\\":\\\"43875-4\\\"}\"}]}"
+  },
+  {
+   "step": "settings_launch_cold",
+   "tool": "launch_app",
+   "ms": 891.31,
+   "isError": false,
+   "out_snip": "{\"content\": [{\"text\": \"{\\\"snapshot_id\\\":\\\"43875-4\\\",\\\"generation\\\":4,\\\"is_active\\\":false,\\\"name\\\":\\\"System Settings\\\",\\\"running\\\":true,\\\"bundle_id\\\":\\\"com.apple.systempreferences\\\",\\\"pid\\\":43914}\", \"type\": \"text\"}], \"isError\": false}"
+  },
+  {
+   "step": "settings_state_ff",
+   "tool": "get_app_state",
+   "ms": 535.8,
+   "isError": false,
+   "out_snip": "{\"content\": [{\"type\": \"text\", \"text\": \"{\\\"truncated\\\":false,\\\"element_count\\\":164,\\\"generation\\\":5,\\\"dropped_queued\\\":0,\\\"matched_count\\\":164,\\\"returned_count\\\":164,\\\"app\\\":{\\\"name\\\":\\\"System Settings\\\",\\\"is_active\\\":false,\\\"bundle_id\\\":\\\"com.apple.systempreferences\\\",\\\"pid\\\":43914},\\\"content_untrusted\\\":true,\\\"windows\\\":[{\\\"main\\\":true,\\\"window_id\\\":12605,\\\"frame\\\":{\\\"x\\\":910,\\\"w\\\":723,\\\"h\\\":1050"
+  },
+  {
+   "step": "settings_press_tab_no_override",
+   "tool": "press_key",
+   "ms": 77.54,
+   "isError": true,
+   "out_snip": "{\"isError\": true, \"content\": [{\"text\": \"{\\\"details\\\":{\\\"bundle_id\\\":\\\"com.apple.systempreferences\\\"},\\\"error\\\":\\\"SAFETY_DENIED_APP\\\",\\\"message\\\":\\\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\\\"}\", \"type\": \"text\"}]}"
+  },
+  {
+   "step": "settings_press_tab_override",
+   "tool": "press_key",
+   "ms": 88.32,
+   "isError": false,
+   "out_snip": "{\"content\": [{\"type\": \"text\", \"text\": \"{\\\"generation\\\":6,\\\"pressed\\\":true,\\\"via\\\":\\\"events\\\",\\\"snapshot_id\\\":\\\"43914-6\\\",\\\"vk\\\":48,\\\"pid\\\":43914,\\\"key\\\":\\\"Tab\\\"}\"}], \"isError\": false}"
+  },
+  {
+   "step": "settings_activate_no_override",
+   "tool": "activate_app",
+   "ms": 1.96,
+   "isError": true,
+   "out_snip": "{\"content\": [{\"text\": \"{\\\"details\\\":{\\\"bundle_id\\\":\\\"com.apple.systempreferences\\\"},\\\"error\\\":\\\"SAFETY_DENIED_APP\\\",\\\"message\\\":\\\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\\\"}\", \"type\": \"text\"}], \"isError\": true}"
+  },
+  {
+   "step": "settings_click_match_no_override",
+   "tool": "click",
+   "ms": 283.45,
+   "isError": true,
+   "out_snip": "{\"content\": [{\"text\": \"{\\\"message\\\":\\\"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).\\\",\\\"error\\\":\\\"SAFETY_DENIED_APP\\\",\\\"details\\\":{\\\"bundle_id\\\":\\\"com.apple.systempreferences\\\"}}\", \"type\": \"text\"}], \"isError\": true}"
+  }
+ ],
+ "tools_count": 20,
+ "calc_state_force_fresh_median_ms": 32.17,
+ "calc_state_reps_ms": [
+  120.44,
+  32.17,
+  26.58
+ ],
+ "settings_running_before": true,
+ "settings_cold_setup": "pkill System Settings (was running)",
+ "loadavg_end": [
+  27.88525390625,
+  25.400390625,
+  23.361328125
+ ]
+}

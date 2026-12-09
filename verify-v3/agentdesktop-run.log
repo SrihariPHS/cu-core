@@ -1,0 +1,42 @@
+[warmup] Calculator pass=True
+[warmup] TextEdit pass=True
+[warmup] Finder pass=True
+[warmup] Safari pass=True
+[warmup] Terminal pass=True
+[warmup] Calendar pass=True
+[warmup] Clock pass=True
+[warmup] Dictionary pass=True
+[warmup] System Settings pass=True
+[warmup] Reminders pass=False
+[recorded] Calculator pass=True wall_ms=6682 calls=5
+[recorded] TextEdit pass=True wall_ms=23622 calls=13
+[recorded] Finder pass=True wall_ms=2475 calls=7
+[recorded] Safari pass=True wall_ms=7114 calls=6
+[recorded] Terminal pass=True wall_ms=9399 calls=9
+[recorded] Calendar pass=True wall_ms=6908 calls=6
+[recorded] Clock pass=True wall_ms=6680 calls=5
+[recorded] Dictionary pass=True wall_ms=5880 calls=6
+[recorded] System Settings pass=True wall_ms=1336 calls=4
+[recorded] Reminders pass=False wall_ms=3013 calls=6
+PASS 9/10 total_wall_ms=73109 total_calls=67 restarts=1
+  Calculator: pass=True wall_ms=6682 calls=5
+  TextEdit: pass=True wall_ms=23622 calls=13
+  Finder: pass=True wall_ms=2475 calls=7
+  Safari: pass=True wall_ms=7114 calls=6
+  Terminal: pass=True wall_ms=9399 calls=9
+  Calendar: pass=True wall_ms=6908 calls=6
+  Clock: pass=True wall_ms=6680 calls=5
+  Dictionary: pass=True wall_ms=5880 calls=6
+  System Settings: pass=True wall_ms=1336 calls=4
+  Reminders: pass=False wall_ms=3013 calls=6
+medians snapshot=550.9 click=599.1 launch=1397.2 press=196.4 set_value=120.6 type=112.2
+micro desktop_snapshot: median_ms=211.0 min_ms=199.1 max_ms=2309.4 reps_ms=[2309.4, 215.6, 201.3, 220.0, 199.4, 199.1, 211.0]
+micro desktop_click: median_ms=164.3 min_ms=157.6 max_ms=183.1 reps_ms=[183.1, 169.2, 164.3, 157.6, 159.3, 164.0, 166.6]
+micro desktop_press: median_ms=199.3 min_ms=61.0 max_ms=259.3 reps_ms=[61.0, 199.3, 252.5, 192.5, 195.7, 259.3, 200.5]
+micro desktop_set_value: median_ms=96.2 min_ms=92.9 max_ms=111.0 reps_ms=[105.6, 95.2, 111.0, 92.9, 100.7, 96.2, 94.8]
+micro desktop_type: median_ms=143.8 min_ms=116.4 max_ms=209.6 reps_ms=[116.4, 209.6, 156.5, 138.6, 140.1, 143.8, 146.3]
+outliers count=1 unexplained=1
+Reminders exact error: {'code': 'ACTION_FAILED', 'message': 'Selection was delivered but its effect could not be verified'}
+loadavg={'start': {'1m': 18.82, '5m': 24.33, '15m': 21.2, 'list': [18.82, 24.33, 21.2], 'at': '2026-12-09T07:47:23.696705+00:00'}, 'mid': {'1m': 26.74, '5m': 25.35, '15m': 21.81, 'list': [26.74, 25.35, 21.81], 'at': '2026-12-09T07:48:32.626174+00:00'}, 'end': {'1m': 29.6, '5m': 25.52, '15m': 22.22, 'list': [29.6, 25.52, 22.22], 'at': '2026-12-09T07:50:27.821050+00:00'}}
+results=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/agentdesktop-results.json
+driver=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/bench_agentdesktop_v3.py

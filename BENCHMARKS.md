@@ -1,27 +1,36 @@
 # Benchmarks — coreuse vs agent-desktop (aside historical)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
-Primary evidence: re-audit v2 ([`verify-v2/`](verify-v2/)) — warm-up pass discarded, fresh
-restart, recorded pass, 7-rep micro-medians, every >5s call investigated and classified.
-Aside proper-test totals are retained as historical context ([`verify-final/`](verify-final/)).
+Primary evidence: **fresh Mac Mini run, 2026-12-09** ([`verify-fresh-mini/`](verify-fresh-mini/)) —
+sequential (never two GUI drivers at once), warm-up pass discarded, fresh server restart,
+recorded pass, 7-rep micro-medians, every >5s call investigated and classified.
+coreuse binary sha256 `28bc17cfe9a4198fc674b4d2d0a7096ed7f5bbcf0819440dd14e72a88e890c40` (recorded in its JSON);
+agent-desktop 1.4.0 (native binary via npm; Screen Recording was **denied** for it during
+the fresh run — its AX snapshot/click paths still ran; screenshots were unavailable to it).
+Earlier suites follow as context: re-audit v3 (same day, heavier load, coreuse binary sha
+not recorded) and re-audit v2 (pre-fix, superseded). Aside (munim) proper-test totals from
+[`verify-final/`](verify-final/) are historical only — aside is excluded from testing.
 
-## Headline (re-audit v2, same 10 tasks for both servers)
+## Headline (fresh Mini run, same 10 tasks for both servers)
 
 | Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
 |---|---|---|---|---|---|---|
-| **coreuse 1.0.0** | **10/10** | 69.5s | **64** | **58.17ms** | **241.59ms** | 2777.04ms |
-| agent-desktop 1.4.0 | 9/10 | **46.9s** | 64 | 394.6ms | 265.8ms | **793.3ms** |
+| **coreuse 1.0.0** | **10/10** | **50.0s** | **65** | **31.9ms** | **130.01ms** | **573.87ms** |
+| agent-desktop 1.4.0 | 9/10 | 97.2s | 71 | 663.6ms | 5066.1ms\* | 1365.0ms |
 
-Coreuse is the only server passing everything (agent-desktop's Reminders Today click is
-`POLICY_DENIED` headless) and wins the snapshot→act loop medians; agent-desktop wins total
-wall and launch (its launches return at first window; coreuse cold launches under load
-ran hotter in this run — see caveats). Full verdict: [`verify-v2/VERDICT_V2.md`](verify-v2/VERDICT_V2.md).
+\* Agent-desktop's recorded click median is inflated by TextEdit actionability timeouts
+(3 outliers, all unexplained by its driver taxonomy; TextEdit wall 39.3s).
+Its 7-rep micro click median (371.0ms) is the cleaner figure;
+coreuse's micro click (6.37ms) uses its cached/match
+fast path and is not like-for-like (see micro caveat). Loads during the fresh runs were heavy
+(loadavg 1m: coreuse 15.7→29.0,
+agent-desktop 28.6→39.2) — back-to-back, so within-run gaps are the trustworthy comparison.
+Coreuse passes System Settings in this run; agent-desktop's fail is Reminders (same shape as v3).
+Full notes: [`verify-fresh-mini/`](verify-fresh-mini/) (drivers, run logs, RE reports).
 
-Historical aside (munim) proper-test totals, for context: 9/10 · 177.1s ·
-69 calls — its total is dominated by five reproducible 26–29s
-first-launch-per-app server-internal waits (already-running retries: 18–47ms); steady-state
-primitives are fast (snapshot 40ms, press 11ms). Aside was dropped from re-audit scope at
-the maintainer's request. Raw data: [`verify-final/`](verify-final/).
+**Relative launch (alternating reps, cold each rep, 3 apps × 3 reps):** coreuse median
+464ms (n=9, 369–896) vs agent-desktop
+1400ms (n=9, 1141–2131) — no overlap in this sample.
 
 ## Watch it work
 
@@ -38,70 +47,157 @@ background Safari + Terminal behind Finder. **33 seconds total.**
 _Scripted 5-app foreground/background recordings are in the same folder
 (`coreuse-foreground.mp4`, `coreuse-background.mp4`); driver: [`bench/video_test.py`](bench/video_test.py)._
 
-## Re-audit v2 results (per app)
+## Fresh Mini results (per app)
 
-![Re-audit v2 wall times](benchmarks-assets/wall-v2.png)
+![Fresh Mini wall times](benchmarks-assets/wall-fresh.png)
 
 | App | coreuse | calls | agent-desktop | calls |
 |---|---|---|---|---|
-| Calculator | ✅ 7.5s | 9 | ✅ 4.7s | 5 |
-| TextEdit | ✅ 12.1s | 9 | ✅ 8.9s | 10 |
-| Finder | ✅ 2.2s | 5 | ✅ 1.4s | 7 |
-| Safari | ✅ 10.8s | 7 | ✅ 5.3s | 6 |
-| Terminal | ✅ 7.2s | 7 | ✅ 8.8s | 9 |
-| Calendar | ✅ 6.5s | 5 | ✅ 5.0s | 6 |
-| Clock | ✅ 6.7s | 5 | ✅ 4.4s | 5 |
-| Dictionary | ✅ 7.2s | 6 | ✅ 4.9s | 6 |
-| System Settings | ✅ 2.9s | 5 | ✅ 1.1s | 4 |
-| Reminders | ✅ 6.3s | 6 | ❌ 2.4s | 6 |
-| **Total** | **10/10 · 69.5s** | **64** | **9/10 · 46.9s** | **64** |
+| Calculator | ✅ 5.9s | 9 | ✅ 6.3s | 5 |
+| TextEdit | ✅ 9.2s | 9 | ✅ 39.3s | 17 |
+| Finder | ✅ 2.5s | 5 | ✅ 3.5s | 7 |
+| Safari | ✅ 7.6s | 7 | ✅ 7.6s | 6 |
+| Terminal | ✅ 5.1s | 7 | ✅ 11.2s | 9 |
+| Calendar | ✅ 4.2s | 5 | ✅ 7.1s | 6 |
+| Clock | ✅ 4.2s | 5 | ✅ 6.0s | 5 |
+| Dictionary | ✅ 5.2s | 6 | ✅ 6.2s | 6 |
+| System Settings | ✅ 2.1s | 5 | ✅ 5.9s | 4 |
+| Reminders | ✅ 3.9s | 7 | ❌ 4.0s | 6 |
+| **Total** | **10/10 · 50.0s** | **65** | **9/10 · 97.2s** | **71** |
 
-## Median latencies (recorded pass)
+## Median latencies (fresh recorded pass)
 
-![Median latencies v2](benchmarks-assets/medians-v2.png)
+![Median latencies fresh](benchmarks-assets/medians-fresh.png)
 
 | Operation median | coreuse | agent-desktop |
 |---|---|---|
-| snapshot / state | 58.17ms | 394.6ms |
-| click | 241.59ms | 265.8ms |
-| launch | 2777.04ms | 793.3ms |
-| press | 53.7ms | 220.9ms |
-| set_value | 7.04ms (low-n) | 102.2ms |
-| type | 64.12ms (low-n) | 101.0ms (low-n) |
+| snapshot / state | 31.9ms | 663.6ms |
+| click | 130.01ms | 5066.1ms\* |
+| launch | 573.87ms | 1365.0ms |
+| press | 83.94ms | 389.6ms |
+| set_value | 36.73ms (low-n) | 81.8ms |
+| type | 44.33ms (low-n) | 64.2ms (low-n) |
 
-## Micro-benchmarks (7 reps each, medians in ms, excluded from walls)
+## Micro-benchmarks (fresh, 7 reps each, medians in ms, excluded from walls)
 
 | Micro | coreuse | agent-desktop |
 |---|---|---|
-| snapshot Calculator (default) | 0.47 | 243.7 |
-| click Calculator digit (by ref/match) | 6.85 | 168.3 |
-| press Return frontmost Calculator | 131.49 | 237.3 |
-| set_value TextEdit text area | 0.86 | 93.5 |
-| type 20 chars TextEdit | 32.87 | 99.0 |
+| snapshot Calculator (default) | 1.86 | 229.9 |
+| click Calculator digit (by ref/match) | 6.37 | 371.0 |
+| press Return frontmost Calculator | 100.68 | 318.8 |
+| set_value TextEdit text area | 37.36 | 56.4 |
+| type 20 chars TextEdit | 38.35 | 52.9 |
 
-Note: coreuse micro snapshot/click measure its default cached/match path; recorded-pass
-force-fresh medians above are the comparable cross-server figures.
+Note: coreuse micro snapshot/click measure its default cached/match path; agent-desktop
+micro takes a fresh snapshot per rep. Recorded-pass medians above are the comparable
+cross-server figures; micro corroborates within-server ordering only.
+
+## System Settings deny-gate (post-fix verification)
+
+Re-audit v3 recorded coreuse failing System Settings because its launch deny-gate refused
+the launch itself. Commit `20392fc` removed the launch gate (launch = observation;
+mutating tools stay deny-gated). Verified on the fresh build/binary (sha above):
+cold `launch_app` OK, cold `get_app_state` OK, then without override `press_key`,
+`activate_app` and match-resolved `click` all deny with `SAFETY_DENIED_APP`, while the
+same press with `allow_denied_app=true` succeeds — exact per-step timings in
+[`verify-fresh-mini/settings-evidence-mini.json`](verify-fresh-mini/settings-evidence-mini.json)
+and [`verify-v3/systemsettings-probe.json`](verify-v3/systemsettings-probe.json) (pre-fix build).
+The fresh recorded pass above also passes System Settings end-to-end (2.1s).
+The v3 recorded FAIL itself stands as measured; it is not retroactively edited.
+
+## Re-audit v3 (earlier 2026-12-09, heavy load 15–30, coreuse binary sha not recorded)
+
+| Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
+|---|---|---|---|---|---|---|
+| coreuse 1.0.0 | 9/10\* | 49.4s | 64 | 33.97ms | 164.29ms | 500.1ms |
+| agent-desktop 1.4.0 | 9/10 | 73.1s | 67 | 550.9ms | 599.1ms | 1397.2ms |
+
+\* v3 coreuse fail = System Settings launch deny-gate (fixed afterwards; see above).
+Agent-desktop v3 fail = Reminders Today (`POLICY_DENIED` headless). Full verdict:
+[`verify-v3/VERDICT_V3.md`](verify-v3/VERDICT_V3.md). Per-app walls:
+
+| App | coreuse | calls | agent-desktop | calls |
+|---|---|---|---|---|
+| Calculator | ✅ 6.1s | 9 | ✅ 6.7s | 5 |
+| TextEdit | ✅ 9.5s | 9 | ✅ 23.6s | 13 |
+| Finder | ✅ 3.0s | 5 | ✅ 2.5s | 7 |
+| Safari | ✅ 8.0s | 7 | ✅ 7.1s | 6 |
+| Terminal | ✅ 5.3s | 7 | ✅ 9.4s | 9 |
+| Calendar | ✅ 4.2s | 5 | ✅ 6.9s | 6 |
+| Clock | ✅ 4.2s | 5 | ✅ 6.7s | 5 |
+| Dictionary | ✅ 5.1s | 6 | ✅ 5.9s | 6 |
+| System Settings | ❌ 15ms | 4 | ✅ 1.3s | 4 |
+| Reminders | ✅ 4.0s | 7 | ❌ 3.0s | 6 |
+
+## History: re-audit v2 (pre-fix, superseded)
+
+Before the poll-based launch / async-warm fixes, the order on wall and launch was reversed:
+
+| Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |
+|---|---|---|---|---|---|---|
+| coreuse 1.0.0 | 10/10 | 69.5s | 64 | 58.17ms | 241.59ms | 2777.04ms |
+| agent-desktop 1.4.0 | 9/10 | 46.9s | 64 | 394.6ms | 265.8ms | 793.3ms |
+
+Full verdict: [`verify-v2/VERDICT_V2.md`](verify-v2/VERDICT_V2.md). The v2 runs were also
+load-confounded (v2 coreuse run loadavg ≈44 at outlier investigation), so treat v2→v3/fresh
+absolute deltas as directional only; within-run back-to-back gaps are the evidence.
+Historical aside (munim) proper-test totals, for context: 9/10 · 177.1s ·
+69 calls — dominated by five reproducible 26–29s first-launch-per-app
+server-internal waits; steady-state primitives were fast (snapshot 40ms, press 11ms).
+Aside was dropped from scope at the maintainer's request and is not installed or tested
+by the suites above. Raw data: [`verify-final/`](verify-final/).
+
+## Reverse engineering (both servers, static, 2026-12-09)
+
+Full reports: [`verify-fresh-mini/RE_AGENTDESKTOP.md`](verify-fresh-mini/RE_AGENTDESKTOP.md),
+[`verify-fresh-mini/RE_COREUSE.md`](verify-fresh-mini/RE_COREUSE.md).
+
+- **agent-desktop 1.4.0 is a native Rust binary** (npm package is a downloader/checksum
+  shim) exposing **75 MCP tools**: fresh AX walks with qualified refs, semantic-first
+  click/type tier chains with a formal disposition vocabulary, NSWorkspace launch with a
+  30s budget. Headless policy denies pointer-moving tools outright — its fast hover
+  medians (35–78ms) are fast *refusals* (`POLICY_DENIED`), not function; background
+  modifier chords fail closed. Its batch path and Finder `list_windows` route were
+  genuinely competitive in v3 (Finder wall, Calculator batch elapsed).
+- **coreuse** (20 tools): poll-based launch returning at first window + async warm cache;
+  4s snapshot cache; no AX observers — settles are fixed sleeps (80ms settle, 200ms
+  close-check). Code-confirmed improvement backlog (not yet implemented): poll
+  `close_window` outcome instead of one 200ms check (Stickies-class shape), stop
+  discarding the just-taken `return_state` snapshot from cache, add a stamped-cmd+w
+  close tier, centralise deny checks (drag destination and denied-app screenshots are
+  currently ungated), shorten launch window-wait for windowless apps.
 
 ## Background operation
 
-Independent background audit (tester + concurrent watcher, Chrome sentinel, frontmost
-asserted every ~250ms): coreuse fully background on **16/20 apps**, 19/20 tasks
-([`verify-bg2/VERDICT_BG.md`](verify-bg2/VERDICT_BG.md)). The 3 steals found there
-(TextEdit close-window fallback, Terminal/Notes `cmd+n` new-window activation) were fixed
-afterwards (dialog-aware `close_window`, opt-in-only activate tier, AXFrontmost-based
-frontmost-restore guard) and verified locally: `cmd+n` behind Finder now returns
-`via=events+front-restored` with frontmost unchanged at every sample.
+Independent background audit (v2 era; tester + concurrent watcher, frontmost asserted
+every ~250ms): coreuse fully background on **16/20 apps**, 19/20 tasks
+([`verify-bg2/VERDICT_BG.md`](verify-bg2/VERDICT_BG.md)). Not re-run for v3/fresh.
+Code RE (above) confirms window-creating chords (`cmd+n`/`cmd+o`/`cmd+t`) still go
+through stamped events after which AppKit may front the app asynchronously; coreuse
+polls to restore frontmost, but a brief fronting window under load remains possible —
+treat chord-background claims as qualified, not absolute.
 
-## Methodology & caveats
+## Methodology & caveats — open gaps, plainly
 
 - **Warm protocol:** unrecorded warm-up pass, fresh server restart, recorded pass;
   medians only (never means); every >5s call retried once and classified.
-- **Machine load:** the v2 coreuse run recorded loadavg ≈44 at outlier investigation;
-  its launch/wall numbers may be load-inflated (agent-desktop load not recorded).
-- **Drivers differ where a server lacks a capability** (agent-desktop batch fallbacks for
-  background chords, coreuse force-fresh read-backs): per-app walls are end-to-end task
-  outcomes including those fallbacks. Call counts are not like-for-like where
-  batch/match features exist (identical totals here: 64 vs 64 in re-audit v2).
+- **Load:** all Mini headline runs were under heavy unrelated load (v3: 15–30;
+  fresh: 12–31 depending on sample). No light-load head-to-head exists yet.
+  Absolute ms values are load-inflated; within-run back-to-back and alternating-rep
+  comparisons are the trustworthy figures. Relative-rep spreads are reported above.
+- **Single machine:** fresh/v3 headline evidence is Mac Mini only.
+- **Drivers differ where a server lacks a capability** (agent-desktop batch fallbacks
+  for background chords, coreuse force-fresh read-backs): per-app walls are end-to-end
+  task outcomes including those fallbacks. Call counts are not like-for-like where
+  batch/match features exist.
+- **Stickies-class close resistance** affects both servers historically; neither fresh
+  suite exercises Stickies closes. Unmeasured in fresh — listed as an open gap, with
+  coreuse's likely code-level cause identified in the RE report.
+- **Window-creating chords** may briefly front their app under load on coreuse
+  (code-confirmed mechanism; restore poll exists). Agent-desktop refuses such chords
+  headless instead (fails the task step, falls back to buttons/batch).
+- **agent-desktop Screen Recording** was denied during the fresh run (AX paths ran;
+  capture-dependent checks unavailable to it). Permission states are in the run logs.
 - **Terminal is protocol-level** (snapshot windows≥1; coreuse additionally query-matches
   scrollback text).
 - Background-audit pass = task objective met **and** zero frontmost steals in the app's
@@ -110,11 +206,13 @@ frontmost-restore guard) and verified locally: `cmd+n` behind Finder now returns
 ## Reproduce
 
 ```bash
-python3 verify-v2/bench_coreuse_v2.py          # coreuse (~/.local/bin/coreuse)
-python3 verify-v2/bench_agentdesktop_v2.py     # agent-desktop (npm install -g agent-desktop)
-python3 bench/make_benchmarks.py               # regenerates this file + charts
+python3 verify-fresh-mini/bench_coreuse_freshmini.py        # coreuse (~/.local/bin/coreuse)
+python3 verify-fresh-mini/bench_agentdesktop_freshmini.py   # agent-desktop 1.4.0
+python3 verify-fresh-mini/relative_launch_fresh.py          # alternating launch reps
+python3 bench/make_benchmarks.py                            # regenerates this file + charts
 ```
 
-Superseded raw evidence retained: [`verify-final/`](verify-final/) (proper 3-way),
-[`verify-20/`](verify-20/) (20-app), [`bench/`](bench/) (10-app harness + micro),
+Superseded raw evidence retained: [`verify-v3/`](verify-v3/), [`verify-v2/`](verify-v2/),
+[`verify-final/`](verify-final/) (proper 3-way), [`verify-20/`](verify-20/) (20-app),
+[`verify-2way/`](verify-2way/), [`bench/`](bench/) (10-app harness + micro),
 [`verify-bg2/`](verify-bg2/) (background audit).
