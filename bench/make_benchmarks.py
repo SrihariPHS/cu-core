@@ -61,6 +61,7 @@ core3, agent3 = load("verify-v3/coreuse-results.json"), load("verify-v3/agentdes
 core2, agent2 = load("verify-v2/coreuse-results.json"), load("verify-v2/agentdesktop-results.json")
 aside_hist = load("verify-final/aside-results.json")
 rel = load("verify-fresh-mini/relative-launch-fresh.json")
+coreO = load("verify-overnight/coreuse-results.json")
 import statistics
 def rel_med(srv):
     vals = [rep[0] for app in rel[srv].values() for rep in app]
@@ -279,6 +280,44 @@ Code RE (above) confirms window-creating chords (`cmd+n`/`cmd+o`/`cmd+t`) still 
 through stamped events after which AppKit may front the app asynchronously; coreuse
 polls to restore frontmost, but a brief fronting window under load remains possible —
 treat chord-background claims as qualified, not absolute.
+
+## Overnight improvements (2026-12-09 night, Mini)
+
+Candidate built from `overnight-integrate` (installed binary sha256 in
+[`verify-overnight/coreuse-results.json`](verify-overnight/coreuse-results.json)),
+validated by the same 10-app driver against the fresh-run baseline above.
+Loads were heavier during overnight runs (30–70) than the baseline (15–29),
+so wall comparisons are load-confounded; micro medians are the cleaner signal.
+
+| Metric (median) | Baseline (fresh rerun) | Overnight installed | Notes |
+|---|---|---|---|
+| Pass | {pass_count(coreF)}/10 | {pass_count(coreO)}/10 | both full-driver passes |
+| Total wall | {ms(wall_total(coreF))} | {ms(wall_total(coreO))} | overnight run loadavg 43–58 vs baseline 15–29 |
+| Snapshot | {med(coreF,'get_app_state')}ms | {med(coreO,'get_app_state')}ms | conditional settle + cache preserve |
+| Click (recorded) | {med(coreF,'click')}ms | {med(coreO,'click')}ms | no-effect escalation: 30/120/300ms fingerprint polls; micro click 43.5ms |
+| Launch | {med(coreF,'launch_app')}ms | {med(coreO,'launch_app')}ms | result now surfaces alreadyRunning/windowSeen/waitedMs |
+| Press (recorded) | {med(coreF,'press_key')}ms | {med(coreO,'press_key')}ms | return_state snapshot preserved (was discarded); micro press 5.7ms on build run |
+| Type | {med(coreF,'type_text')}ms | {med(coreO,'type_text')}ms | exact-text verification (changed + contains-new-occurrence); garbled inserts now fail honestly instead of silent success |
+
+Fixes landed: slider AXIncrement path with global wrong-well verification +
+rollback (honest `EVENT_NOT_DELIVERED`, no silent corruption); typing
+vk-ladder with per-char checked delivery (dropped-char root cause fixed:
+discarded stamp failures); close_window 1.5s outcome poll; conditional
+settle; drag-destination deny check; screenshot/zoom deny gate; AXFrontmost
+tier-3 restore; deterministic DFS snapshot ids + generation-pinned lookups;
+click no-effect escalation (bounded, toggle-safe).
+
+**Known platform limitations (measured, both servers):** macOS Clock's
+SwiftUI slider wells and WhatsApp's Electron chat-list rows ignore synthetic
+pid-targeted events (AX sets, increments, stamped/plain keys, drags — even
+frontmost/HID-source variants from coreuse; agent-desktop's helper moved a
+Clock well once with side effects). Coreuse now fails these honestly with
+zero sibling corruption (wrong-well rollback) instead of baseline's silent
+no-op success. Settings screenshot gate is in place but unverifiable on the
+Mini until Screen Recording is granted to the Mini binary (currently denied;
+AX paths unaffected). Evidence:
+[`verify-overnight/`](verify-overnight/) (driver JSONs, settings probe,
+bg selftest log, BEFORE/AFTER in this section).
 
 ## Methodology & caveats — open gaps, plainly
 

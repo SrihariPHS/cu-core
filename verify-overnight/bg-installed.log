@@ -1,0 +1,40 @@
+frontmost at start: Finder
+== Calculator (background compute 7+8=15)
+  launch_app launch err=False front 'Finder'->'Finder' BG-OK
+  click click 7 err=False front 'Finder'->'Finder' BG-OK
+  click click Add err=False front 'Finder'->'Finder' BG-OK
+  click click 8 err=False front 'Finder'->'Finder' BG-OK
+  click click Equals+state err=False front 'Finder'->'Finder' BG-OK
+  display 15: True
+  press_key quit via menu? err=False front 'Finder'->'Finder' BG-OK
+== TextEdit (background type marker)
+  launch_app launch err=False front 'Finder'->'Finder' BG-OK
+  wait  err=False front 'Finder'->'Finder' BG-OK
+  press_key new doc err=False front 'Finder'->'Finder' BG-OK
+  wait  err=False front 'Finder'->'Finder' BG-OK
+  get_app_state state full err=False front 'Finder'->'Finder' BG-OK
+  textarea: e2
+  type_text type marker err=False front 'Finder'->'Finder' BG-OK
+  type result: {'typed': True, 'via': 'ax-insert', 'error': None}
+  get_app_state verify marker err=False front 'Finder'->'Finder' BG-OK
+  marker visible: True
+  press_key quit err=False front 'Finder'->'Finder' BG-OK
+== Stickies (background close_window)
+  launch_app launch err=False front 'Finder'->'Finder' BG-OK
+  get_app_state state err=False front 'Finder'->'Finder' BG-OK
+  windows before: 13
+  close_window close_window err=False front 'Finder'->'Finder' BG-OK
+  close result: {'closed': False, 'via': 'menu-close-window', 'error': None}
+  get_app_state state after err=False front 'Finder'->'Finder' BG-OK
+  windows after: 14 closed_verified: False
+  press_key quit err=False front 'Finder'->'Finder' BG-OK
+== Terminal (background typing)
+  launch_app launch err=False front 'Finder'->'Finder' BG-OK
+  wait  err=False front 'Finder'->'Finder' BG-OK
+  type_text type echo err=False front 'Finder'->'Finder' BG-OK
+  press_key return err=False front 'Finder'->'Finder' BG-OK
+  wait  err=False front 'Finder'->'Finder' BG-OK
+  press_key quit err=False front 'Finder'->'Finder' BG-OK
+
+frontmost checks: 25/25 BG-OK; final frontmost: 'Finder'
+ALL-BACKGROUND
