@@ -618,15 +618,23 @@ func pressSliderArrowKeyWindow(vk: UInt16, chars: String, pid: pid_t) -> Bool {
 /// to the pid (no NSEvent stamping / function-key characters) — the raw
 /// keycode shape stamped arrows apparently miss on SwiftUI wells.
 /// Only ever called after verified focus on the slider.
+/// Plain CG keycode keyDown/keyUp posted directly to pid (no NSEvent
+/// stamping). Returns false only when the events cannot be constructed.
 @discardableResult
-func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
+func postPlainKeyEvent(vk: UInt16, flags: CGEventFlags, pid: pid_t) -> Bool {
     guard pid > 0,
           let d = CGEvent(keyboardEventSource: nil, virtualKey: vk, keyDown: true),
           let u = CGEvent(keyboardEventSource: nil, virtualKey: vk, keyDown: false) else { return false }
+    d.flags = flags
+    u.flags = flags
     d.postToPid(pid)
     Thread.sleep(forTimeInterval: 0.003)
     u.postToPid(pid)
     return true
+}
+@discardableResult
+func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
+    postPlainKeyEvent(vk: vk, flags: [], pid: pid)
 }
 /// AXSlider set, mechanisms in order: numeric AXValue set + ~400ms
 /// readback poll (skipped on degenerate ranges); AXIncrement/AXDecrement
@@ -1442,34 +1450,54 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
 
 // MARK: - type_text
 
-/// Send text to a background pid as window-stamped unicode batches
-/// (<=20 UTF-16 units, surrogate-safe) for use inside a key-window
-/// session. Replaces per-char vk-only stamped typing on this path:
-/// per-char events forced target-side layout translation (chars="")
-/// and discarded pressKeyStamped failures, so a transient window-id
-/// lookup failure silently dropped a character. Batch unicode posts
-/// the exact characters; a failed stamp falls back to plain unicode
-/// posting for that chunk instead of dropping it.
-func typeTextStampedUnicode(_ text: String, pid: pid_t) {
-    func sendChunk(_ chunk: String) {
-        if EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chunk) { return }
-        EventPoster.typeUnicode(chunk, pid: pid)
+/// Deliver text inside a key-window session via a CHECKED per-char ladder
+/// (round-6 unicode batches regressed: stamps mostly failed and the
+/// plain-unicode fallback was dropped by background Terminal):
+///   1. stamped-vk WITH the actual character populated (no target-side
+///      layout translation needed) — result checked, never discarded
+///   2. plain-posted vk directly to pid (postPlainKeyEvent)
+///   3. stamped-vk retry (transient window-id lookup failures)
+///   4. stamped unicode (vk 0 + chars)
+///   5. plain-posted unicode (pid)
+/// Chars with no vk mapping go straight to the unicode tiers (4/5 plus
+/// a stamped retry). Returns dropped_chars: characters for which EVERY
+/// tier failed to post (posted-but-wrong readback is the garbled bucket,
+/// computed by the caller from delta). Caller keeps end-to-end
+/// verification unchanged and fails honestly on mismatch.
+func typeTextKeyWindowLadder(_ text: String, pid: pid_t) -> Int {
+    var dropped = 0
+    func postPlainUnicode(_ chStr: String) -> Bool {
+        let units = Array(chStr.utf16)
+        guard pid > 0,
+              let d = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+              let u = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return false }
+        d.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        u.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+        d.postToPid(pid)
+        u.postToPid(pid)
+        return true
     }
-    func sendSegment(_ segment: String) {
-        var chunk = ""
-        var chunkUnits = 0
-        for ch in segment {
-            let cost = String(ch).utf16.count
-            if chunkUnits + cost > 20, !chunk.isEmpty {
-                sendChunk(chunk)
-                Thread.sleep(forTimeInterval: 0.002)
-                chunk = ""
-                chunkUnits = 0
-            }
-            chunk.append(ch)
-            chunkUnits += cost
+    func deliverChar(_ ch: Character) {
+        let chStr = String(ch)
+        let attempts: [() -> Bool]
+        if let (vk, shift) = KeyCodes.forCharacter(ch) {
+            let flags: CGEventFlags = shift ? [.maskShift] : []
+            attempts = [
+                { EventPoster.pressKeyStamped(vk: vk, flags: flags, pid: pid, chars: chStr) },
+                { postPlainKeyEvent(vk: vk, flags: flags, pid: pid) },
+                { EventPoster.pressKeyStamped(vk: vk, flags: flags, pid: pid, chars: chStr) },
+                { EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chStr) },
+                { postPlainUnicode(chStr) },
+            ]
+        } else {
+            attempts = [
+                { EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chStr) },
+                { postPlainUnicode(chStr) },
+                { EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chStr) },
+            ]
         }
-        if !chunk.isEmpty { sendChunk(chunk) }
+        for attempt in attempts where attempt() { return }
+        dropped += 1
     }
     let segments = text.split(separator: "\n", omittingEmptySubsequences: false)
     for (idx, seg) in segments.enumerated() {
@@ -1478,8 +1506,12 @@ func typeTextStampedUnicode(_ text: String, pid: pid_t) {
                 EventPoster.pressKey(vk: 36, flags: [], pid: pid)
             }
         }
-        sendSegment(String(seg))
+        for ch in seg {
+            deliverChar(ch)
+            Thread.sleep(forTimeInterval: 0.002)
+        }
     }
+    return dropped
 }
 
 func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
@@ -1551,6 +1583,7 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
         via = "ax-insert"; verified = true
     } else {
         let beforeVal = insertTarget.flatMap { AX.valueString($0) }
+        var typingDroppedChars = 0
         Background.withKeyWindow(pid) {
             if let insertTarget { _ = AX.setAttr(insertTarget, kAXFocusedAttribute, kCFBooleanTrue) }
             // Stamp+focus settle before the first character: withKeyWindow's
@@ -1565,7 +1598,7 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
                     if sliderIsFocused(insertTarget, pid: pid) { break }
                 } else if Background.focusedWindowID(pid) > 0 { break }
             }
-            typeTextStampedUnicode(text, pid: pid)
+            typingDroppedChars = typeTextKeyWindowLadder(text, pid: pid)
         }
         via = "key-window"
         if let insertTarget {
