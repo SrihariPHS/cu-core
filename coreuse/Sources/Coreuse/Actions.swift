@@ -161,9 +161,12 @@ func verificationSuffix(_ s: String) -> String {
 /// First index where the landed delta region differs from expected
 /// (pure-append case), or -1 when they match / not pure-append.
 func firstMismatchIndex(expected: String, before: String, actual: String) -> Int {
-    guard actual.hasPrefix(before) else { return -1 }
-    let delta = Array(actual.dropFirst(before.count))
-    let exp = Array(expected)
+    let expT = strippingTrailingWhitespace(strippedForVerification(expected))
+    let beforeT = strippingTrailingWhitespace(strippedForVerification(before))
+    let actualT = strippingTrailingWhitespace(strippedForVerification(actual))
+    guard actualT.hasPrefix(beforeT) else { return -1 }
+    let delta = Array(actualT.dropFirst(beforeT.count))
+    let exp = Array(expT)
     for i in 0..<min(delta.count, exp.count) where delta[i] != exp[i] { return i }
     return -1
 }
@@ -2276,7 +2279,12 @@ func handleTypeText(_ a: [String: Any]) throws -> ToolOutcome {
             // unreadable values keep the contains+changed rule.
             let deltaOk: Bool = {
                 guard let before = beforeVal, let actual = first.actual, !text.contains("\n") else { return true }
-                return actual.count - before.count == text.count
+                if actual.count - before.count == text.count { return true }
+                let want = strippedForVerification(text)
+                let afterT = strippingTrailingWhitespace(strippedForVerification(actual))
+                let beforeT = strippingTrailingWhitespace(strippedForVerification(before))
+                return afterT.hasSuffix(want)
+                    && (!beforeT.hasSuffix(want) || strippedOccurrences(afterT, needle: want) > strippedOccurrences(beforeT, needle: want))
             }()
             if first.matched && deltaOk {
                 verified = true
