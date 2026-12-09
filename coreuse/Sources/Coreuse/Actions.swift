@@ -797,11 +797,14 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         if let cur = sliderReadback(el), matches(cur) { return ("ax-increment-decrement", steps, cur, false, true) }
         mechanismSteps["ax-increment-decrement"] = steps - incStartStep
     }
-    // Focus the exact slider and verify before pressing anything:
-    // arrow keys to an unfocused/wrongly-focused slider go nowhere.
-    guard focusSlider(el, meta: meta) else {
-        throw ToolFailure("EVENT_NOT_DELIVERED", "Could not focus and verify focus on the slider before arrow-key steps toward requested value \(target) (center-click focus and AX focus both failed verification).", details: failureDetails(final: sliderReadback(el), steps: steps))
-    }
+    // Focus gate for PRESS tiers only (strict equality): SwiftUI wells
+    // may never take strict AXFocus (container keeps it — candidate-11
+    // focused_observed=AXGroup>AXWindow>AXApplication with steps_used=0).
+    // Failure SKIPS press tiers (stamped/plain/hold; increments already
+    // skip) and CONTINUES to the focus-independent drag tiers below —
+    // never fatal before drags are attempted. The only throw is the
+    // final one after ALL applicable tiers are exhausted.
+    let pressFocusOk = sliderIsStrictlyFocused(el, pid: meta.pid) || focusSlider(el, meta: meta)
     let frame = AX.frame(el) ?? meta.frame
     let horizontalPrimary = (frame?.width ?? 1) >= (frame?.height ?? 0)
     // axes[0] = Right/Left, axes[1] = Up/Down. Primary axis from geometry;
@@ -815,10 +818,9 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     var noAxisProgress = 0
     let stampedStartStep = steps
     var stampedRefocused = false
+    if pressFocusOk {
     while steps < maxSteps {
-        guard let cur = sliderReadback(el) else {
-            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider value could not be read back to drive arrow-key steps toward requested value \(target).", details: failureDetails(final: nil, steps: steps))
-        }
+        guard let cur = sliderReadback(el) else { break }
         if matches(cur) { return ("slider-arrow-keys", steps, cur, false, true) }
         if !sliderIsStrictlyFocused(el, pid: meta.pid) {
             if stampedRefocused { break }
@@ -828,9 +830,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         }
         let mapping = axes[axisIndex]
         let increment = target > cur
-        guard pressSliderArrowKeyWindow(vk: increment ? mapping.incVk : mapping.decVk, chars: increment ? mapping.incChars : mapping.decChars, pid: meta.pid) else {
-            throw ToolFailure("EVENT_NOT_DELIVERED", "Slider arrow-key step could not be delivered (key-window stamped events failed) before reaching requested value \(target) (last readback \(cur)).", details: failureDetails(final: cur, steps: steps))
-        }
+        guard pressSliderArrowKeyWindow(vk: increment ? mapping.incVk : mapping.decVk, chars: increment ? mapping.incChars : mapping.decChars, pid: meta.pid) else { break }
         steps += 1
         // Recompute the delta from parsed readback after EACH press.
         var changed = false
@@ -859,6 +859,7 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
                 }
             }
         }
+    }
     }
     mechanismSteps["stamped-arrows"] = steps - stampedStartStep
     // Mechanism A: plain posted arrow keycodes (Up/Down/Right/Left CG
@@ -912,6 +913,8 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
         }
         if let cur = sliderReadback(el), matches(cur) { return ("slider-plain-keycodes", steps, cur, false, true) }
         mechanismSteps["plain-keycodes"] = steps - plainStartStep
+    } else {
+        mechanismSteps["plain-keycodes"] = 0
     }
     // Mechanism B: track-drag nudges from the slider frame center via
     // the existing drag machinery (EventPoster.drag inside a key-window
