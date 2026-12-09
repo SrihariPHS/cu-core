@@ -244,7 +244,7 @@ func resolveTarget(_ a: [String: Any], session: SessionState) throws -> (String,
         pick = cands[0].e
     }
     guard let eid = pick["id"] as? String else { throw ToolFailure("INTERNAL", "match pick missing id") }
-    let (el, meta) = try session.lookup(eid)
+    let (el, meta) = try session.lookup(eid, expectedGeneration: snap["generation"] as? Int)
     return (eid, el, meta)
 }
 
@@ -1239,7 +1239,7 @@ func handleSetValue(_ a: [String: Any]) throws -> ToolOutcome {
             }
             if cands.count == 1, let lid = cands[0]["id"] as? String {
                 do {
-                    let (lel, lmeta) = try session.lookup(lid)
+                    let (lel, lmeta) = try session.lookup(lid, expectedGeneration: liveSnap["generation"] as? Int)
                     liveEl = lel
                     liveMeta = lmeta
                 } catch {

@@ -174,8 +174,17 @@ final class SessionState {
         lastPid = pid
         lastBundleId = bundleId
     }
-    func lookup(_ id: String) throws -> (AXUIElement, ElementMeta) {
+    /// Lookup by id, optionally pinned to the snapshot generation that
+    /// produced the id: if the store was replaced since (async warm /
+    /// return_state / fresh snapshot), fail closed instead of silently
+    /// re-indexing into the new store's same-seq-different-element.
+    func lookup(_ id: String, expectedGeneration: Int? = nil) throws -> (AXUIElement, ElementMeta) {
         snapLock.lock(); defer { snapLock.unlock() }
+        if let expectedGeneration, expectedGeneration != generation {
+            throw ToolFailure("ELEMENT_STALE",
+                "Snapshot generation changed (\(expectedGeneration) -> \(generation)) between resolve and actuation; refusing to re-index into a replaced store.",
+                details: ["snapshot_id": snapshotId, "generation": generation, "expected_generation": expectedGeneration])
+        }
         guard let el = elements[id], let m = meta[id] else {
             throw ToolFailure("ELEMENT_STALE",
                 "Element id '\(id)' is not in the current snapshot. Call get_app_state again and use a fresh id — ids expire on every snapshot.",
