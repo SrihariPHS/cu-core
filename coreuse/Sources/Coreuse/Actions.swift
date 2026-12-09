@@ -857,6 +857,32 @@ func postPlainArrowKey(vk: UInt16, pid: pid_t) -> Bool {
 /// zero-timestamp pid-stamped sequences are ignored by SwiftUI wells
 /// (candidate-12: all tiers ran, wells unmoved). Global click/drag
 /// behavior is deliberately unchanged.
+/// Stamped key event with a PRE-RESOLVED window (chunk-hoisted lookup):
+/// same construction as EventPoster.pressKeyStamped but the window is
+/// resolved once per chunk by the caller instead of per character.
+/// Every event carries its intended vk AND character string.
+func postStampedKeyWithWindow(vk: UInt16, flags: CGEventFlags, pid: pid_t, chars: String, window: UInt32) -> Bool {
+    guard window > 0 else { return false }
+    var posted = false
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        var mods: NSEvent.ModifierFlags = []
+        if flags.contains(.maskCommand) { mods.insert(.command) }
+        if flags.contains(.maskShift) { mods.insert(.shift) }
+        if flags.contains(.maskAlternate) { mods.insert(.option) }
+        if flags.contains(.maskControl) { mods.insert(.control) }
+        if let ns = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods,
+                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: Int(window), context: nil,
+                                     characters: chars, charactersIgnoringModifiers: chars,
+                                     isARepeat: false, keyCode: vk),
+           let cg = ns.cgEvent {
+            cg.flags = flags
+            if pid > 0 { cg.postToPid(pid) } else { cg.post(tap: .cghidEventTap) }
+            posted = true
+        }
+    }
+    return posted
+}
 func postHIDEvent(_ ev: CGEvent, pid: pid_t, window: UInt32?) {
     ev.timestamp = mach_absolute_time()
     if let window, window > 0 {
@@ -2003,12 +2029,13 @@ func handleCloseWindow(_ a: [String: Any]) throws -> ToolOutcome {
 /// a stamped retry). Returns dropped_chars: characters for which EVERY
 /// tier failed to post (posted-but-wrong readback is the garbled bucket,
 /// computed by the caller from delta).
-/// Chunk tier (round 22, PRIMARY): text sends in <=20-char chunks via
-/// ONE stamped transaction per chunk (chars populated), verified
-/// cumulative-contain per chunk with cheap single-element reads; a
-/// chunk whose stamp fails or does not land within ~100ms falls back
-/// to the per-char ladder below for that chunk only. This hoists the
-/// per-char focusedWindowID stamp lookups out of the common path.
+/// Chunk tier (round 23, PRIMARY): text sends in <=20-char chunks;
+/// window resolved ONCE per chunk, then per-char stamped-vk events
+/// with the actual character populated (checked result per char;
+/// failures fall to the tier ladder below). Verified cumulative per
+/// chunk (contains-new-occurrence AND delta==cumulative length) with
+/// cheap single-element reads. No vk-0 chunk transaction: Terminal
+/// translated vk0 to a stray 'a' (cand21).
 /// Caller keeps end-to-end
 /// verification unchanged and fails honestly on mismatch.
 func typeTextKeyWindowLadder(_ text: String, pid: pid_t, target: AXUIElement?, before: String?) -> Int {
@@ -2054,20 +2081,45 @@ func typeTextKeyWindowLadder(_ text: String, pid: pid_t, target: AXUIElement?, b
         if want.isEmpty { return true }
         for delay in [0.0, 0.03, 0.07] {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-            if let cur = AX.valueString(target),
-               typingLanded(beforeRaw: before, beforeStripped: beforeStripped, want: want, current: cur) { return true }
+            guard let cur = AX.valueString(target),
+                  typingLanded(beforeRaw: before, beforeStripped: beforeStripped, want: want, current: cur) else { continue }
+            if let before, cur.count - before.count != cumulativeText.count { continue }
+            return true
         }
         return false
     }
     func flushChunk(_ chars: [Character]) {
         guard !chars.isEmpty else { return }
-        let chunkStr = String(chars)
-        cumulative += chunkStr
-        let stampedOk = EventPoster.pressKeyStamped(vk: 0, flags: [], pid: pid, chars: chunkStr)
-        if stampedOk && chunkLanded(cumulative) { return }
+        cumulative += String(chars)
+        let window = Background.focusedWindowID(pid)
+        var failed: [Character] = []
         for ch in chars {
+            let chStr = String(ch)
+            if let (vk, shift) = KeyCodes.forCharacter(ch) {
+                let flags: CGEventFlags = shift ? [.maskShift] : []
+                if window > 0 && postStampedKeyWithWindow(vk: vk, flags: flags, pid: pid, chars: chStr, window: window) {
+                    continue
+                }
+            }
+            failed.append(ch)
+        }
+        for ch in failed {
             deliverChar(ch)
             Thread.sleep(forTimeInterval: 0.002)
+        }
+        if failed.isEmpty && !chunkLanded(cumulative) {
+            // Posted but delta/landing mismatch: resend via the per-char
+            // ladder ONLY if this chunk demonstrably never arrived
+            // (delta below prior cumulative) — resending a partially
+            // landed chunk would duplicate text on append-only fields.
+            if let target, let before,
+               let curCount = AX.valueString(target).map({ $0.count }),
+               curCount - before.count < cumulative.count - chars.count {
+                for ch in chars {
+                    deliverChar(ch)
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
+            }
         }
     }
     let segments = text.split(separator: "\n", omittingEmptySubsequences: false)
