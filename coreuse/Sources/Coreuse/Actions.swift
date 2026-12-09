@@ -403,7 +403,7 @@ func handleClick(_ a: [String: Any], forceButton: String?) throws -> ToolOutcome
         // changed) is untouched.
         if via != nil, let fpBefore = fingerprintBefore {
             var changed = false
-            for delay in [0.1, 0.2] {
+            for delay in [0.03, 0.09, 0.18] {
                 Thread.sleep(forTimeInterval: delay)
                 if clickStateFingerprint(pid: meta.pid, el: el, session: session) != fpBefore { changed = true; break }
             }
