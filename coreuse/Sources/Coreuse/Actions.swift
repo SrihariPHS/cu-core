@@ -563,6 +563,8 @@ func focusSlider(_ el: AXUIElement, meta: ElementMeta) -> Bool {
 /// step (max 70 steps). Throws EVENT_NOT_DELIVERED if not exactly reached.
 func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: Double) throws -> (via: String, steps: Int, finalValue: Double) {
     let tolerance = 0.000001
+    var steps = 0
+    let maxSteps = 70
     func matches(_ v: Double?) -> Bool { v.map { abs($0 - target) <= tolerance } ?? false }
     var degenerateRange = false
     func failureDetails(final: Double?, steps: Int) -> [String: Any] {
@@ -580,12 +582,49 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     // is meaningless there — do not reject, skip the numeric AX set, and
     // go straight to the focused arrow-key path below.
     if let lo, let hi, hi <= lo { degenerateRange = true }
+    if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
     if !degenerateRange {
         _ = AX.setAttr(el, kAXValueAttribute, NSNumber(value: target) as CFTypeRef)
         for _ in 0..<8 {
             Thread.sleep(forTimeInterval: 0.05)
             if let cur = sliderReadback(el), matches(cur) { return ("ax", 0, cur) }
         }
+    }
+    // Mechanism 1: AX-native increment/decrement actions, when offered.
+    // Cleanest path for sliders (incl. custom wells that ignore key
+    // events): perform the action, read back, recompute delta each step.
+    // Falls through to click-focus + arrows if the actions are absent,
+    // error, or stall (2 no-movement steps); budget is shared (maxSteps).
+    let sliderActions = AX.actionNames(el)
+    let hasIncAction = sliderActions.contains("AXIncrement")
+    let hasDecAction = sliderActions.contains("AXDecrement")
+    if hasIncAction || hasDecAction {
+        var noAXProgress = 0
+        while steps < maxSteps {
+            guard let cur = sliderReadback(el) else { break }
+            if matches(cur) { return ("ax-increment-decrement", steps, cur) }
+            let increment = target > cur
+            guard increment ? hasIncAction : hasDecAction else { break }
+            guard AX.perform(el, increment ? "AXIncrement" : "AXDecrement") == .success else { break }
+            steps += 1
+            var changed = false
+            var newVal = cur
+            for _ in 0..<5 {
+                Thread.sleep(forTimeInterval: 0.03)
+                if let n = sliderReadback(el) {
+                    newVal = n
+                    if abs(n - cur) > tolerance { changed = true; break }
+                }
+            }
+            if matches(newVal) { return ("ax-increment-decrement", steps, newVal) }
+            if changed {
+                noAXProgress = 0
+            } else {
+                noAXProgress += 1
+                if noAXProgress >= 2 { break }
+            }
+        }
+        if let cur = sliderReadback(el), matches(cur) { return ("ax-increment-decrement", steps, cur) }
     }
     // Focus the exact slider and verify before pressing anything:
     // arrow keys to an unfocused/wrongly-focused slider go nowhere.
@@ -603,8 +642,6 @@ func setSliderValue(_ el: AXUIElement, eid: String, meta: ElementMeta, target: D
     var axisIndex = horizontalPrimary ? 0 : 1
     var switchedAxis = false
     var noAxisProgress = 0
-    var steps = 0
-    let maxSteps = 70
     while steps < maxSteps {
         guard let cur = sliderReadback(el) else {
             throw ToolFailure("EVENT_NOT_DELIVERED", "Slider value could not be read back to drive arrow-key steps toward requested value \(target).", details: failureDetails(final: nil, steps: steps))
