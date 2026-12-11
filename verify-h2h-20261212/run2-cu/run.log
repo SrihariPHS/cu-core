@@ -1,0 +1,240 @@
+[loadavg:start] [20.15, 26.84, 26.92]
+
+========== WARM-UP PASS (unrecorded) ==========
+[bench] warmup marker=COREUSE_REVIEW2_BI11D4
+[server] started pid=23402 tools=20: ['activate_app', 'check_permissions', 'click', 'close_window', 'drag', 'get_app_state', 'hover', 'launch_app', 'list_apps', 'list_displays', 'press_key', 'right_click', 'run_steps', 'screenshot', 'scroll', 'select_text', 'set_value', 'type_text', 'wait', 'zoom']
+[tool] activate_app schema={"additionalProperties": true, "type": "object", "properties": {"app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "bundle_id": {"type": "string", "description": "Bundle id"}, "wait_ms": {"description": "Poll until active (default 150)", "type": "integer"}, "allow_denied_app": {"type": "boolean", "description": "Override deny-list"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}}}
+[tool] check_permissions schema={"type": "object", "properties": {"prompt": {"description": "If true, trigger the Accessibility prompt once", "type": "boolean"}}, "additionalProperties": true}
+[tool] click schema={"type": "object", "properties": {"button": {"description": "left|right|middle (default left)", "type": "string"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "match": {"description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string \u2014 matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier matches 
+[tool] close_window schema={"properties": {"return_state": {"type": "boolean", "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)"}, "window_index": {"description": "Which window to close (default main/first)", "type": "integer"}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "settle_ms": {"type": "number", "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"}, "max_elements": {"type": "integer", "d
+[tool] drag schema={"additionalProperties": true, "type": "object", "properties": {"from_element_id": {"type": "string", "description": "Start element id"}, "x1": {"type": "number", "description": "End x"}, "max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "y": {"type": "number", "description": "Start y"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "x": {"type": "number", "description": "Start x"}, "element_id": {"type": "string", "descrip
+[tool] get_app_state schema={"additionalProperties": true, "type": "object", "properties": {"pid": {"type": "integer", "description": "Process id (alternative to app)"}, "max_depth": {"description": "Tree depth cap (default 14, max 20)", "type": "integer"}, "interactive_only": {"type": "boolean", "description": "Only return interactive controls (plus ancestors)"}, "full": {"description": "Return every element (default false = interactive-only outline)", "type": "boolean"}, "prune_layout": {"description": "Hide pure-layout nodes (AXGroup with no title/actions/value)", "type": "boolean"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "app": {"
+[tool] hover schema={"type": "object", "additionalProperties": true, "properties": {"allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "x": {"type": "number", "description": "Screen x"}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "settle_ms": {"type": "number", "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"}, "bundle_id": {"type": "string", "description": "Bun
+[tool] launch_app schema={"properties": {"app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "path": {"description": "Absolute .app path", "type": "string"}, "wait_seconds": {"type": "number", "description": "Wait for running process (default 10, max 30; 0 = start and return)"}, "bundle_id": {"type": "string", "description": "Bundle id to launch"}, "name": {"description": "App name to launch", "type": "string"}}, "additionalProperties": true, "type": "object"}
+[tool] list_apps schema={"properties": {"include_background": {"description": "Include accessory/background apps (default false)", "type": "boolean"}}, "type": "object", "additionalProperties": true}
+[tool] list_displays schema={"type": "object", "properties": {}, "additionalProperties": true}
+[tool] press_key schema={"type": "object", "additionalProperties": true, "properties": {"key": {"description": "Key name or chord", "type": "string"}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "settle_ms": {"type": "number", "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"}, "max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "return_state": {"type": "boolean", "description": "After acting, append a fresh get_app_state of the affected app under \"state\
+[tool] right_click schema={"type": "object", "properties": {"max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "y": {"description": "Screen y", "type": "number"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "bundle_id": {"description": "Bundle id (target app for match/element resolution)", "type": "string"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "return_state": {"type": "boolean", "description": "After acting, append a fresh get_a
+[tool] run_steps schema={"type": "object", "properties": {"session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "stop_on_error": {"description": "Stop at first failing step (default true)", "type": "boolean"}, "steps": {"description": "Each: {tool, arguments}", "items": {"type": "object"}, "type": "array"}}, "additionalProperties": true, "required": ["steps"]}
+[tool] screenshot schema={"additionalProperties": true, "type": "object", "properties": {"pid": {"type": "integer", "description": "Process id (alternative to app)"}, "window_id": {"description": "CG window id", "type": "integer"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "format": {"type": "string", "description": "png (default) | jpeg"}, "display": {"type": "integer", "description": "0-based display index from list_displays (default 0)"}, "max_dimension": {"type": "integer", "description": "Cap longest side in pixels (default 1920)"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"
+[tool] scroll schema={"additionalProperties": true, "type": "object", "properties": {"x": {"description": "Screen x", "type": "number"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "y": {"type": "number", "description": "Screen y"}, "direction": {"description": "up|down|left|right", "type": "string"}, "settle_ms": {"type": "number", "description": "Settle wait before return_state snapshot in ms (default 80, max 200
+[tool] select_text schema={"properties": {"max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "bundle_id": {"description": "Bundle id (target app for match/element resolution)", "type": "string"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "start": {"description": "0-based character offset", "type": "integer"}, "match": {"description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string \u2
+[tool] set_value schema={"properties": {"return_state": {"type": "boolean", "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)"}, "submit": {"type": "boolean", "description": "Press Return after setting"}, "session_id": {"description": "Stable task/session id isolating element snapshots (default \"default\")", "type": "string"}, "settle_ms": {"type": "number", "description": "Settle wait before return_state snapshot in ms (default 80, max 2000)"}, "bundle_id": {"description": "Bundle id (target app for match/element resolution)", "type": "string"}, "confirm": {"type": "boolean", "description": "Confirm destructi
+[tool] type_text schema={"properties": {"max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "return_state": {"type": "boolean", "description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)"}, "submit": {"description": "Press Return after", "type": "boolean"}, "element_id": {"type": "string", "description": "Element to focus first"}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "activate": {"type": "boolean", "description": "Bring app to front first (default false; AX focus + pid-posted typing usually suffices)"}, "state_qu
+[tool] wait schema={"type": "object", "properties": {"ms": {"description": "Milliseconds (overrides seconds)", "type": "integer"}, "seconds": {"type": "number", "description": "Seconds to wait (default 1, max 30)"}}, "additionalProperties": true}
+[tool] zoom schema={"properties": {"format": {"type": "string", "description": "png (default) | jpeg"}, "y1": {"type": "number", "description": "Bottom edge"}, "x0": {"description": "Left edge", "type": "number"}, "x1": {"type": "number", "description": "Right edge"}, "max_width": {"type": "integer", "description": "Downscale width in pixels (default 1400)"}, "y0": {"type": "number", "description": "Top edge"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}}, "type": "object", "additionalProperties": true, "required": ["x0", "y0", "x1", "y1"]}
+[permissions:warmup] {"screen_recording": false, "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.", "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", "accessibility": true, "binary": "/Users/srihari/.local/bin/coreuse"}
+
+=== [warmup] Calculator (com.apple.calculator) ===
+  [Calculator] launch ok via bundle_id=com.apple.calculator; payload={"is_active": false, "windowSeen": true, "waitedMs": 438, "bundle_id": "com.apple.calculator", "running": true, "alreadyRunning": false, "pid": 23403, "name": "Calculator"}
+  [Calculator] activate_app ok {'app': 'com.apple.calculator', 'bundle_id': 'com.apple.calculator'}
+  [Calculator] button labels from snapshot: 7='7' add='Add' 8='8' equals='Equals'
+  [Calculator] sequence attempt1: '7' -> 'Add' -> '8' -> 'Equals'
+  [Calculator] click ok via match.query='7' return_state=True
+  [Calculator] click ok via match.query='Add' return_state=True
+  [Calculator] click ok via match.query='8' return_state=True
+  [Calculator] click ok via match.query='Equals' return_state=True
+  [Calculator] sequence attempt1 display_elements(non-button text-ish, first 25): ["role=AXWindow {'title': 'Calculator'}", "role=AXScrollArea {'description': 'Last Expression'}", "role=AXStaticText {'value': '\\u200e7\\u200e+\\u200e8'}", "role=AXScrollArea {'description': 'Edit field'}", "role=AXStaticText {'value': '\\u200e15'}"]
+  [Calculator] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=5695.1ms calls=9: 7+8=15 verified in read-back (retried_after_clear=False): text-element role=AXStaticText field='\u200e15' raw={"role": "AXStaticText", "focused": false, "parent_id": "e7", "depth": 6, "value": "\u200e15", "enabled": true, "id": "e8"}; display_elements_sample=["role=AXWindow {'title': 'Calculator'}", "role=AXScrollArea {'description': 'Last Expression'}", "role=AXStaticText {'value': '\\u200e7\\u20
+
+=== [warmup] TextEdit (com.apple.TextEdit) ===
+  [TextEdit] launch ok via bundle_id=com.apple.TextEdit; payload={"name": "TextEdit", "is_active": false, "alreadyRunning": false, "waitedMs": 327, "snapshot_id": "23403-11", "bundle_id": "com.apple.TextEdit", "running": true, "generation": 11, "windowSeen": true, "pid": 23491}
+  [TextEdit] press_key cmd+n ok via key='cmd+n',confirm=False
+  [TextEdit] type_text ok len=22
+  [TextEdit] press_key cmd+q ok via key='cmd+q',confirm=True
+  [TextEdit] post-quit button labels=['Helvetica', 'Regular', 'font size', 'list style', '1.0', 'Edited', 'Helvetica', 'Regular', 'font size', 'list style', '1.0', 'document actions', 'Helvetica', 'Regular', 'font size', 'list style', '1.0', 'highlight colour', 'document actions', 'Review Changes…'] exact_dialog_candidates=[]
+  [TextEdit] no save dialog detected in post-quit snapshot
+  -> PASS wall=4869.5ms calls=8: marker 'COREUSE_REVIEW2_BI11D4' found in fresh get_app_state(full=True): frame": {"x": 304, "y": 235, "h": 382, "w": 586}, "value": "COREUSE_REVIEW2_BI11D4", "role": "AXTextArea", "focused": true, "id": "e2", "parent_id": "e1", "depth": 2}, {"value": "0.1851851791143417", "f
+
+=== [warmup] Finder (com.apple.finder) ===
+  [Finder] launch ok via bundle_id=com.apple.finder; payload={"pid": 460, "windowSeen": false, "snapshot_id": "23491-16", "alreadyRunning": true, "is_active": false, "running": true, "waitedMs": 3006, "bundle_id": "com.apple.finder", "name": "Finder", "generation": 16}
+  [Finder] hover via hover failed (recorded, non-fatal): ['match.query=\'Back\': {"details":{"query":"Back","snapshot_id":"460-19"},"error":"ELEMENT_NOT_FOUND","message":"No element matching query \'Back\' in Finder (fresh snapshot 460-19)."}', 'match.query=\'Back\',index=0: {"details":{"snapshot_id":"460-20","query":"Back"},"message":"No element matching query \'Back\' in Finder (fresh snapshot 460-20).","error":"ELEMENT_NOT_FOUND"}']
+  -> PASS wall=4530.8ms calls=5: windows snapshot1=1 (windows-list), snapshot2=1 (windows-list); hover=hover attempted, failed: match.query='Back': {"details":{"query":"Back","snapshot_id":"460-19"},"error":"ELEMENT_NOT_FOUND","message":"No element matching query 'Back' in Finder (fresh snapshot 460-19)."} | match.query='Back',index=0: {"details":{"snapshot_id":"460-20","query":"Back"},"message":"No element matching query 'Back' 
+  [Finder] cleanup: not pkilled (Finder persistent / System Settings read-only, cmd+q quit only)
+
+=== [warmup] Safari (com.apple.Safari) ===
+  [Safari] launch ok via bundle_id=com.apple.Safari; payload={"is_active": false, "alreadyRunning": false, "generation": 21, "pid": 23553, "bundle_id": "com.apple.Safari", "name": "Safari", "snapshot_id": "460-21", "windowSeen": true, "running": true, "waitedMs": 531}
+  [Safari] press_key cmd+l ok via key='cmd+l',confirm=False
+  [Safari] type_text ok len=19
+  [Safari] press_key Return ok via key='Return',confirm=False
+  [Safari] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=7515.0ms calls=7: navigated via cmd+l + type_text(url) + Return; 'Example' in read-back: {"element_count": 42, "windows": [{"title": "School — Example Domain", "frame": {"x": 246, "y": 30, "w": 1572, "h": 1050}, "window_id": 1820, "main": true, "index": 0}], "snapshot_i
+
+=== [warmup] Terminal (com.apple.Terminal) ===
+  [Terminal] launch ok via bundle_id=com.apple.Terminal; payload={"generation": 24, "pid": 23637, "name": "Terminal", "is_active": false, "running": true, "alreadyRunning": false, "windowSeen": true, "snapshot_id": "23553-24", "waitedMs": 292, "bundle_id": "com.apple.Terminal"}
+  [Terminal] press_key ctrl+c(keys) ok via key='ctrl+c',confirm=False
+  [Terminal] type_text ok len=27
+  [Terminal] press_key Return ok via key='Return',confirm=False
+  [Terminal] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4624.6ms calls=7: windows_before=1(windows-list) windows_after=1(windows-list); ctrl+c sent; echo COREUSE_REVIEW2_BI11D4 sent via type_text+Return without server error; marker visible_in_snapshot=True
+
+=== [warmup] Calendar (com.apple.iCal) ===
+  [Calendar] launch ok via bundle_id=com.apple.iCal; payload={"name": "Calendar", "pid": 23692, "alreadyRunning": false, "is_active": false, "snapshot_id": "23637-27", "bundle_id": "com.apple.iCal", "generation": 27, "running": true, "windowSeen": true, "waitedMs": 431}
+  [Calendar] click ok via match.query='Today' return_state=True
+  [Calendar] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4451.0ms calls=5: windows_before=1(windows-list) windows_after=1(windows-list); Today visible=True; clicked query='Today'
+
+=== [warmup] Clock (com.apple.clock) ===
+  [Clock] launch ok via bundle_id=com.apple.clock; payload={"pid": 23744, "waitedMs": 431, "snapshot_id": "23692-32", "running": true, "alreadyRunning": false, "is_active": false, "windowSeen": true, "name": "Clock", "bundle_id": "com.apple.clock", "generation": 32}
+  [Clock] click ok via match.query='World Clock' return_state=True
+  [Clock] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=3902.9ms calls=5: windows_before=1(windows-list) windows_after=1(windows-list); World Clock visible=True; clicked query='World Clock'
+
+=== [warmup] Dictionary (com.apple.Dictionary) ===
+  [Dictionary] launch ok via bundle_id=com.apple.Dictionary; payload={"name": "Dictionary", "waitedMs": 348, "snapshot_id": "23744-37", "generation": 37, "windowSeen": true, "alreadyRunning": false, "is_active": false, "pid": 23778, "running": true, "bundle_id": "com.apple.Dictionary"}
+  [Dictionary] dictionary search field: id=e20 label=''
+  [Dictionary] set_value ok via set_value(element_id=e20)
+  [Dictionary] press_key Return ok via key='Return',confirm=False
+  [Dictionary] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4849.1ms calls=6: search: set_value('apple', element_id=e20) | Return sent; apple occurrences in read-back=62; definition_words_present=True; snippet=": "e5", "role": "AXStaticText", "enabled": true, "value": "apple", "depth": 5, "focused": false, "parent_id": "e4"}, {"parent_id": "e3", "subrole": "AXTableRow", "role": "AXRow", "focu
+
+=== [warmup] System Settings (com.apple.systempreferences) ===
+  [System Settings] launch ok via bundle_id=com.apple.systempreferences; payload={"snapshot_id": "23778-40", "pid": 23822, "waitedMs": 591, "bundle_id": "com.apple.systempreferences", "running": true, "is_active": false, "alreadyRunning": false, "name": "System Settings", "generation": 40, "windowSeen": true}
+  [System Settings] quit via server failed: ['press_key cmd+q: press_key cmd+q failed: key=\'cmd+q\',confirm=True: {"details":{"bundle_id":"com.apple.systempreferences"},"message":"Refusing to drive \'com.apple.systempreferences\' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true', 'close_window: {"message":"Refusing to drive \'com.apple.systempreferences\' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).","error":"SAFETY_DENIED_APP","details":{"bundle_id":"com.apple.systempreferences']
+  -> PASS wall=2651.9ms calls=5: windows=1 (windows-list); read-only snapshot ok; quit_form=FAILED (press_key cmd+q: press_key cmd+q failed: key='cmd+q',confirm=True: {"details":{"bundle_id":"com.apple.systempreferences"},"message":"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true | close_window:
+  [System Settings] cleanup: not pkilled (Finder persistent / System Settings read-only, cmd+q quit only)
+
+=== [warmup] Reminders (com.apple.reminders) ===
+  [Reminders] launch ok via bundle_id=com.apple.reminders; payload={"windowSeen": true, "snapshot_id": "23822-42", "pid": 23845, "name": "Reminders", "is_active": false, "running": true, "alreadyRunning": false, "waitedMs": 331, "generation": 42, "bundle_id": "com.apple.reminders"}
+  [Reminders] click ok via match.query='Today',index=0 return_state=True
+  [Reminders] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4125.8ms calls=6: windows_before=1(windows-list) windows_after=1(windows-list); Today_present=True; clicked='Today'
+[warmup] pass=10/10 failures_notified=0
+
+========== RESTART + RECORDED PASS ==========
+[bench] recorded marker=COREUSE_REVIEW2_JGZZJ0
+[server] started pid=23886 tools=20: ['activate_app', 'check_permissions', 'click', 'close_window', 'drag', 'get_app_state', 'hover', 'launch_app', 'list_apps', 'list_displays', 'press_key', 'right_click', 'run_steps', 'screenshot', 'scroll', 'select_text', 'set_value', 'type_text', 'wait', 'zoom']
+[tool] activate_app schema={"properties": {"pid": {"type": "integer", "description": "Process id (alternative to app)"}, "allow_denied_app": {"type": "boolean", "description": "Override deny-list"}, "wait_ms": {"type": "integer", "description": "Poll until active (default 150)"}, "bundle_id": {"type": "string", "description": "Bundle id"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "session_id": {"type": "string", "description": "Stable task/session id isolating element snapshots (default \"default\")"}}, "additionalProperties": true, "type": "object"}
+[tool] check_permissions schema={"type": "object", "properties": {"prompt": {"description": "If true, trigger the Accessibility prompt once", "type": "boolean"}}, "additionalProperties": true}
+[tool] click schema={"additionalProperties": true, "properties": {"bundle_id": {"description": "Bundle id (target app for match/element resolution)", "type": "string"}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "match": {"description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string \u2014 matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substr
+[tool] close_window schema={"additionalProperties": true, "type": "object", "properties": {"window_index": {"type": "integer", "description": "Which window to close (default main/first)"}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "activate": {"description": "Allow transient activate-restore last resort if background presses are ignored (frontmost restored before return)", "type": "boolean"}, "return_state": {"description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)", "type": "boolean"}, "session_id": {"type": "string", "description": "Stable task/session id isolating element snapshots 
+[tool] drag schema={"properties": {"max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "y1": {"type": "number", "description": "End y"}, "bundle_id": {"type": "string", "description": "Bundle id (target app for match/element resolution)"}, "from_element_id": {"description": "Start element id", "type": "string"}, "to_element_id": {"description": "End element id (or use x1/y1)", "type": "string"}, "to_match": {"description"
+[tool] get_app_state schema={"properties": {"max_elements": {"description": "Walk budget (default 1000, max 5000)", "type": "integer"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "window_index": {"type": "integer", "description": "Limit to one window, 0-based"}, "full": {"type": "boolean", "description": "Return every element (default false = interactive-only outline)"}, "prune_layout": {"type": "boolean", "description": "Hide pure-layout nodes (AXGroup with no title/actions/value)"}, "force_fresh": {"type": "boolean", "description": "Bypass the 4s snapshot cache
+[tool] hover schema={"additionalProperties": true, "type": "object", "properties": {"state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "settle_ms": {"description": "Settle wait before return_state snapshot in ms (default 80, max 2000)", "type": "number"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "match": {"description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string 
+[tool] launch_app schema={"type": "object", "properties": {"path": {"type": "string", "description": "Absolute .app path"}, "wait_seconds": {"type": "number", "description": "Wait for running process (default 10, max 30; 0 = start and return)"}, "name": {"type": "string", "description": "App name to launch"}, "bundle_id": {"type": "string", "description": "Bundle id to launch"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}}, "additionalProperties": true}
+[tool] list_apps schema={"additionalProperties": true, "type": "object", "properties": {"include_background": {"type": "boolean", "description": "Include accessory/background apps (default false)"}}}
+[tool] list_displays schema={"additionalProperties": true, "properties": {}, "type": "object"}
+[tool] press_key schema={"type": "object", "additionalProperties": true, "properties": {"return_state": {"description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)", "type": "boolean"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "key": {"type": "string", "description": "Key name or chord"}, "session_id": {"type":
+[tool] right_click schema={"type": "object", "properties": {"session_id": {"type": "string", "description": "Stable task/session id isolating element snapshots (default \"default\")"}, "return_state": {"description": "After acting, append a fresh get_app_state of the affected app under \"state\" so you can verify the result (ids from it replace prior ids)", "type": "boolean"}, "app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "element_id": {"type": "string", "description": "Element id from get_app_state"}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this te
+[tool] run_steps schema={"properties": {"steps": {"description": "Each: {tool, arguments}", "type": "array", "items": {"type": "object"}}, "stop_on_error": {"description": "Stop at first failing step (default true)", "type": "boolean"}, "session_id": {"type": "string", "description": "Stable task/session id isolating element snapshots (default \"default\")"}}, "additionalProperties": true, "required": ["steps"], "type": "object"}
+[tool] screenshot schema={"additionalProperties": true, "type": "object", "properties": {"app": {"type": "string", "description": "App name, bundle id, or pid exactly as reported by list_apps, or \"frontmost\""}, "max_dimension": {"description": "Cap longest side in pixels (default 1920)", "type": "integer"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "pid": {"type": "integer", "description": "Process id (alternative to app)"}, "format": {"type": "string", "description": "png (default) | jpeg"}, "display": {"description": "0-based display index from list_displays (default 0)", "type": "integer"}, "window_id": {"type": "integer", "description": "CG window id"
+[tool] scroll schema={"properties": {"max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "lines": {"description": "Wheel lines (default 5)", "type": "number"}, "settle_ms": {"description": "Settle wait before return_state snapshot in ms (default 80, max 2000)", "type": "number"}, "bundle_id": {"description": "Bundle id (target app for match/element resolution)", "type": "string"}, "element_id": {"type": "string", "description": "Element to scroll over"}, "x": {"description": "Screen x", "type": "number"}, "direction": {"description": "up|down|left|right", "type": "string"}, "return_state": {"description": "After acting, append a fresh get_app_st
+[tool] select_text schema={"properties": {"session_id": {"type": "string", "description": "Stable task/session id isolating element snapshots (default \"default\")"}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "start": {"description": "0-based character offset", "type": "integer"}, "match": {"description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last sn
+[tool] set_value schema={"type": "object", "required": ["value"], "properties": {"max_elements": {"type": "integer", "description": "Snapshot size cap for return_state/match snapshots (default 800)"}, "state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "bundle_id": {"description": "Bundle id (target app for match/element resolution)", "type": "string"}, "element_id": {"description": "Element id from get_app_state", "type": "string"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "con
+[tool] type_text schema={"properties": {"state_query": {"description": "With return_state: only return elements (plus ancestors) whose role/title/description/value contains this text; retries briefly until matched (result carries state_query_matched)", "type": "string"}, "match": {"description": "Resolve the target server-side from a fresh snapshot of the app (from app/pid args or this session's last snapshot): {query?: string \u2014 matched case-insensitively against role/title/description/value (optional when role given); role?: string role substring; subrole?: string subrole substring (e.g. CloseButton); index?: int 0-based among ranked matches}. Saves a separate get_app_state before clicking. Ambiguous top-tier
+[tool] wait schema={"additionalProperties": true, "properties": {"ms": {"description": "Milliseconds (overrides seconds)", "type": "integer"}, "seconds": {"type": "number", "description": "Seconds to wait (default 1, max 30)"}}, "type": "object"}
+[tool] zoom schema={"required": ["x0", "y0", "x1", "y1"], "additionalProperties": true, "type": "object", "properties": {"y1": {"description": "Bottom edge", "type": "number"}, "format": {"type": "string", "description": "png (default) | jpeg"}, "x0": {"type": "number", "description": "Left edge"}, "x1": {"type": "number", "description": "Right edge"}, "allow_denied_app": {"description": "Override deny-list for this call (audited)", "type": "boolean"}, "max_width": {"description": "Downscale width in pixels (default 1400)", "type": "integer"}, "y0": {"type": "number", "description": "Top edge"}}}
+[permissions:recorded-start] {"binary": "/Users/srihari/.local/bin/coreuse", "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.", "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", "accessibility": true, "screen_recording": false}
+
+=== [recorded] Calculator (com.apple.calculator) ===
+  [Calculator] launch ok via bundle_id=com.apple.calculator; payload={"running": true, "windowSeen": true, "name": "Calculator", "pid": 23887, "bundle_id": "com.apple.calculator", "alreadyRunning": false, "is_active": false, "waitedMs": 468}
+  [Calculator] activate_app ok {'app': 'com.apple.calculator', 'bundle_id': 'com.apple.calculator'}
+  [Calculator] button labels from snapshot: 7='7' add='Add' 8='8' equals='Equals'
+  [Calculator] sequence attempt1: '7' -> 'Add' -> '8' -> 'Equals'
+  [Calculator] click ok via match.query='7' return_state=True
+  [Calculator] click ok via match.query='Add' return_state=True
+  [Calculator] click ok via match.query='8' return_state=True
+  [Calculator] click ok via match.query='Equals' return_state=True
+  [Calculator] sequence attempt1 display_elements(non-button text-ish, first 25): ["role=AXWindow {'title': 'Calculator'}", "role=AXScrollArea {'description': 'Last Expression'}", "role=AXStaticText {'value': '\\u200e7\\u200e+\\u200e8'}", "role=AXScrollArea {'description': 'Edit field'}", "role=AXStaticText {'value': '\\u200e15'}"]
+  [Calculator] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=5742.3ms calls=9: 7+8=15 verified in read-back (retried_after_clear=False): text-element role=AXStaticText field='\u200e15' raw={"enabled": true, "value": "\u200e15", "id": "e8", "parent_id": "e7", "role": "AXStaticText", "depth": 6, "focused": false}; display_elements_sample=["role=AXWindow {'title': 'Calculator'}", "role=AXScrollArea {'description': 'Last Expression'}", "role=AXStaticText {'value': '\\u200e7\\u20
+
+=== [recorded] TextEdit (com.apple.TextEdit) ===
+  [TextEdit] launch ok via bundle_id=com.apple.TextEdit; payload={"running": true, "is_active": false, "waitedMs": 376, "bundle_id": "com.apple.TextEdit", "snapshot_id": "23887-11", "pid": 23934, "name": "TextEdit", "generation": 11, "windowSeen": true, "alreadyRunning": false}
+  [TextEdit] press_key cmd+n ok via key='cmd+n',confirm=False
+  [TextEdit] type_text ok len=22
+  [TextEdit] press_key cmd+q ok via key='cmd+q',confirm=True
+  [TextEdit] post-quit button labels=['Review Changes…', 'Quit Anyway', 'Cancel', 'Helvetica', 'Regular', 'font size', 'list style', '1.0', 'Edited', 'Helvetica', 'Regular', 'font size', 'list style', '1.0', 'document actions', 'Helvetica', 'Regular', 'font size', 'list style', '1.0'] exact_dialog_candidates=[]
+  [TextEdit] no save dialog detected in post-quit snapshot
+  -> PASS wall=4970.9ms calls=8: marker 'COREUSE_REVIEW2_JGZZJ0' found in fresh get_app_state(full=True): rea", "id": "e1", "depth": 1, "focused": false}, {"value": "COREUSE_REVIEW2_JGZZJ0", "id": "e2", "focused": true, "frame": {"x": 304, "w": 586, "h": 382, "y": 235}, "parent_id": "e1", "role": "AXTextAre
+
+=== [recorded] Finder (com.apple.finder) ===
+  [Finder] launch ok via bundle_id=com.apple.finder; payload={"running": true, "alreadyRunning": true, "waitedMs": 3025, "bundle_id": "com.apple.finder", "generation": 16, "name": "Finder", "snapshot_id": "23934-16", "is_active": true, "pid": 460, "windowSeen": false}
+  [Finder] hover via hover failed (recorded, non-fatal): ['match.query=\'Back\': {"error":"ELEMENT_NOT_FOUND","message":"No element matching query \'Back\' in Finder (fresh snapshot 460-19).","details":{"snapshot_id":"460-19","query":"Back"}}', 'match.query=\'Back\',index=0: {"message":"No element matching query \'Back\' in Finder (fresh snapshot 460-20).","details":{"query":"Back","snapshot_id":"460-20"},"error":"ELEMENT_NOT_FOUND"}']
+  -> PASS wall=4547.8ms calls=5: windows snapshot1=1 (windows-list), snapshot2=1 (windows-list); hover=hover attempted, failed: match.query='Back': {"error":"ELEMENT_NOT_FOUND","message":"No element matching query 'Back' in Finder (fresh snapshot 460-19).","details":{"snapshot_id":"460-19","query":"Back"}} | match.query='Back',index=0: {"message":"No element matching query 'Back' in Finder (fresh snapshot 460-20).","details":{"qu
+  [Finder] cleanup: not pkilled (Finder persistent / System Settings read-only, cmd+q quit only)
+
+=== [recorded] Safari (com.apple.Safari) ===
+  [Safari] launch ok via bundle_id=com.apple.Safari; payload={"bundle_id": "com.apple.Safari", "windowSeen": true, "is_active": false, "running": true, "name": "Safari", "snapshot_id": "460-21", "generation": 21, "waitedMs": 593, "pid": 24008, "alreadyRunning": false}
+  [Safari] press_key cmd+l ok via key='cmd+l',confirm=False
+  [Safari] type_text ok len=19
+  [Safari] press_key Return ok via key='Return',confirm=False
+  [Safari] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=7602.9ms calls=7: navigated via cmd+l + type_text(url) + Return; 'Example' in read-back: {"elements": [{"depth": 0, "title": "School — Example Domain", "focused": false, "frame": {"h": 1050, "x": 246, "y": 30, "w": 1572}, "id": "e0", "role": "AXWindow", "subrole
+
+=== [recorded] Terminal (com.apple.Terminal) ===
+  [Terminal] launch ok via bundle_id=com.apple.Terminal; payload={"name": "Terminal", "running": true, "snapshot_id": "24008-24", "generation": 24, "alreadyRunning": false, "windowSeen": true, "pid": 24075, "waitedMs": 294, "bundle_id": "com.apple.Terminal", "is_active": false}
+  [Terminal] press_key ctrl+c(keys) ok via key='ctrl+c',confirm=False
+  [Terminal] type_text ok len=27
+  [Terminal] press_key Return ok via key='Return',confirm=False
+  [Terminal] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4638.9ms calls=7: windows_before=1(windows-list) windows_after=1(windows-list); ctrl+c sent; echo COREUSE_REVIEW2_JGZZJ0 sent via type_text+Return without server error; marker visible_in_snapshot=True
+
+=== [recorded] Calendar (com.apple.iCal) ===
+  [Calendar] launch ok via bundle_id=com.apple.iCal; payload={"is_active": false, "generation": 27, "pid": 24128, "alreadyRunning": false, "waitedMs": 506, "snapshot_id": "24075-27", "name": "Calendar", "running": true, "windowSeen": true, "bundle_id": "com.apple.iCal"}
+  [Calendar] click ok via match.query='Today' return_state=True
+  [Calendar] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4460.3ms calls=5: windows_before=1(windows-list) windows_after=1(windows-list); Today visible=True; clicked query='Today'
+
+=== [recorded] Clock (com.apple.clock) ===
+  [Clock] launch ok via bundle_id=com.apple.clock; payload={"waitedMs": 464, "alreadyRunning": false, "bundle_id": "com.apple.clock", "generation": 32, "running": true, "pid": 24158, "snapshot_id": "24128-32", "is_active": false, "windowSeen": true, "name": "Clock"}
+  [Clock] click ok via match.query='World Clock' return_state=True
+  [Clock] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=3941.7ms calls=5: windows_before=1(windows-list) windows_after=1(windows-list); World Clock visible=True; clicked query='World Clock'
+
+=== [recorded] Dictionary (com.apple.Dictionary) ===
+  [Dictionary] launch ok via bundle_id=com.apple.Dictionary; payload={"waitedMs": 476, "bundle_id": "com.apple.Dictionary", "pid": 24188, "generation": 37, "is_active": false, "windowSeen": true, "alreadyRunning": false, "snapshot_id": "24158-37", "running": true, "name": "Dictionary"}
+  [Dictionary] dictionary search field: id=e20 label=''
+  [Dictionary] set_value ok via set_value(element_id=e20)
+  [Dictionary] press_key Return ok via key='Return',confirm=False
+  [Dictionary] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4985.6ms calls=6: search: set_value('apple', element_id=e20) | Return sent; apple occurrences in read-back=62; definition_words_present=True; snippet=pp": {"name": "Dictionary", "pid": 24188, "bundle_id": "com.apple.Dictionary", "is_active": false}, "snapshot_id": "24188-40", "dropped_queued": 0, "truncated": false, "matched_count": 
+
+=== [recorded] System Settings (com.apple.systempreferences) ===
+  [System Settings] launch ok via bundle_id=com.apple.systempreferences; payload={"name": "System Settings", "running": true, "snapshot_id": "24188-40", "pid": 23822, "is_active": false, "alreadyRunning": true, "windowSeen": true, "generation": 40, "waitedMs": 2, "bundle_id": "com.apple.systempreferences"}
+  [System Settings] quit via server failed: ['press_key cmd+q: press_key cmd+q failed: key=\'cmd+q\',confirm=True: {"message":"Refusing to drive \'com.apple.systempreferences\' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).","details":{"bundle_id":"com.a', 'close_window: {"error":"SAFETY_DENIED_APP","message":"Refusing to drive \'com.apple.systempreferences\' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).","details":{"bundle_id":"com.apple.systempreferences']
+  -> PASS wall=2058.7ms calls=5: windows=1 (windows-list); read-only snapshot ok; quit_form=FAILED (press_key cmd+q: press_key cmd+q failed: key='cmd+q',confirm=True: {"message":"Refusing to drive 'com.apple.systempreferences' with a mutating tool (deny-list: System Settings, Keychain, password managers). Observation is still allowed. Pass allow_denied_app=true to override (audited).","details":{"bundle_id":"com.a | close_window:
+  [System Settings] cleanup: not pkilled (Finder persistent / System Settings read-only, cmd+q quit only)
+
+=== [recorded] Reminders (com.apple.reminders) ===
+  [Reminders] launch ok via bundle_id=com.apple.reminders; payload={"waitedMs": 402, "alreadyRunning": false, "bundle_id": "com.apple.reminders", "generation": 42, "running": true, "pid": 24244, "snapshot_id": "23822-42", "is_active": false, "windowSeen": true, "name": "Reminders"}
+  [Reminders] click ok via match.query='Today',index=0 return_state=True
+  [Reminders] press_key cmd+q ok via key='cmd+q',confirm=True
+  -> PASS wall=4142.1ms calls=6: windows_before=1(windows-list) windows_after=1(windows-list); Today_present=True; clicked='Today'
+[loadavg:mid_after_recorded] [45.34, 31.53, 28.58]
+
+========== OUTLIER INVESTIGATION ==========
+[outliers] none >5000ms in recorded pass
+
+========== MICRO-MEDIANS (7 reps each) ==========
+  [Calculator] launch ok via bundle_id=com.apple.calculator; payload={"generation": 48, "snapshot_id": "24244-48", "bundle_id": "com.apple.calculator", "alreadyRunning": false, "is_active": false, "pid": 24272, "windowSeen": true, "running": true, "waitedMs": 413, "name": "Calculator"}
+  [TextEdit] launch ok via bundle_id=com.apple.TextEdit; payload={"alreadyRunning": false, "is_active": false, "bundle_id": "com.apple.TextEdit", "running": true, "name": "TextEdit", "windowSeen": true, "snapshot_id": "24272-58", "pid": 24278, "generation": 58, "waitedMs": 377}
+  [TextEdit] press_key cmd+n ok via key='cmd+n',confirm=False
+  [Calculator] press_key cmd+q ok via key='cmd+q',confirm=True
+  [TextEdit] press_key cmd+q ok via key='cmd+q',confirm=True
+  [TextEdit] post-quit button labels=['Review Changes…', 'Quit Anyway', 'Cancel', 'Helvetica', 'Regular', 'font size', 'list style', '1.0', 'Edited', 'Helvetica', 'Regular', 'font size', 'list style', '1.0', 'document actions', 'Helvetica', 'Regular', 'font size', 'list style', '1.0'] exact_dialog_candidates=[]
+  [TextEdit] no save dialog detected in post-quit snapshot
+[micro] done: get_app_state_calculator median=1.45 ok=7; click_calculator_digit median=8.02 ok=7; press_return_calculator median=63.36 ok=7; set_value_textedit median=33.33 ok=7; type_text_textedit median=38.05 ok=7
+[loadavg:end] [40.14, 30.87, 28.38]
+
+=== SUMMARY pass=10/10 total_wall_ms=47091.3 total_calls(recorded apps)=63 recorded_server_calls=63 restarts=0 ===
+  Calculator: pass=True wall_ms=5742.35 calls=9
+  TextEdit: pass=True wall_ms=4970.9 calls=8
+  Finder: pass=True wall_ms=4547.76 calls=5
+  Safari: pass=True wall_ms=7602.92 calls=7
+  Terminal: pass=True wall_ms=4638.93 calls=7
+  Calendar: pass=True wall_ms=4460.34 calls=5
+  Clock: pass=True wall_ms=3941.72 calls=5
+  Dictionary: pass=True wall_ms=4985.59 calls=6
+  System Settings: pass=True wall_ms=2058.69 calls=5
+  Reminders: pass=True wall_ms=4142.15 calls=6
+  medians: snapshot/get_app_state=28.12 click=109.92 launch_app=467.24 press_key=33.9 set_value=75.69 type_text=52.28
+  micro get_app_state_calculator: median=1.45 min=1.35 max=13.0 ok=7
+  micro click_calculator_digit: median=8.02 min=6.15 max=27.87 ok=7
+  micro press_return_calculator: median=63.36 min=11.07 max=88.79 ok=7
+  micro set_value_textedit: median=33.33 min=31.86 max=35.87 ok=7
+  micro type_text_textedit: median=38.05 min=35.64 max=38.65 ok=7
+  outliers: 0
+[bench] results: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run2-cu/coreuse-results.json
+[bench] driver: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run2-cu/bench.py

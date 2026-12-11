@@ -124,6 +124,64 @@ apps2 = list(C2.keys())
 rows2 = rows_for(C2, G2, apps2)
 ta = aside_hist["totals"]
 
+
+# ponytail: same-load interleaved head-to-head (2026-12-12), computed from committed JSONs
+_H = os.path.join(ROOT, "verify-h2h-20261212")
+_hr = {t: [json.load(open(os.path.join(_H, f"run{i}-{t}", "agentdesktop-results.json" if t == "ad" else "coreuse-results.json"))) for i in (1, 2, 3)] for t in ("ad", "cu")}
+def _rng(v): return f"{min(v):g}–{max(v):g}" if min(v) != max(v) else f"{v[0]:g}"
+def _micro(d, keys):
+    m = d["micro"]; it = m.items() if isinstance(m, dict) else [(x["tool"], x) for x in m]
+    return next((x for k, x in it if k in keys), {})
+_hp = {t: [sum(a["pass"] for a in r["apps"]) for r in rs] for t, rs in _hr.items()}
+_hw = {t: [round(sum(a["wall_ms"] for a in r["apps"]) / 1000, 1) for r in rs] for t, rs in _hr.items()}
+_hm = [(lbl, [_micro(r, ck).get("median_ms") for r in _hr["cu"]], [_micro(r, ak).get("median_ms") for r in _hr["ad"]], [_micro(r, ak).get("ok_count") for r in _hr["ad"]])
+       for lbl, ck, ak in [("click", ("click_calculator_digit",), ("desktop_click",)),
+                           ("state read / snapshot", ("get_app_state_calculator",), ("desktop_snapshot",)),
+                           ("press Return", ("press_return_calculator",), ("desktop_press",)),
+                           ("set_value", ("set_value_textedit",), ("desktop_set_value",)),
+                           ("type 20 chars", ("type_text_textedit",), ("desktop_type",))]]
+def _verdict(cu, ad):
+    if max(cu) < min(ad): return "coreuse faster in every run"
+    if max(ad) < min(cu): return "agent-desktop faster in every run"
+    return "overlap — no winner"
+_happ = []
+for j, a in enumerate(_hr["cu"][0]["apps"]):
+    cu = [round(r["apps"][j]["wall_ms"] / 1000, 1) for r in _hr["cu"]]; ad = [round(r["apps"][j]["wall_ms"] / 1000, 1) for r in _hr["ad"]]
+    cp = sum(r["apps"][j]["pass"] for r in _hr["cu"]); ap = sum(r["apps"][j]["pass"] for r in _hr["ad"])
+    _v = "agent-desktop failed every run" if ap == 0 else _verdict(cu, ad)
+    _happ.append(f"| {a['name']} | {_rng(cu)}s ({cp}/3) | {_rng(ad)}s ({ap}/3) | {_v} |")
+_mrows = []
+for lbl, cu, ad, ok in _hm:
+    if None in ad or None in cu:
+        _mrows.append(f"| {lbl} | {_rng(cu)} | n/a (0/7 ok in every run) | no comparison |")
+    else:
+        _mrows.append(f"| {lbl} | {_rng(cu)} | {_rng(ad)} (ok {_rng(ok)}/7) | {_verdict(cu, ad)} |")
+H2H = "\n".join([
+"## Same-load head-to-head (2026-12-12) — read this first",
+"",
+"Interleaved on the Mac Mini: agent-desktop, coreuse, agent-desktop, coreuse, agent-desktop, coreuse (3 runs each, 13 minutes,",
+"1-min load 15–48 for both). coreuse binary sha256 `c076c3db…`; agent-desktop 1.4.0 binary `66bd2ee6…`, byte-identical to",
+"the npm 1.4.0 tarball. Each tool uses its own driver (the review #2 drivers, only the output path changed). A metric is",
+"called a win only if the worse tool's best run loses to the better tool's worst run.",
+"",
+f"Apps passed per run: coreuse {_hp['cu']}, agent-desktop {_hp['ad']}. Total wall per run: coreuse {_hw['cu']}s,",
+f"agent-desktop {_hw['ad']}s — **overlap, no end-to-end speed win** (agent-desktop totals include three apps that fail quickly).",
+"",
+"| Micro (median of 7, ms) | coreuse runs | agent-desktop runs | Verdict |",
+"|---|---|---|---|",
+*_mrows,
+"",
+"| App wall (3 runs) | coreuse | agent-desktop | Verdict |",
+"|---|---|---|---|",
+*_happ,
+"",
+"Caveats: (1) per-app wall includes fixed settle sleeps that differ between the two drivers (the coreuse driver sleeps",
+"longer), so per-app walls compare drivers as much as tools; micro timings time the call only. (2) agent-desktop TextEdit",
+"failed with AMBIGUOUS_TARGET (two windows) and its driver does not retry with the window id agent-desktop suggests; this",
+"also left its set_value/type micros with no successful reps. (3) agent-desktop Reminders is its own POLICY_DENIED limit.",
+"(4) agent-desktop Finder: no window found. Raw JSONs, logs and drivers: [`verify-h2h-20261212/`](verify-h2h-20261212/).",
+"",
+])
 md = f"""# Benchmarks — coreuse vs agent-desktop (aside historical)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
@@ -137,6 +195,7 @@ Earlier suites follow as context: re-audit v3 (same day, heavier load, coreuse b
 not recorded) and re-audit v2 (pre-fix, superseded). Aside (munim) proper-test totals from
 [`verify-final/`](verify-final/) are historical only — aside is excluded from testing.
 
+{H2H}
 ## Headline (fresh Mini run, same 10 tasks for both servers)
 
 | Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |

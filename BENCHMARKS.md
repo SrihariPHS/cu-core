@@ -11,6 +11,43 @@ Earlier suites follow as context: re-audit v3 (same day, heavier load, coreuse b
 not recorded) and re-audit v2 (pre-fix, superseded). Aside (munim) proper-test totals from
 [`verify-final/`](verify-final/) are historical only — aside is excluded from testing.
 
+## Same-load head-to-head (2026-12-12) — read this first
+
+Interleaved on the Mac Mini: agent-desktop, coreuse, agent-desktop, coreuse, agent-desktop, coreuse (3 runs each, 13 minutes,
+1-min load 15–48 for both). coreuse binary sha256 `c076c3db…`; agent-desktop 1.4.0 binary `66bd2ee6…`, byte-identical to
+the npm 1.4.0 tarball. Each tool uses its own driver (the review #2 drivers, only the output path changed). A metric is
+called a win only if the worse tool's best run loses to the better tool's worst run.
+
+Apps passed per run: coreuse [10, 10, 10], agent-desktop [7, 7, 7]. Total wall per run: coreuse [46.7, 47.1, 47.0]s,
+agent-desktop [42.3, 49.1, 43.1]s — **overlap, no end-to-end speed win** (agent-desktop totals include three apps that fail quickly).
+
+| Micro (median of 7, ms) | coreuse runs | agent-desktop runs | Verdict |
+|---|---|---|---|
+| click | 7.53–8.02 | 73.6–337.3 (ok 7/7) | coreuse faster in every run |
+| state read / snapshot | 1.22–1.45 | 144–153.7 (ok 7/7) | coreuse faster in every run |
+| press Return | 1.7–63.36 | 145.1–155.1 (ok 6/7) | coreuse faster in every run |
+| set_value | 33.33–35.9 | n/a (0/7 ok in every run) | no comparison |
+| type 20 chars | 35.53–38.05 | n/a (0/7 ok in every run) | no comparison |
+
+| App wall (3 runs) | coreuse | agent-desktop | Verdict |
+|---|---|---|---|
+| Calculator | 5.3–5.8s (3/3) | 3.8–3.9s (3/3) | agent-desktop faster in every run |
+| TextEdit | 4.8–5s (3/3) | 1.2–1.3s (0/3) | agent-desktop failed every run |
+| Finder | 4.5s (3/3) | 7.5–7.7s (0/3) | agent-desktop failed every run |
+| Safari | 7.5–7.6s (3/3) | 4.7–5s (3/3) | agent-desktop faster in every run |
+| Terminal | 4.6–4.7s (3/3) | 7.1–7.7s (3/3) | coreuse faster in every run |
+| Calendar | 4.4–4.5s (3/3) | 4.3–5.6s (3/3) | overlap — no winner |
+| Clock | 3.9–4s (3/3) | 3.9–5.2s (3/3) | overlap — no winner |
+| Dictionary | 5–5.2s (3/3) | 4.2–5.3s (3/3) | overlap — no winner |
+| System Settings | 2.1s (3/3) | 3.6–4.5s (3/3) | coreuse faster in every run |
+| Reminders | 4.1s (3/3) | 1.9–3.2s (0/3) | agent-desktop failed every run |
+
+Caveats: (1) per-app wall includes fixed settle sleeps that differ between the two drivers (the coreuse driver sleeps
+longer), so per-app walls compare drivers as much as tools; micro timings time the call only. (2) agent-desktop TextEdit
+failed with AMBIGUOUS_TARGET (two windows) and its driver does not retry with the window id agent-desktop suggests; this
+also left its set_value/type micros with no successful reps. (3) agent-desktop Reminders is its own POLICY_DENIED limit.
+(4) agent-desktop Finder: no window found. Raw JSONs, logs and drivers: [`verify-h2h-20261212/`](verify-h2h-20261212/).
+
 ## Headline (fresh Mini run, same 10 tasks for both servers)
 
 | Server | Pass | Total wall | Calls | Snapshot med | Click med | Launch med |

@@ -38,6 +38,8 @@ Measured on this Mac (2026-12-09), proper warm-protocol test — warm-up pass di
 fresh restart, recorded pass, medians only. Same 10 long tasks for every server.
 Full tables, charts, methodology and filmed runs: [BENCHMARKS.md](BENCHMARKS.md).
 
+Latest (2026-12-12, same load, interleaved 3+3 vs agent-desktop 1.4.0): coreuse passed 10/10 in every run vs 7/10, and its single actions were ~10–100x faster (click 7.5–8.0 ms vs 74–337 ms), but end-to-end wall time overlapped (47s vs 42–49s). Table and caveats: [BENCHMARKS.md](BENCHMARKS.md#same-load-head-to-head-2026-12-12--read-this-first). The table below is older.
+
 ![Proper 3-way test — wall time per app](benchmarks-assets/wall-3way.png)
 
 | | aside (munim) | coreuse | agent-desktop |

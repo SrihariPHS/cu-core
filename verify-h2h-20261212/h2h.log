@@ -1,0 +1,13 @@
+21:27:04 start run1-ad load { 15.06 21.93 24.85 }
+21:28:51 end run1-ad exit=0 load { 35.78 29.10 27.43 }
+21:29:11 start run1-cu load { 29.00 27.98 27.06 }
+21:30:54 end run1-cu exit=0 load { 19.06 24.34 25.71 }
+21:31:14 start run2-ad load { 33.95 27.36 26.76 }
+21:33:28 end run2-ad exit=0 load { 21.61 27.53 27.16 }
+21:33:48 start run2-cu load { 20.15 26.84 26.92 }
+21:35:34 end run2-cu exit=0 load { 40.14 30.87 28.38 }
+21:35:54 start run3-ad load { 31.31 29.46 27.93 }
+21:37:47 end run3-ad exit=0 load { 17.73 25.35 26.52 }
+21:38:07 start run3-cu load { 15.10 24.26 26.10 }
+21:39:54 end run3-cu exit=0 load { 33.38 30.98 28.70 }
+DONE

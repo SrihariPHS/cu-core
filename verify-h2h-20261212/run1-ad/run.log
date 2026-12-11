@@ -1,0 +1,42 @@
+[warmup] Calculator pass=True
+[warmup] TextEdit pass=False
+[warmup] Finder pass=False
+[warmup] Safari pass=True
+[warmup] Terminal pass=False
+[warmup] Calendar pass=True
+[warmup] Clock pass=True
+[warmup] Dictionary pass=True
+[warmup] System Settings pass=True
+[warmup] Reminders pass=False
+[recorded] Calculator pass=True wall_ms=3812 calls=5
+[recorded] TextEdit pass=False wall_ms=1243 calls=3
+[recorded] Finder pass=False wall_ms=7566 calls=14
+[recorded] Safari pass=True wall_ms=4674 calls=6
+[recorded] Terminal pass=True wall_ms=7074 calls=9
+[recorded] Calendar pass=True wall_ms=4281 calls=6
+[recorded] Clock pass=True wall_ms=3915 calls=5
+[recorded] Dictionary pass=True wall_ms=4222 calls=6
+[recorded] System Settings pass=True wall_ms=3587 calls=4
+[recorded] Reminders pass=False wall_ms=1896 calls=6
+PASS 7/10 total_wall_ms=42270 total_calls=64 restarts=1
+  Calculator: pass=True wall_ms=3812 calls=5
+  TextEdit: pass=False wall_ms=1243 calls=3
+  Finder: pass=False wall_ms=7566 calls=14
+  Safari: pass=True wall_ms=4674 calls=6
+  Terminal: pass=True wall_ms=7074 calls=9
+  Calendar: pass=True wall_ms=4281 calls=6
+  Clock: pass=True wall_ms=3915 calls=5
+  Dictionary: pass=True wall_ms=4222 calls=6
+  System Settings: pass=True wall_ms=3587 calls=4
+  Reminders: pass=False wall_ms=1896 calls=6
+medians snapshot=164.0 click=203.1 launch=590.7 press=142.7 set_value=54.9 type=32.0
+micro desktop_snapshot: median_ms=144.0 min_ms=140.4 max_ms=2302.6 reps_ms=[2302.6, 163.2, 144.0, 145.9, 140.4, 141.0, 142.3]
+micro desktop_click: median_ms=76.6 min_ms=70.4 max_ms=97.0 reps_ms=[97.0, 70.5, 82.8, 75.9, 94.1, 70.4, 76.6]
+micro desktop_press: median_ms=145.1 min_ms=39.9 max_ms=160.4 reps_ms=[39.9, 160.4, 154.6, 149.0, 144.3, 144.7, 145.1]
+micro desktop_set_value: median_ms=None min_ms=None max_ms=None reps_ms=[]
+micro desktop_type: median_ms=None min_ms=None max_ms=None reps_ms=[]
+outliers count=0 unexplained=0
+Reminders exact error: {'code': 'ACTION_FAILED', 'message': 'Selection was delivered but its effect could not be verified'}
+loadavg={'start': {'1m': 15.06, '5m': 21.93, '15m': 24.85, 'list': [15.06, 21.93, 24.85], 'at': '2026-12-11T21:27:04.805552+00:00'}, 'mid': {'1m': 48.13, '5m': 28.62, '15m': 27.11, 'list': [48.13, 28.62, 27.11], 'at': '2026-12-11T21:27:48.478460+00:00'}, 'end': {'1m': 35.78, '5m': 29.1, '15m': 27.43, 'list': [35.78, 29.1, 27.43], 'at': '2026-12-11T21:28:51.399128+00:00'}}
+results=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run1-ad/agentdesktop-results.json
+driver=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run1-ad/bench.py
