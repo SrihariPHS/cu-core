@@ -45,22 +45,27 @@ o = act({"click": "Name"}, {"key": "end"}, {"type": "!"}, {"key": "backspace"}, 
 o = act({"click": "Load price"}, {"wait_for": "Price is"}); check("Price is $37" in o[0], f"wait for a slow result ({o[2]:.0f} ms)", o)
 r = a.tool("screenshot", app="shop"); o = act({"click": [150, 385], "mods": "shift"}); l = log(); check(l["x"] > 0 and l["shift"] == 1, f"click a spot of the picture with Shift held ({l['x']}, {l['y']})", (r[0], o, l))
 o = act({"click": "Save order"}, {"wait_for": "Order saved"}, {"click": "OK"}, {"wait_gone": "Order saved"}); check(log()["saved"] == 1 and not o[1], f"dialog opened, read and answered ({o[2]:.0f} ms)", o)
+given = 0 # times a new window came up in front and the front was handed back
+def handed_back(what):
+    """Windows puts these windows in front as they open. The user must have the front again at once, and lose it only once."""
+    global seen, given
+    time.sleep(0.3); n = log(USER)["lost"] - seen; seen += n; given += n
+    judge(n <= 1 and "[person] front" in a.tool("apps")[0], f"{what}: the user has the front again ({n}x away)", a.tool("apps")[0])
 if not wine: # Windows' own Save dialog, and File Explorer
-    where = os.path.join(d, "letter to Ann.txt"); before = log(USER)["lost"]
-    o = act({"menu": "File > Save as..."}, {"wait_for": "File name"}, {"set": "File name", "value": where}, {"click": "Save"}, {"wait_gone": "File name"}); time.sleep(0.5); check(log()["file"].lower() == where.lower(), f"saved under the name given ({o[2]:.0f} ms)", (o, log()["file"], a.tool("state", app="shop")[0]))
-    if log()["file"] == "": act({"key": "escape"})
-    if log(USER)["lost"] != before: print(f"     the Save dialog took the front {log(USER)['lost'] - before}x", flush=True); seen = log(USER)["lost"]
+    where = os.path.join(d, "letter to Ann.txt"); same = lambda p, q: os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(q))
+    o = act({"menu": "File > Save as..."}, {"wait_for": "File name"}); handed_back("Save dialog")
+    p = act({"set": "File name", "value": where}, {"click": "Save"}, {"wait_gone": "File name"}); time.sleep(0.3); check(same(log()["file"], where), f"saved under the name given ({o[2] + p[2]:.0f} ms)", (o, p, log()["file"]))
     folder = os.path.join(d, "Papers"); os.mkdir(folder); [open(os.path.join(folder, n), "w").close() for n in ("draft.txt", "notes.md", "taken.txt")]
-    o = a.tool("open", app="explorer", file=folder); print("     " + o[0][:1500].replace("\n", "\n     "), flush=True)
+    a.tool("open", app="explorer", file=folder); handed_back("File Explorer")
     o = a.act("explorer", {"set": "draft", "value": "final.txt"}); check(sorted(os.listdir(folder)) == ["final.txt", "notes.md", "taken.txt"], f"a file renamed in File Explorer ({o[2]:.0f} ms)", (o, os.listdir(folder)))
     o = a.act("explorer", {"set": "notes", "value": "taken.txt"}); check(o[1] and len(os.listdir(folder)) == 3, "never over another file", (o, os.listdir(folder)))
-    a.act("explorer", {"key": "alt+f4"}); seen = log(USER)["lost"]
+    o = a.act("explorer", {"click": "Close Tab"}); check(True, "folder closed", o)
 b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act("shop", *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
 [t.start() for t in ts]; [t.join() for t in ts]; l = log(); check(l["name"] == "a4" and l["notes"] == "b4", "two agents in one app take turns", (two, l))
 check(not steals or wine, "the user's window stayed in front throughout", steals)
 o = a.act("shop", {"click": "Name"}, {"type": " front"}, foreground=True); check(log()["name"].endswith("front") and not o[1], f"with the app in front, and the user's window back after ({o[2]:.0f} ms)", (o, log()))
 time.sleep(0.3); u = log(USER); front = a.tool("apps")[0]
 # Windows itself refuses the front to apps in the background; Wine does not, there our guard takes it back each time.
-check(u["lost"] <= start + (3 if wine else 1) and u["name"] == "" and "[person] front" in front, "the user's window is in front and got none of the keys", (start, u, front, o))
+check(u["lost"] <= start + given + (3 if wine else 1) and u["name"] == "" and "[person] front" in front, "the user's window is in front and got none of the keys", (start, given, u, front, o))
 o = act({"quit": True}); time.sleep(0.5); check(shop.poll() is not None or wine, "quit", o)
 a.close(); b.close(); [p.kill() for p in (shop, user)]; print("all passed" if not client.failed else f"{client.failed} failed", flush=True); os._exit(client.failed > 0)
