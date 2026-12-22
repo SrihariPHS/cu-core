@@ -50,6 +50,10 @@ claude mcp add cu -- ~/.local/bin/cu mcp
 The first call starts CuCore. macOS asks once for **Accessibility** (to read and press) and, if you use pictures,
 **Screen Recording**. Both belong to CuCore itself, not to each terminal or agent.
 
+If you build it often: macOS forgets those permissions when the signature changes, which without a certificate is every build.
+Make one once, in Keychain Access → Certificate Assistant → Create a Certificate, named `CuCore Local Signing`, type *Code
+Signing*. `make install` then uses it by itself, and you allow CuCore one last time.
+
 **Linux** (X11; under Wayland, apps that run through XWayland, and `--space` always)
 
 ```bash

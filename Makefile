@@ -2,6 +2,11 @@ SWIFTFLAGS = -O -whole-module-optimization -swift-version 5
 PREFIX ?= $(HOME)/.local
 APPDIR ?= $(HOME)/Applications
 
+# macOS ties Accessibility to the signature. Without a certificate every build counts as a new app that has to be allowed
+# again. With a code signing certificate of this name in the keychain (README, Install) the permission stays.
+CERT ?= CuCore Local Signing
+FIND_CERT = security find-identity -p codesigning | awk '/"$(CERT)"/{print $$2; exit}'
+
 all: build/cu-core build/cu
 
 SOURCES = $(wildcard mac/*.swift)
@@ -21,7 +26,7 @@ app: build/cu-core
 	mkdir -p build/CuCore.app/Contents/MacOS
 	cp build/cu-core build/CuCore.app/Contents/MacOS/cu-core
 	cp Info.plist build/CuCore.app/Contents/Info.plist
-	codesign -s - --force build/CuCore.app
+	codesign -s "$(or $(shell $(FIND_CERT)),-)" --force build/CuCore.app
 
 install: app build/cu
 	mkdir -p $(APPDIR) $(PREFIX)/bin
