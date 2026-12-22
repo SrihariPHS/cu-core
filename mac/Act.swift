@@ -141,19 +141,47 @@ final class Act {
 
     private func sameWindow(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool { a == nil && b == nil || same(a, b) }
 
+    static let valueRoles = textRoles.union(["PopUpButton", "Slider", "Incrementor", "Stepper", "CheckBox", "Switch", "Toggle", "DateField", "Image"])
+
     enum Match { case none, one(Entry), many([Entry]) }
 
     /// Exact label first (controls before plain text), then a unique partial match. Two different partial
     /// matches are an error with the choices listed: pressing the wrong button is worse than asking.
-    static func match(_ name: String, in entries: [Entry]) -> Match {
+    /// To set something, what can hold a value comes first: the file called "Old", not the tab called "Old".
+    static func match(_ name: String, in entries: [Entry], setting: Bool = false) -> Match {
         let q = name.lowercased()
         let named = entries.filter { $0.id != nil }
+        func holds(_ e: Entry) -> Bool {
+            e.role == "Image" ? e.label.lowercased() == q : e.role == "Row" ? e.label.lowercased().components(separatedBy: " | ").first == q
+                : e.label.isEmpty && textRoles.contains(e.role) && e.text.lowercased().hasPrefix("\(e.role.lowercased()) = \"\(q)\"")
+        }
+        // Finder's columns can show the same name twice: in the open folder, which comes last, and in one it lies in.
+        func deepest(_ list: [Entry]) -> Entry? {
+            list.count == 1 ? list[0] : list.allSatisfy({ e in if case .element(let f)? = e.target, e.role == "TextField" { return attrString(f, kAXFilenameAttribute) != nil }; return false }) ? list.last : nil
+        }
+        if setting {
+            let settable = named.filter { $0.enabled && ($0.label.lowercased() == q && valueRoles.contains($0.role) || holds($0)) }
+            if let hit = settable.first(where: { $0.text.contains(" *focused") }) ?? deepest(settable) { return .one(hit) }
+        }
         func best(_ list: [Entry]) -> [Entry] {
             let controls = list.filter { $0.isControl && $0.role != "Row" && $0.role != "Heading" }
             let usable = controls.filter(\.enabled)
-            return !usable.isEmpty ? usable : (!controls.isEmpty ? controls : list)
+            if !controls.isEmpty { return usable.isEmpty ? controls : usable }
+            // A file's icon, not its name repeated in the path along the bottom.
+            let pictures = list.filter { $0.role == "Image" }
+            return pictures.count == 1 ? pictures : list
         }
         let exact = best(named.filter { $0.label.lowercased() == q || $0.text.lowercased() == q })
+        // The same words can also stand somewhere as plain text, as a file's name does in the path along the bottom. What
+        // holds them comes first: the row, or the field without a name of its own.
+        // Nor is it a document's tab, which often has the name of what was chosen in it.
+        func isTab(_ e: Entry) -> Bool {
+            guard e.role == "RadioButton", let at = named.firstIndex(where: { $0.id == e.id }) else { return false }
+            return named[..<at].last { !["RadioButton", "Button"].contains($0.role) }?.role == "TabGroup"
+        }
+        if exact.allSatisfy({ $0.role == "Text" || $0.role == "StaticText" || isTab($0) }) {
+            if let hit = deepest(named.filter(holds)) { return .one(hit) }
+        }
         if exact.count == 1 { return .one(exact[0]) }
         if exact.count > 1 { return .many(exact) }
         // A key drawn as "×" is often called "Multiply", and the other way round.
@@ -197,17 +225,20 @@ final class Act {
         return target
     }
 
+    private var setting = false  // a label is being looked up to be given a value
+
     private func resolveLabel(_ name: String) throws -> Target {
         if stale { followNewWindow() }
         if let snap = mem.latest, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
-           case .one(let hit) = Act.match(name, in: snap.entries), let t = hit.target {
+           // Plain text is seldom what is meant: look again first, something better may have come since.
+           case .one(let hit) = Act.match(name, in: snap.entries, setting: setting), !["Text", "StaticText"].contains(hit.role), let t = hit.target {
             if case .element(let e) = t { if stillValid(e, snap) { return t } } else { return t }
         }
         // Not there yet: the previous step may still be opening it.
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
-            switch Act.match(name, in: read().entries) {
+            switch Act.match(name, in: read().entries, setting: setting) {
             case .one(let hit): return hit.target!
             case .many(let all):
                 // The same name several times in a row of identical controls: nothing will disambiguate by waiting.
@@ -229,7 +260,7 @@ final class Act {
                 return t
             }
         } catch { hint = " (\(error))" }
-        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, first: true, budget: 7)).entries), let t = hit.target { return t }
+        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, first: true, budget: 7)).entries, setting: setting), let t = hit.target { return t }
         let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(40).map { "\($0.id!) \($0.label.prefix(30))" }
         throw CUError("nothing labelled \"\(name)\" on screen. Controls here: " + near.joined(separator: ", ") + hint)
     }
@@ -259,8 +290,11 @@ final class Act {
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true } }
         let opened = opener
         opener = nil
-        if let opened, case .set(let ref, _) = step, case .name(let name) = ref, let hit = mem.targets[name] ?? { if case .one(let e) = Act.match(name, in: current().entries) { return e }; return nil }(), hit.role == "Row" {
-            awaitField(opened, quietly: true)  // a new folder's name box, about to take the keys meant for this row
+        if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
+            // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
+            var known = mem.targets[name]
+            if known == nil, case .one(let e) = Act.match(name, in: current().entries, setting: true) { known = e }
+            if known.map({ ["Row", "Image", "TextField", "RadioButton", "Text"].contains($0.role) }) ?? true { awaitField(opened, quietly: true) }
         }
         if step.mayOnlyShowInPixels && lookBefore == nil { lookBefore = thumbnail(pid) }
         switch step {
@@ -271,7 +305,14 @@ final class Act {
         case .drag(let a, let b, let mods):
             let from = try point(try resolve(a)), to = try point(try resolve(b))
             dragMouse(from, to, pid, flags: mods)
-        case .set(let ref, let value): try set(try element(ref), value)
+        case .set(let ref, let value):
+            // The name box that the step before opened, still holding the name it was given.
+            if opened != nil, case .name(let name) = ref, let box = focusedElement(pid), textRoles.contains(roleOf(box)), attrString(box, kAXValueAttribute) == name {
+                return try finishName(box, "\(value)")
+            }
+            setting = true
+            defer { setting = false }
+            try set(try element(ref), value)
         case .type(let s, let into):
             if let into { try click(try resolve(into), right: false, count: 1, mods: []) ; syncEvents() }
             try confirmCaret()
@@ -369,12 +410,30 @@ final class Act {
             notes.append("this system panel only accepts \"\(name)\" in front, so the app was in front for \(String(format: "%.1f", CACurrentMediaTime() - took)) s")
             return
         }
+        if selectFile(e) { return }
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
         if roleOf(e) == "Row", setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         menuPressed = roleOf(e) == "MenuItem"
         if ["PopUpButton", "MenuButton"].contains(roleOf(e)) { try beforeMenu() }
         if perform(e, kAXPressAction) || selectRow(e) { return }
         clickAt(try point(target), pid)
+    }
+
+    /// A file in Finder's icon or column view is chosen through the list around it, with nothing pressed: Finder does
+    /// not take every click in the background. Not a name that is open for editing.
+    private func selectFile(_ e: AXUIElement) -> Bool {
+        guard ["Image", "TextField"].contains(roleOf(e)), attrString(e, kAXFilenameAttribute) != nil, !same(focusedElement(pid), e), let item = attrElement(e, kAXParentAttribute) else { return false }
+        var list: AXUIElement? = item
+        for _ in 0..<4 {
+            list = list.flatMap { attrElement($0, kAXParentAttribute) }
+            guard let l = list else { return false }
+            guard canSet(l, kAXSelectedChildrenAttribute) else { continue }
+            _ = setAttr(l, kAXFocusedAttribute, kCFBooleanTrue)
+            // It can answer with an error and do it all the same, so ask the file.
+            _ = setAttr(l, kAXSelectedChildrenAttribute, [item] as CFArray)
+            return settledFor(0.4) { (attr(e, kAXSelectedAttribute) as? Bool) == true && attrList(l, kAXSelectedChildrenAttribute).count == 1 }
+        }
+        return false
     }
 
     /// A list/table/outline row (or something inside one) is selected the accessibility way, which works
@@ -436,13 +495,17 @@ final class Act {
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
         switch role {
         case "CheckBox", "RadioButton", "Switch", "Toggle":
-            let on = ["1", "true", "on", "yes", "checked"].contains("\(value)".lowercased())
+            let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
+            guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
             let now = { text(attr(e, kAXValueAttribute)) == "1" }
             if now() == on { return }
             guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
             if !settled({ now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
         case "PopUpButton", "MenuButton": try choose(e, "\(value)")
         case "Row": try rename(e, "\(value)")
+        // A file in Finder's icon or column view.
+        case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
+        case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && !same(focusedElement(pid), e): try rename(e, "\(value)")
         case "StaticText" where beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
         case "Slider", "Incrementor", "Stepper", "ValueIndicator", "ScrollBar":
             guard let want = number(value) else { throw CUError("needs a number") }

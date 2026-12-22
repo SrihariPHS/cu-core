@@ -85,6 +85,10 @@ func attrList(_ element: AXUIElement, _ name: String) -> [AXUIElement] { (attr(e
 func attrString(_ element: AXUIElement, _ name: String) -> String? { attr(element, name) as? String }
 func attrBool(_ element: AXUIElement, _ name: String) -> Bool { (attr(element, name) as? Bool) == true }
 func roleOf(_ element: AXUIElement) -> String { (attrString(element, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "") }
+func canSet(_ e: AXUIElement, _ name: String) -> Bool {
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(e, name as CFString, &settable) == .success && settable.boolValue
+}
 func setAttr(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
     AXUIElementSetAttributeValue(element, name as CFString, value) == .success
 }

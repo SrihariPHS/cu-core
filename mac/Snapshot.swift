@@ -150,7 +150,8 @@ private final class Node {
             // Everything that is not a row or a column: usually nothing, sometimes a header with sort buttons.
             kids = rows + (kids.count - total < 20 ? kids.suffix(20).filter { k in !rows.contains { same($0, k) } && !["Row", "Column"].contains(roleOf(k)) && !same(k, header) } : [])
         case "List", "Collection":
-            let visible = attrList(element, kAXVisibleChildrenAttribute)
+            var visible = attrList(element, kAXVisibleChildrenAttribute)
+            if visible.isEmpty, kids.count > 40 { visible = inView(kids, of: element) }
             if !visible.isEmpty, visible.count < kids.count {
                 let all = kids
                 if let q = options.search { (kids, searched) = matching(all, q, first: options.first, limit: options.searchLimit) } else { kids = visible }
@@ -161,6 +162,15 @@ private final class Node {
         }
         children = kids.prefix(300).map(Node.init)
     }
+}
+
+/// The items of a long list that are in view, for lists that do not say it themselves, such as the columns of a file
+/// browser: worked out from the height of one item, with the chosen ones kept. Nothing if they are not all alike.
+private func inView(_ items: [AXUIElement], of list: AXUIElement) -> [AXUIElement] {
+    guard let port = attrElement(list, kAXParentAttribute).flatMap(frame), let a = frame(items[0]), let b = frame(items[1]), a.minX == b.minX, b.minY - a.minY > 4 else { return [] }
+    let pitch = b.minY - a.minY, from = max(0, Int((port.minY - a.minY) / pitch)), to = min(items.count, Int(((port.maxY - a.minY) / pitch).rounded(.up)))
+    guard from < to, let check = frame(items[to - 1]), abs(check.minY - (a.minY + pitch * CGFloat(to - 1))) < pitch else { return [] }
+    return Array(items[from..<to]) + attrList(list, kAXSelectedChildrenAttribute).filter { chosen in !items[from..<to].contains { same($0, chosen) } }
 }
 
 /// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after 5 s.
@@ -412,6 +422,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     // An open context menu hangs off the app, not a window.
     for child in attrList(app, kAXChildrenAttribute) where roleOf(child) == "Menu" { note("# open menu"); walk(child) }
     if let focused, windows.isEmpty { walk(focused) }
+    // A file's name being edited is a field of its own, laid over the window.
+    else if let focused, textRoles.contains(roleOf(focused)), let top = topWindow(attrElement(focused, kAXWindowAttribute)), isOverlay(top), !windows.contains(where: { same($0, top) }) { walk(focused) }
     if windows.isEmpty && snap.entries.isEmpty { note("(no windows)") }
 
     assignIds(snap, mem)
@@ -427,10 +439,10 @@ func isOverlay(_ w: AXUIElement) -> Bool {
 // Always" makes that every document). The others still exist: they can be read, and brought to the front of their tabs.
 
 private func windowsOf(_ pid: pid_t) -> [AXUIElement] { attrList(appElement(pid), kAXWindowsAttribute) }
-private func title(_ e: AXUIElement) -> String { attrString(e, kAXTitleAttribute) ?? "" }
+func title(_ e: AXUIElement) -> String { attrString(e, kAXTitleAttribute) ?? "" }
 
 /// The tab buttons of a window. They sit near the top of the tree; a web page's own tabs are not looked at.
-private func tabButtons(_ e: AXUIElement, _ depth: Int = 0) -> [AXUIElement] {
+func tabButtons(_ e: AXUIElement, _ depth: Int = 0) -> [AXUIElement] {
     attrList(e, kAXChildrenAttribute).prefix(40).flatMap { child -> [AXUIElement] in
         switch roleOf(child) {
         case "TabGroup": return attrList(child, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" }

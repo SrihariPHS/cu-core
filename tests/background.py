@@ -54,25 +54,29 @@ doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check(not o[1] and D
 for w in ("other.txt", "doc.txt"): act("CuTextEdit", {"window": w}, {"key": "cmd+w"})
 check(front() == "Finder", "Finder stayed in front")
 
-for other in ("Finder", "Calculator"):  # with Finder in front, then behind
-    if other != "Finder": act(other, {"focus": True})
-    tool("open", app="Finder", file=DIR); src, dst = ("a", "b") if other == "Finder" else ("b", "c")
-    o = act("Finder", {"click": f"{src}.txt"}, {"key": "return"}, {"key": "cmd+a"}, {"type": f"{dst}.txt"}, {"key": "return"}); time.sleep(0.5)
-    check(os.path.exists(f"{DIR}/{dst}.txt"), f"rename a file, {other} in front", (o, os.listdir(DIR)))
-o = act("Finder", {"set": "c.txt", "value": "renamed.txt"}, {"key": "cmd+shift+n"}, {"set": "untitled folder", "value": "Archive"}); time.sleep(0.4)
-check(os.path.exists(DIR + "/renamed.txt") and os.path.isdir(DIR + "/Archive"), f"set renames a file and a new folder in one batch ({o[2]:.0f} ms)", (o, os.listdir(DIR)))
-# The way most agents go about it: no select-all before the full name, no wait before the folder's name.
-open(DIR + "/plain.txt", "w").write("p")
-time.sleep(0.6)
-o = act("Finder", {"click": "plain.txt"}, {"key": "return"}, {"type": "typed.txt"}, {"key": "return"}, {"key": "cmd+shift+n"}, {"type": "Box"}, {"key": "return"}); time.sleep(0.5)
-check(os.path.exists(DIR + "/typed.txt") and os.path.isdir(DIR + "/Box") and not os.path.exists(DIR + "/untitled folder"), f"a name typed the short way: no second extension, no lost letters ({o[2]:.0f} ms)", (o, os.listdir(DIR)))
-o = act("Finder", {"click": "typed.txt"}); check(any("Row[" in l and "typed.txt" in l and "*selected" in l for l in o[0].splitlines()), "a selected row still says its name", o)
-o = act("Finder", {"click": "typed.txt"}, {"key": "return"}, {"type": "typed.md"}, {"key": "return"}); time.sleep(0.4); check('name now ends in ".txt"' in o[0], "a new extension typed over the first part is pointed out", o)
-o = act("Finder", {"key": "cmd+shift+n"}, {"set": "Box", "value": "Crate"}); time.sleep(0.5)
-check(os.path.isdir(DIR + "/Crate"), "set renames an item while another name is still open", (o, os.listdir(DIR)))
-o = act("Finder", {"right_click": "Crate"}); menu = [l for l in o[0].splitlines() if "MenuItem" in l]
-check(any("(submenu)" in l for l in menu) and len(menu) < 45, f"a context menu lists its submenus closed ({len(menu)} lines)", o)
-act("Finder", {"key": "escape"})
+# Finder builds its list, icon and column views quite differently.
+for view, key in (("list", "cmd+2"), ("icon", "cmd+1"), ("column", "cmd+3"), ("list", "cmd+2")):
+    NAMES = f"{DIR}/{view} {time.time():.0f}"; os.makedirs(NAMES); open(NAMES + "/a.txt", "w").write("a"); open(NAMES + "/other.txt", "w").write("o")
+    tool("open", app="Finder", file=NAMES); act("Finder", {"key": key}); time.sleep(0.6)
+    for other in ("Finder", "Calculator"):  # with Finder in front, then behind
+        if other != "Finder": act(other, {"focus": True})
+        tool("open", app="Finder", file=NAMES); src, dst = ("a", "b") if other == "Finder" else ("b", "c")
+        o = act("Finder", {"click": f"{src}.txt"}, {"key": "return"}, {"key": "cmd+a"}, {"type": f"{dst}.txt"}, {"key": "return"}); time.sleep(0.5)
+        check(os.path.exists(f"{NAMES}/{dst}.txt"), f"{view} view: rename a file, {other} in front", (o, os.listdir(NAMES)))
+    o = act("Finder", {"set": "c.txt", "value": "renamed.txt"}, {"key": "cmd+shift+n"}, {"set": "untitled folder", "value": "Archive"}); time.sleep(0.4)
+    check(os.path.exists(NAMES + "/renamed.txt") and os.path.isdir(NAMES + "/Archive"), f"{view} view: set renames a file and a new folder in one batch ({o[2]:.0f} ms)", (o, os.listdir(NAMES)))
+    # The way most agents go about it: no select-all before the full name, no wait before the folder's name.
+    open(NAMES + "/plain.txt", "w").write("p")
+    time.sleep(0.6)
+    o = act("Finder", {"wait_for": "plain.txt"}, {"click": "plain.txt"}, {"key": "return"}, {"type": "typed.txt"}, {"key": "return"}, {"key": "cmd+shift+n"}, {"type": "Box"}, {"key": "return"}); time.sleep(0.5)
+    check(os.path.exists(NAMES + "/typed.txt") and os.path.isdir(NAMES + "/Box") and not os.path.exists(NAMES + "/untitled folder"), f"{view} view: a name typed the short way: no second extension, no lost letters ({o[2]:.0f} ms)", (o, os.listdir(NAMES)))
+    o = act("Finder", {"click": "typed.txt"}); check(any("typed.txt" in l and "*selected" in l for l in o[0].splitlines()), f"{view} view: a selected file still says its name", o)
+    o = act("Finder", {"click": "typed.txt"}, {"key": "return"}, {"type": "typed.md"}, {"key": "return"}); time.sleep(0.4); check('name now ends in ".txt"' in o[0], f"{view} view: a new extension typed over the first part is pointed out", o)
+    o = act("Finder", {"key": "cmd+shift+n"}, {"set": "Box", "value": "Crate"}); time.sleep(0.5)
+    check(os.path.isdir(NAMES + "/Crate"), f"{view} view: set renames an item while another name is still open", (o, os.listdir(NAMES)))
+    o = act("Finder", {"right_click": "Crate"}); menu = [l for l in o[0].splitlines() if "MenuItem" in l]
+    check(any("(submenu)" in l for l in menu) and len(menu) < 45, f"{view} view: a context menu lists its submenus closed ({len(menu)} lines)", o)
+    act("Finder", {"key": "escape"})
 check(front() == "Calculator", "Calculator stayed in front")
 act("Finder", {"key": "cmd+w"}); tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)
