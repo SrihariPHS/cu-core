@@ -432,6 +432,7 @@ impl Platform for Linux {
         let app = AppInfo { name: String::new(), id: String::new(), pid: self.app_of(e).map_or(0, |a| a.pid), front: false };
         let pick = |all: &[(El, String)]| all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q)));
         let mut all = self.options(e);
+        let was = self.shown_choice(e);
         // Some lists can be set without opening them.
         if let Some(i) = pick(&all) {
             if self.ask(e.call(SELECTION, "SelectChild", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes()) {
@@ -445,14 +446,24 @@ impl Platform for Linux {
             for _ in 0..30 { if self.shown_choice(e).to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
         }
         if !self.press(e)? { let at = self.rect(e).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
-        let end = Instant::now() + Duration::from_millis(1500);
+        let (mut end, mut missed) = (Instant::now() + Duration::from_millis(1500), false);
         loop {
             all = self.options(e).into_iter().collect();
             for p in self.windows(&app)?.iter().filter(|w| w.popup) { all.extend(self.options(&p.el)); }
             if let Some(i) = pick(&all) {
                 let (el, name) = all[i].clone();
                 if self.states(&el).has(state::SHOWING) && self.press(&el)? { for _ in 0..30 { if self.shown_choice(e).to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); } }
-                if let Some(r) = self.rect(&el).filter(|r| r.w > 0.0) { return self.mouse(w, r.center(), Mouse::Click { right: false, count: 1 }, Mods::default()); }
+                if let Some(r) = self.rect(&el).filter(|r| r.w > 0.0) {
+                    self.mouse(w, r.center(), Mouse::Click { right: false, count: 1 }, Mods::default())?;
+                    // A list that is still unfolding can miss the click. Not every list says what it shows.
+                    let mut now = String::new();
+                    for _ in 0..40 { now = self.shown_choice(e); if now != was || now.to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
+                    if now.is_empty() { return Ok(()); }
+                    if missed { return Err(format!("it still shows \"{now}\" after \"{name}\" was clicked")); }
+                    missed = true; end = Instant::now() + Duration::from_millis(1500);
+                    if !self.states(&el).has(state::SHOWING) { let _ = self.press(e); std::thread::sleep(Duration::from_millis(150)); }
+                    continue;
+                }
                 // Lists a browser draws itself have no places; they follow the keyboard.
                 if self.states(e).has(state::FOCUSED) || self.focus(w, e) {
                     self.begin_input(w)?; self.type_text(w, &name)?; self.key(w, "return", Mods::default())?;
