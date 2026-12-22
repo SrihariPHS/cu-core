@@ -699,7 +699,11 @@ impl Platform for Windows {
                 unsafe {
                     let (me, there) = (GetCurrentThreadId(), thread(h).0);
                     let joined = me != there && AttachThreadInput(me, there, true).as_bool();
+                    // Giving a control the keyboard also makes its window the active one, and Windows lets a program that was only
+                    // just started come to the front once. Without the lock that one time was here, in front of the user.
+                    let locked = LockSetForegroundWindow(LSFW_LOCK).is_ok();
                     let _ = SetFocus(Some(h));
+                    if locked { let _ = LockSetForegroundWindow(LSFW_UNLOCK); }
                     if joined { let _ = AttachThreadInput(me, there, false); }
                 }
                 return gui(top).hwndFocus == h;
