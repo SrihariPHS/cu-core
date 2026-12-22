@@ -12,12 +12,14 @@
 <button id=later>Load price</button> <span id=price aria-live=polite></span>
 <canvas id=c width=300 height=120></canvas>
 <div id=tall></div>
+<label>Delivery day <input id=day type=date></label>
+<label>Delivery time <input id=at type=time></label>
 <button id=submit>Place order</button><p id=out></p>
 <script>
 // Controlled like React: state follows real input events, never the DOM value alone.
 const state={events:[]};const $=i=>document.getElementById(i);
 const send=()=>{state.n=(state.n||0)+1;fetch('/log',{method:'POST',body:JSON.stringify(state)})};
-for(const i of['name','email','comments','qty'])$(i).addEventListener('input',e=>{state[i]=e.target.value;send()});
+for(const i of['name','email','comments','qty','day','at'])$(i).addEventListener('input',e=>{state[i]=e.target.value;send()});
 $('country').addEventListener('change',e=>{state.country=e.target.value;send()});
 $('gift').addEventListener('change',e=>{state.gift=e.target.checked;send()});
 document.querySelectorAll('[name=speed]').forEach(r=>r.addEventListener('change',e=>{state.speed=e.target.value;send()}));

@@ -284,7 +284,7 @@ final class Act {
         case .point(let p): return p
         case .element(let e):
             if actions(e).contains("AXScrollToVisible") { _ = perform(e, "AXScrollToVisible") }
-            guard let f = frame(e), f.width > 0, f.height > 0 else { throw CUError("element has no place on screen") }
+            guard let f = frame(e), f.width > 0, f.height > 0 else { throw CUError("it is not on screen any more. A list, menu or calendar closes when an act ends: open it and choose in the same act") }
             return CGPoint(x: f.midX, y: f.midY)
         }
     }
@@ -300,6 +300,7 @@ final class Act {
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
         let opened = opener
         opener = nil
+        if case .click = step {} else if !step.isWait { mem.list = nil }
         if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
             // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
             var known = mem.targets[name]
@@ -309,9 +310,17 @@ final class Act {
         if step.mayOnlyShowInPixels && lookBefore == nil { lookBefore = thumbnail(pid) }
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
+            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { mem.list = nil; return try pick(option, from: list.of) }
             let t = try resolve(ref)
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             for i in 0..<times { if i > 0 { syncEvents() }; try click(t, right: right, count: count, mods: mods) }
+            if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e) {
+                var names: [String] = []
+                // One that was still open is closed by a click: open it again.
+                func open() -> Bool { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } }
+                if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(t, right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
+                if open() { mem.list = (e, names) }
+            }
         case .hover(let ref): hoverAt(try point(try resolve(ref)), pid)
         case .drag(let a, let b, let mods):
             let from = try point(try resolve(a)), to = try point(try resolve(b))
@@ -443,6 +452,7 @@ final class Act {
             return
         }
         if selectFile(e) { return }
+        if roleOf(e) == "Incrementor", isWeb(e) { return try focusField(e) }  // a part of a date: it takes keys, and has nothing to press
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
         if roleOf(e) == "Row", setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         menuPressed = roleOf(e) == "MenuItem"
@@ -539,6 +549,10 @@ final class Act {
         case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
         case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && !same(focusedElement(pid), e): try rename(e, "\(value)")
         case "StaticText" where beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
+        case "DateField", "TimeField", "DateTimeArea": try setDate(e, "\(value)")
+        case "Incrementor" where attrElement(e, kAXParentAttribute).map { dateParts($0).count > 1 } ?? false:
+            guard let n = number(value), n >= 0 else { throw CUError("needs a number") }
+            try typePart(e, String(format: nameOf(e).lowercased().hasPrefix("year") ? "%04d" : "%02d", Int(n)))
         case "Slider", "Incrementor", "Stepper", "ValueIndicator", "ScrollBar":
             guard let want = number(value) else { throw CUError("needs a number") }
             try setNumber(e, want)
@@ -738,6 +752,87 @@ final class Act {
         }
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press") }
         _ = settledFor(0.5) { menu() == nil && text(attr(e, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
+    }
+
+    // MARK: What web pages have of their own
+
+    private func isWeb(_ e: AXUIElement) -> Bool {
+        var node: AXUIElement? = e
+        for _ in 0..<60 { guard let n = node else { break }; let r = roleOf(n); if r == "WebArea" { return true }; if r == "Window" { break }; node = attrElement(n, kAXParentAttribute) }
+        return false
+    }
+    private func webOptions(_ e: AXUIElement, _ depth: Int = 3) -> [AXUIElement] {
+        attrList(e, kAXChildrenAttribute).flatMap { roleOf($0) == "MenuItem" ? [$0] : depth > 0 ? webOptions($0, depth - 1) : [] }
+    }
+    private func option(_ ref: Ref, of options: [String]) -> String? {
+        guard case .name(let name) = ref else { return nil }
+        if let known = mem.targets[name] { return known.role == "MenuItem" ? options.first { $0 == known.label } : nil }
+        return options.first { !$0.isEmpty && $0.lowercased() == name.lowercased() }
+    }
+
+    /// Click an option of a list that a step before opened. The browser closes the list when the act that opened it ends, and
+    /// can be told to press an option without doing so: look, and open it again if need be.
+    private func pick(_ option: String, from e: AXUIElement) throws {
+        let shows = { text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
+        if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) { return try closeList(e) }
+        if !shows() {
+            try closeList(e)
+            try choose(e, option)
+        }
+        try closeList(e)
+        guard settledFor(0.5, shows) else { throw CUError("it still shows \"\(text(attr(e, kAXValueAttribute)))\"") }
+    }
+
+    /// The value can change with the list still open, and then the next click on it would close it.
+    private func closeList(_ e: AXUIElement) throws {
+        if settledFor(0.25, { self.webOptions(e).isEmpty }) { return }
+        try pressKey("escape", pid, keys: true)
+        syncEvents()
+        _ = settledFor(0.4) { self.webOptions(e).isEmpty }
+    }
+
+    private func dateParts(_ e: AXUIElement, _ depth: Int = 4) -> [AXUIElement] {
+        attrList(e, kAXChildrenAttribute).flatMap { roleOf($0) == "Incrementor" ? [$0] : depth > 0 ? dateParts($0, depth - 1) : [] }
+    }
+    private func typePart(_ e: AXUIElement, _ digits: String) throws {
+        try focusField(e)
+        typeKeys(digits, pid)
+        syncEvents()
+    }
+
+    /// Set a date or time field from the usual ways to write one.
+    private func setDate(_ e: AXUIElement, _ said: String) throws {
+        let s = said.trimmingCharacters(in: .whitespaces)
+        func read(_ format: String) -> Date? { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.isLenient = false; f.dateFormat = format; return f.date(from: s) }
+        let local = DateFormatter(); local.dateStyle = .short; local.timeStyle = .none; local.isLenient = false
+        let whole = NSRange(location: 0, length: (s as NSString).length)
+        guard let date = ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "HH:mm", "HH:mm:ss", "h:mm a", "h:mma"].lazy.compactMap(read).first ?? local.date(from: s)
+            ?? (try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue))?.firstMatch(in: s, range: whole).flatMap({ $0.range == whole ? $0.date : nil })
+        else { throw CUError("cannot read \"\(s)\" as a date or time: write 2027-03-14 or 14:30") }
+        if attr(e, kAXValueAttribute) is Date, setAttr(e, kAXValueAttribute, date as CFDate) { return }
+        let parts = dateParts(e), c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        guard !parts.isEmpty else { throw CUError("this date field cannot be set; click it and type") }
+        let half = parts.contains { nameOf($0).uppercased().hasPrefix("AM") }
+        // In a language we cannot read, the parts of a date are at least in the order that is usual there.
+        let order = (DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dMy").reduce(into: "") { if "yMd".contains($1), !$0.contains($1) { $0.append($1) } }
+        for (i, part) in parts.enumerated() {
+            let name = nameOf(part).lowercased(), known = ["year", "month", "day", "hour", "minute", "second", "am"].first { name.hasPrefix($0) }
+            let kind = known ?? (parts.count == 3 && i < order.count ? ["y": "year", "M": "month", "d": "day"][String(Array(order)[i])] : nil)
+            switch kind {
+            case "year": try typePart(part, String(format: "%04d", c.year!))
+            case "month": try typePart(part, String(format: "%02d", c.month!))
+            case "day": try typePart(part, String(format: "%02d", c.day!))
+            case "hour": try typePart(part, String(format: "%02d", half ? (c.hour! + 11) % 12 + 1 : c.hour!))
+            case "minute": try typePart(part, String(format: "%02d", c.minute!))
+            case "second": try typePart(part, String(format: "%02d", c.second!))
+            case "am": try typePart(part, c.hour! < 12 ? "a" : "p")
+            default: break
+            }
+        }
+        // The page's own value is written the same way everywhere.
+        let now = { text(attr(e, kAXValueAttribute)) }
+        let want = [String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!), String(format: "%02d:%02d", c.hour!, c.minute!)]
+        if !settledFor(0.5, { want.contains { now().contains($0) } }) { notes.append("the field now reads \"\(now())\"") }
     }
 
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {

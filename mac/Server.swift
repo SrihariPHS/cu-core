@@ -23,7 +23,7 @@ let tools: [[String: Any]] = [
     ["name": "act", "description": """
         Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the window's picture (screenshot). Steps:
         {click:T} (+times:n, mods:"cmd") {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
-        {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), file or table row (renames it)
+        {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
         Save panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
         {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n) {replace:T,find,with} edit part of a text
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}

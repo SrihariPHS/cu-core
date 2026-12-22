@@ -41,7 +41,7 @@ install: app build/cu
 export CU_SOCK ?= $(HOME)/.cu/test.sock
 test: all
 	sh tests/fixture/build.sh && sh tests/textedit.sh
-	build/cu-core & pid=$$!; sleep 1; for t in client fixture background agents; do python3 tests/$$t.py || bad=1; done; kill $$pid; test -z "$$bad"
+	build/cu-core & pid=$$!; sleep 1; for t in client fixture background agents web; do python3 tests/$$t.py || bad=1; done; kill $$pid; test -z "$$bad"
 
 # Linux and Windows builds and the Linux tests, in a container.
 cross:
