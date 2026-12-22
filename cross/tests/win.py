@@ -59,7 +59,7 @@ if not wine: # Windows' own Save dialog, and File Explorer
     a.tool("open", app="explorer", file=folder); handed_back("File Explorer")
     o = a.act("explorer", {"set": "draft", "value": "final.txt"}); check(sorted(os.listdir(folder)) == ["final.txt", "notes.md", "taken.txt"], f"a file renamed in File Explorer ({o[2]:.0f} ms)", (o, os.listdir(folder)))
     o = a.act("explorer", {"set": "notes", "value": "taken.txt"}); check(o[1] and len(os.listdir(folder)) == 3, "never over another file", (o, os.listdir(folder)))
-    o = a.act("explorer", {"click": "Close Tab"}); check(True, "folder closed", o)
+    a.act("explorer", {"click": "Close Tab"}); handed_back("closing the folder")
 b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act("shop", *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
 [t.start() for t in ts]; [t.join() for t in ts]; l = log(); check(l["name"] == "a4" and l["notes"] == "b4", "two agents in one app take turns", (two, l))
 check(not steals or wine, "the user's window stayed in front throughout", steals)
