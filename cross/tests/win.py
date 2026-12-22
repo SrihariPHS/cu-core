@@ -4,7 +4,7 @@ On Windows:  py tests/win.py win_app.exe          (build it with the line at the
 On Linux:    CU="wine cu.exe" python3 tests/win.py win_app.exe     (needs a display)"""
 import json, os, shutil, subprocess, sys, tempfile, threading, time
 import client
-from client import check
+from client import check as judge
 wine = [] if os.name == "nt" else ["wine"]
 CU = client.CU.split() if wine else [client.CU]
 native = lambda p: p if not wine else "Z:" + p.replace("/", "\\")
@@ -21,8 +21,14 @@ def log(path=LOG):
     for _ in range(20):
         try: return json.load(open(path, encoding="utf-8"))
         except (ValueError, OSError): time.sleep(0.05)
+seen = 0; steals = []
+def check(ok, what, *more):
+    """Also notes the step in which the user's window stopped being in front."""
+    global seen
+    judge(ok, what, *more); now = log(USER)["lost"]
+    if now != seen: print(f"     the user's window lost the front {now - seen}x here", flush=True); steals.append(what); seen = now
 shop = app("shop"); time.sleep(3); user = app("person", "user"); time.sleep(2)
-a = Agent(); act = lambda *s, **k: a.act("shop", *s, **k); start = log(USER)["lost"]
+a = Agent(); act = lambda *s, **k: a.act("shop", *s, **k); start = seen = log(USER)["lost"]
 out, _, ms = a.tool("state", app="shop"); check('TextField "Name"' in out and 'CheckBox "Gift wrap"' in out and '"Country" = "Australia"' in out, f"standard controls read ({ms:.0f} ms)", out)
 o = act({"set": "Name", "value": "Grace Höpper"}, {"click": "Notes"}, {"type": "first line\nsecond line"}); l = log(); check(l["name"] == "Grace Höpper" and l["notes"] == "first line\nsecond line", f"set and type into fields ({o[2]:.0f} ms)", (o, l))
 o = act({"replace": "Notes", "find": "second", "with": "last"}); check(log()["notes"] == "first line\nlast line", "edit part of a text", (o, log()))
@@ -38,6 +44,7 @@ r = a.tool("screenshot", app="shop"); o = act({"click": [150, 385], "mods": "shi
 o = act({"click": "Save order"}, {"wait_for": "Order saved"}, {"click": "OK"}, {"wait_gone": "Order saved"}); check(log()["saved"] == 1 and not o[1], f"dialog opened, read and answered ({o[2]:.0f} ms)", o)
 b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act("shop", *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
 [t.start() for t in ts]; [t.join() for t in ts]; l = log(); check(l["name"] == "a4" and l["notes"] == "b4", "two agents in one app take turns", (two, l))
+check(not steals or wine, "the user's window stayed in front throughout", steals)
 o = a.act("shop", {"click": "Name"}, {"type": " front"}, foreground=True); check(log()["name"].endswith("front") and not o[1], f"with the app in front, and the user's window back after ({o[2]:.0f} ms)", (o, log()))
 time.sleep(0.3); u = log(USER); front = a.tool("apps")[0]
 # Windows itself refuses the front to apps in the background; Wine does not, there our guard takes it back each time.
