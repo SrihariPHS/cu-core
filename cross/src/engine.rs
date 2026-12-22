@@ -610,8 +610,18 @@ impl<P: Platform> Engine<P> {
         let mut act = self.begin(app);
         let result = self.run_all(&mut act, &steps, first, &before, a);
         self.exit(&mut act);
-        if let Some((Some(front), ours)) = before_front { if self.p.front() == Some(ours) && front != ours { self.p.bring_to_front(front); } }
-        result
+        let Some((Some(front), ours)) = before_front else { return result };
+        // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
+        // pull the app forward again just after, so look once more.
+        let mut back = true;
+        for _ in 0..3 {
+            if front == ours || self.p.front() != Some(ours) { break; }
+            back = self.p.bring_to_front(front);
+            sleep(60);
+        }
+        if back && (front == ours || self.p.front() != Some(ours)) { return result; }
+        let note = "\nnote: the app is still in front: the system did not let it go back";
+        match result { Ok(mut r) => { r.text += note; Ok(r) } Err(e) => Err(e + note) }
     }
 
     fn run_all(&mut self, act: &mut Act, steps: &[Step], first: u32, before: &Screen<P::El>, a: &Value) -> Res<Reply> {

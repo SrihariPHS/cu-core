@@ -41,6 +41,6 @@ b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.a
 o = a.act("shop", {"click": "Name"}, {"type": " front"}, foreground=True); check(log()["name"].endswith("front") and not o[1], f"with the app in front, and the user's window back after ({o[2]:.0f} ms)", (o, log()))
 time.sleep(0.3); u = log(USER); front = a.tool("apps")[0]
 # Windows itself refuses the front to apps in the background; Wine does not, there our guard takes it back each time.
-check(u["lost"] <= start + (3 if wine else 1) and u["name"] == "" and "[person] front" in front, "the user's window is in front and got none of the keys", (start, u, front))
+check(u["lost"] <= start + (3 if wine else 1) and u["name"] == "" and "[person] front" in front, "the user's window is in front and got none of the keys", (start, u, front, o))
 o = act({"quit": True}); time.sleep(0.5); check(shop.poll() is not None or wine, "quit", o)
 a.close(); b.close(); [p.kill() for p in (shop, user)]; print("all passed" if not client.failed else f"{client.failed} failed", flush=True); os._exit(client.failed > 0)
