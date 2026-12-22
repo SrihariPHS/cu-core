@@ -362,6 +362,24 @@ impl Windows {
         }
     }
 
+    /// Text typed into the box of a drop-down that has one. None if it can only be picked from.
+    /// Its text can be set in other ways, but then its window is not told: a Save dialog shows the name and saves under the old one.
+    fn type_into_combo(&mut self, w: &Window<El>, el: &El, text: &str) -> Option<Res<()>> {
+        let inside = |h: HWND| each_window(Some(h)).into_iter().find(|c| edits(*c));
+        let h = el.hwnd().and_then(inside).or_else(|| unsafe {
+            let of = self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
+            let h = el.e.as_ref()?.FindFirst(TreeScope_Descendants, &of).ok()?.CurrentNativeWindowHandle().ok()?;
+            (!h.is_invalid() && edits(h)).then_some(h)
+        })?;
+        if style(h).0 & ES_READONLY as u32 != 0 { return None; }
+        let field = self.element(h)?;
+        self.focus(w, &field);
+        self.set_text(&field, text);
+        let end = Instant::now() + Duration::from_millis(400);
+        while said(h) != text { if Instant::now() > end { return Some(Err(format!("typed, but it reads \"{}\"", said(h)))); } std::thread::sleep(Duration::from_millis(10)); }
+        Some(Ok(()))
+    }
+
     fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
 
     fn node(&self, s: &Seen, web: bool, top: bool, minimized: bool, focus: HWND, typed: Option<&El>, limit: &mut Limit) -> Option<Node<El>> {
@@ -757,6 +775,15 @@ impl Platform for Windows {
         el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() })
     }
 
+    fn rename(&mut self, w: &Window<El>, el: &El, name: &str) -> Option<Res<String>> {
+        let h = window_of(w.key);
+        if class(h) != "CabinetWClass" { return None; }
+        // In a list with columns the name is a cell of the file's row.
+        let mut x = el.e.clone()?;
+        for _ in 0..3 { unsafe { if x.CurrentControlType().ok()? == UIA_ListItemControlTypeId { return Some(crate::files::rename(h, &said(h), &x.CurrentName().ok()?.to_string(), name)); } x = self.step.walk.GetParentElement(&x).ok()?; } }
+        None
+    }
+
     fn insert_text(&mut self, w: &Window<El>, text: &str) -> bool {
         let h = window_of(w.key);
         let to = gui(h).hwndFocus;
@@ -811,13 +838,16 @@ impl Platform for Windows {
             // A standard drop-down is set directly, then its window is told as if the user had picked.
             let n = send(h, CB_GETCOUNT, 0, 0).unwrap_or(0).clamp(0, 5000);
             let all: Vec<String> = (0..n).map(|i| { let len = send(h, CB_GETLBTEXTLEN, i as usize, 0).unwrap_or(0).max(0) as usize; let mut b = vec![0u16; len + 2]; send(h, CB_GETLBTEXT, i as usize, b.as_mut_ptr() as isize); String::from_utf16_lossy(&b[..len]) }).collect();
+            let exact = all.iter().position(|o| o.to_lowercase() == q);
+            // One that can be typed in takes any text: "red" is not "dark red" there.
+            if exact.is_none() { if let Some(done) = self.type_into_combo(w, el, option) { return done; } }
             if !all.is_empty() {
-                let i = all.iter().position(|o| o.to_lowercase() == q).or_else(|| all.iter().position(|o| o.to_lowercase().contains(&q))).ok_or_else(|| format!("no option \"{option}\"; have: {}", all.join(", ")))?;
+                let i = exact.or_else(|| all.iter().position(|o| o.to_lowercase().contains(&q))).ok_or_else(|| format!("no option \"{option}\"; have: {}", all.join(", ")))?;
                 send(h, CB_SETCURSEL, i, 0);
                 unsafe { if let Ok(parent) = GetParent(h) { let id = GetDlgCtrlID(h) as usize & 0xffff; for what in [CBN_SELENDOK, CBN_SELCHANGE] { post(parent, WM_COMMAND, id | (what as usize) << 16, h.0 as isize)?; } } }
                 return Ok(());
             }
-        }
+        } else if let Some(done) = self.type_into_combo(w, el, option) { return done; }
         let x = el.e.clone().ok_or("this drop-down has no list")?;
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let opened = list.as_ref().is_some_and(|p| unsafe { p.Expand().is_ok() }) || self.press(el)?;

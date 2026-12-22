@@ -1,5 +1,7 @@
 """One agent: a `cu mcp` process, spoken to the way an AI client does."""
-import json, os, subprocess, time
+import json, os, subprocess, sys, time
+
+sys.stdout.reconfigure(encoding="utf-8") # what an app shows may not fit the console's own letters
 
 CU = os.environ.get("CU", "cu")
 
@@ -19,5 +21,5 @@ class Agent:
 failed = 0
 def check(ok, what, detail=""):
     global failed
-    print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:900]), flush=True); failed += not ok
+    print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:2500]), flush=True); failed += not ok
 def done(): print("all passed" if not failed else f"{failed} failed"); raise SystemExit(failed > 0)

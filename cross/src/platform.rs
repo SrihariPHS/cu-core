@@ -90,6 +90,8 @@ pub trait Platform {
     fn set_text(&mut self, e: &Self::El, text: &str) -> bool;
     /// Put `text` at the caret of the focused element of `w`, without key events. False if not possible.
     fn insert_text(&mut self, w: &Window<Self::El>, text: &str) -> bool;
+    /// Give a file shown in the system's file manager a new name. None if this is not one.
+    fn rename(&mut self, _w: &Window<Self::El>, _e: &Self::El, _name: &str) -> Option<Res<String>> { None }
     fn replace(&mut self, e: &Self::El, start: usize, len: usize, text: &str) -> bool;
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
     /// Value, lowest, highest.

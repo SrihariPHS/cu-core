@@ -9,6 +9,7 @@
 #[cfg(target_os = "linux")] mod x11;
 #[cfg(windows)] mod windows;
 mod engine;
+mod files;
 mod platform;
 mod screen;
 mod steps;
