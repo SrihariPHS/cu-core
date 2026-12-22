@@ -62,7 +62,9 @@ func runningApp(_ query: String) -> NSRunningApplication? {
 
 func appFor(_ args: [String: Any]) throws -> NSRunningApplication {
     let name = args["app"] as? String ?? ""
-    guard !name.isEmpty, let app = runningApp(name) else { throw CUError("no running app matching \"\(name)\" (see apps)") }
+    guard !name.isEmpty, let app = runningApp(name) else {
+        throw CUError(!name.isEmpty && findApp(name) != nil ? "\"\(name)\" is not running: call open to start it behind the user's windows" : "no app matching \"\(name)\" (see apps)")
+    }
     return app
 }
 

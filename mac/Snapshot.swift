@@ -164,7 +164,7 @@ private final class Node {
 }
 
 /// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after 5 s.
-/// `first`: one row is wanted, so one that says exactly `query` ends the search. "Item 640" is most often row 640: look there first.
+/// "Item 640" is most often row 640: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.
 private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limit: Double) -> (hits: [AXUIElement], searched: Int) {
     // A row is printed as "first | second": look for its first column.
     let stop = CACurrentMediaTime() + limit, q = query.lowercased().components(separatedBy: " | ")[0]
@@ -176,11 +176,13 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
         if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { let s = s.lowercased(); if s == q { exact = true }; return s.contains(q) }
         return depth < 5 && ((v[2] as? [AXUIElement]) ?? []).contains { contains($0, depth + 1) }
     }
-    if first, let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }) {
-        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { return ([items[i]], items.count) } }
-    }
-    exact = false
     var hits: [AXUIElement] = [], searched = 0
+    if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }) {
+        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { hits = [items[i]]; break } }
+        if first, !hits.isEmpty { return (hits, items.count) }
+    }
+    let likely = hits.first
+    exact = false
     for start in stride(from: 0, to: items.count, by: 60) {
         if hits.count >= 20 || CACurrentMediaTime() > stop || (!hits.isEmpty && CACurrentMediaTime() > stop - limit * 0.8) { break }
         let batch = Array(items[start..<min(items.count, start + 60)])
@@ -189,7 +191,7 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
             let out = UncheckedBuffer(out)
             DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = contains(batch[$0], 0) }
         }
-        hits += zip(batch, found).filter(\.1).map(\.0)
+        hits += zip(batch, found).filter { $1 && !same($0, likely) }.map(\.0)
         searched += batch.count
         if first, exact, !hits.isEmpty { return (hits, searched) }
     }
@@ -262,7 +264,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     final class RowText { var columns: [String] = [] }
 
     func noteSearch(_ node: Node, of total: Int) {
-        if node.searched > 0, node.searched < total, node.children.isEmpty { note("# window note: searched only the first \(node.searched) of \(total) rows; use the app's own search or scroll") }
+        if node.searched > 0, node.searched < total { note("# window note: searched only the first \(node.searched) of \(total) rows; for the rest use the app's own search or scroll") }
     }
 
     func show(_ node: Node, cell: String = "", row: RowText? = nil) {

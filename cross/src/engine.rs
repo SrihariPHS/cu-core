@@ -61,7 +61,7 @@ impl<P: Platform> Engine<P> {
 
     fn running(&mut self, a: &Value) -> Res<AppInfo> {
         let q = arg(a, "app").ok_or("which app? pass app (name or pid)")?;
-        self.find_app(q)?.ok_or_else(|| format!("no running app matching \"{q}\" (see apps)"))
+        self.find_app(q)?.ok_or_else(|| format!("no running app matching \"{q}\": call open to start it behind the user's windows (apps lists the running ones)"))
     }
 
     fn launch(&mut self, q: &str, document: Option<&str>) -> Res<AppInfo> {

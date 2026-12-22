@@ -40,7 +40,7 @@ func state(_ args: [String: Any]) throws -> Reply {
         return e.line + " @\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width))x\(Int(r.height))"
     }
     var lines = (find.isEmpty ? snap.entries : snap.entries.filter { $0.text.hasPrefix("# window") } + hits()).map(line)
-    if (args["ocr"] as? Bool) == true || (find.isEmpty && snap.elementCount < 3) || (!find.isEmpty && hits().isEmpty) {
+    if (args["ocr"] as? Bool) == true || (find.isEmpty && snap.elementCount < 3 && !snap.entries.contains { $0.text.hasPrefix("# sheet") }) || (!find.isEmpty && hits().isEmpty) {
         if let spots = try? spots ?? withTurn(pid, { try ocr(pid) }) {
             let shown = find.isEmpty ? spots : spots.filter { $0.label.lowercased().contains(find) }
             if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(line) }
