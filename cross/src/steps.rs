@@ -19,9 +19,11 @@ pub const HELP: &str = "steps: click, right_click, double_click, hover, drag+to,
 fn text(v: &Value) -> Option<String> {
     match v { Value::String(s) => Some(s.clone()), Value::Number(n) => Some(n.to_string()), _ => None }
 }
+/// No screen, count or time needs more, and larger or endless numbers do harm further on.
+fn sane(n: f64) -> f64 { if n.is_nan() { 0.0 } else { n.clamp(-1e6, 1e6) } }
 fn pair(v: &Value) -> Option<Point> {
     let a = v.as_array()?;
-    if a.len() == 2 { Some(Point { x: a[0].as_f64()?, y: a[1].as_f64()? }) } else { None }
+    if a.len() == 2 { Some(Point { x: sane(a[0].as_f64()?), y: sane(a[1].as_f64()?) }) } else { None }
 }
 fn reference(v: &Value) -> Option<Ref> {
     match v { Value::String(s) if !s.is_empty() => Some(Ref::Name(s.clone())), v => pair(v).map(Ref::At) }
@@ -56,12 +58,12 @@ impl Step {
         let o = s.as_object().ok_or_else(|| bad(HELP))?;
         let get = |k: &str| o.get(k);
         let on = |k: &str| get(k).and_then(reference).ok_or_else(|| bad(&format!("\"{k}\" takes an id, a label or [x,y]")));
-        let num = |k: &str| get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()));
+        let num = |k: &str| get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())).map(sane);
         let word = |k: &str| get(k).and_then(text);
         let mods = combo(&(word("mods").unwrap_or_default() + "+")).1;
         let times = num("times").unwrap_or(1.0).clamp(1.0, 100.0) as u32;
         // Agents send both seconds and milliseconds.
-        let wait = |default: f64| num("timeout").map(|t| if t > 60.0 { t / 1000.0 } else { t }).unwrap_or(default).min(25.0);
+        let wait = |default: f64| num("timeout").map(|t| if t > 60.0 { t / 1000.0 } else { t }).unwrap_or(default).clamp(0.0, 25.0);
         Ok(if o.contains_key("click") {
             Step::Click { on: on("click")?, right: word("button").as_deref() == Some("right"), count: num("count").unwrap_or(1.0).clamp(1.0, 3.0) as u32, times, mods }
         } else if o.contains_key("right_click") { Step::Click { on: on("right_click")?, right: true, count: 1, times: 1, mods } }
@@ -69,7 +71,7 @@ impl Step {
         else if o.contains_key("hover") { Step::Hover(on("hover")?) }
         else if o.contains_key("drag") { Step::Drag { from: on("drag")?, to: on("to")?, mods } }
         else if o.contains_key("set") { Step::Set(on("set")?, get("value").filter(|v| !v.is_null()).cloned().ok_or_else(|| bad("set needs \"value\""))?) }
-        else if let Some(t) = word("type") { Step::Type(t, get("into").and_then(reference)) }
+        else if let Some(t) = word("type") { Step::Type(t.replace("\r\n", "\n").replace('\r', "\n"), get("into").and_then(reference)) }
         else if let Some(k) = word("key") {
             let keys: Vec<_> = if k.chars().count() == 1 { vec![combo(&k)] } else { k.split_whitespace().map(combo).collect() };
             if let Some((k, _)) = keys.iter().find(|(k, _)| !known_key(k)) { return Err(bad(&format!("unknown key \"{k}\""))); }
@@ -83,7 +85,7 @@ impl Step {
             match word("to").as_deref() {
                 Some("top") => Step::ScrollEnd(at, 0.0), Some("bottom") => Step::ScrollEnd(at, 1.0),
                 Some(f) => Step::ScrollEnd(at, f.parse::<f64>().map_err(|_| bad("to is \"top\", \"bottom\" or 0..1"))?.clamp(0.0, 1.0)),
-                None => Step::Scroll(at, num("dx").unwrap_or(0.0) as i32, num("dy").unwrap_or(if o.contains_key("dx") { 0.0 } else { -5.0 }) as i32),
+                None => { let lines = |k, or: f64| num(k).unwrap_or(or).clamp(-1000.0, 1000.0) as i32; Step::Scroll(at, lines("dx", 0.0), lines("dy", if o.contains_key("dx") { 0.0 } else { -5.0 })) }
             }
         } else if let Some(t) = word("wait_for") { Step::WaitFor(t, false, wait(5.0)) }
         else if let Some(t) = word("wait_gone") { Step::WaitFor(t, true, wait(5.0)) }
@@ -124,6 +126,15 @@ mod tests {
         assert_eq!(Step::parse_all(&json!("[{\"key\":\"cmd+s\"}]")).unwrap().len(), 1);
         assert_eq!(combo("ctrl+shift+t"), ("t".into(), Mods { ctrl: true, shift: true, ..Mods::default() }));
         assert_eq!(combo("+").0, "+");
+    }
+
+    #[test]
+    fn absurd_numbers_and_windows_line_ends_do_no_harm() {
+        assert!(matches!(Step::parse(&json!({"wait_for": "x", "timeout": -3})), Ok(Step::WaitFor(_, false, t)) if t == 0.0));
+        assert!(matches!(Step::parse(&json!({"wait_for": "x", "timeout": "nan"})), Ok(Step::WaitFor(_, false, t)) if t == 0.0));
+        assert!(matches!(Step::parse(&json!({"scroll": [1, 2], "dy": -3e10})), Ok(Step::Scroll(_, 0, -1000))));
+        assert!(matches!(Step::parse(&json!({"click": [1e300, 2]})), Ok(Step::Click { on: Ref::At(p), .. }) if p.x == 1e6));
+        assert!(matches!(Step::parse(&json!({"type": "a\r\nb\rc"})), Ok(Step::Type(t, None)) if t == "a\nb\nc"));
     }
 
     #[test]

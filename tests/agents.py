@@ -51,6 +51,20 @@ together(lambda: edits(a, area(sa), "a"), lambda: edits(b, area(sb), "b")); time
 ta, tb = open(one).read(), open(two).read()
 check(ta.split() == ["ONE"] + [f"a{i}" for i in range(6)] and tb.split() == ["TWO"] + [f"b{i}" for i in range(6)], "simultaneous edits and saves stay in their own documents", (ta, tb))
 
+# A window that another agent opens while this one waits is not this one's.
+three = dir + "/three.txt"; open(three, "w").write("THREE\n")
+together(lambda: a.act("CuTextEdit", {"key": "cmd+down"}, {"wait": 1500}, {"type": "mine"}, {"key": "cmd+s"}), lambda: (time.sleep(0.5), b.tool("open", app="CuTextEdit", file=three))); time.sleep(0.4)
+check("mine" in open(one).read() and open(three).read() == "THREE\n", "typing after a wait does not go to a document another agent opened meanwhile", (open(one).read(), open(three).read()))
+b.act("CuTextEdit", {"key": "cmd+w"}); b.tool("state", app="CuTextEdit", window="two.txt")
+
+# Nor is one that comes by itself while it types, as when an app that was just started brings back its old windows.
+four = dir + "/four.txt"; open(four, "w").write("FOUR\n"); words = [f"w{i} " for i in range(40)]
+r, _ = together(lambda: a.act("CuTextEdit", {"click": area(sa)}, *[{"type": w} for w in words]), lambda: (time.sleep(0.5), subprocess.run(["open", "-g", "-a", ROOT + "/build/CuTextEdit.app", four])))
+o = a.act("CuTextEdit", {"click": area(sa)}, {"type": "last"}, {"key": "cmd+s"}); time.sleep(0.4)
+check("".join(words) + "last" in open(one).read() and "w" not in a.tool("state", app="CuTextEdit", window="four.txt")[0].split("TextArea", 1)[-1].splitlines()[0].split("=")[-1], "typing stays in its document when a window appears by itself", (r[0], o, open(one).read()))
+a.act("CuTextEdit", {"window": "four.txt"}, {"key": "cmd+w"}); a.tool("state", app="CuTextEdit", window="one.txt")
+subprocess.run(["open", "-a", "Finder"]); time.sleep(0.5)  # opened from outside cu-core, it may have come to the front
+
 # Three agents in different apps run in parallel; a slow wait of one does not hold up the others.
 tim = {}
 def timed(k, fn): t = time.time(); r = fn(); tim[k] = time.time() - t; return r
@@ -72,7 +86,7 @@ d = json.load(open(LOG)); ta = a.tool("state", app="CuTextEdit", read=area(sa))[
 check(d["name"] == "x" * 60 and ta.count("y") == 300 and "z" not in ta and tb.count("z") == 300 and "y" not in tb, "typing in three windows at once never crosses over", (d["name"], ta[-80:], tb[-80:]))
 
 # Foreground turns: exclusive, and the screen comes back.
-(r1, r2), _ = together(lambda: c.act("CuFixture", {"click": "Load Data"}, {"wait": 300}, foreground=True), lambda: a.act("Calculator", {"key": "escape"}, {"wait": 300}, foreground=True))
+(r1, r2), _ = together(lambda: c.act("CuFixture", {"click": "Load Data"}, {"wait": 500}, foreground=True), lambda: (time.sleep(0.3), a.act("Calculator", {"key": "escape"}, {"wait": 300}, foreground=True))[1])  # the second asks while the first is in front
 time.sleep(0.5); check(not r1[1] and not r2[1] and front(a) == "Finder", "two foreground acts take turns, then Finder is back in front", (r1, r2, front(a)))
 
 # Cancelling and leaving stop work at once.
@@ -82,6 +96,10 @@ check(r["isError"] and "stopped" in r["content"][0]["text"] and time.time() - t 
 c.send("tools/call", {"name": "act", "arguments": {"app": "CuFixture", "steps": [{"wait": 1500}, {"set": "Full name", "value": "too late"}]}}); time.sleep(0.3)
 c.f.close(); c.s.shutdown(socket.SHUT_RDWR); c.s.close(); time.sleep(2)
 check(json.load(open(LOG))["name"] != "too late", "an agent that goes away does not keep acting")
+
+p = subprocess.Popen([ROOT + "/build/cu", "act", "CuFixture", '[{"wait":1500},{"set":"Full name","value":"too late"}]'], env={**os.environ, "CU_SOCK": SOCK}); time.sleep(0.4); p.kill(); p.wait(); time.sleep(2)
+r = subprocess.run([ROOT + "/build/cu", "act", "CuFixture", '[{"set":"Search items","value":"next"}]'], env={**os.environ, "CU_SOCK": SOCK}, capture_output=True, text=True)
+d = json.load(open(LOG)); check(d["name"] != "too late" and d["search"] == "next", "nor does a `cu` command that is interrupted, and the next one works", (r, d["name"], d["search"]))
 
 for agent in (a, b): agent.act("CuTextEdit", {"key": "cmd+s"}, {"wait": 200}, {"key": "cmd+w"})
 a.tool("quit", app="Calculator"); subprocess.run(["pkill", "-x", "CuFixture"])

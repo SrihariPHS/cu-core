@@ -19,7 +19,10 @@ fn sleep(ms: u64) { std::thread::sleep(Duration::from_millis(ms)) }
 pub struct Reply { pub text: String, pub jpeg: Option<Vec<u8>> }
 impl From<String> for Reply { fn from(text: String) -> Self { Reply { text, jpeg: None } } }
 
-struct Memory<E> { screen: Option<Screen<E>>, ids: Ids<E>, window: Option<u64>, shot: Option<(Point, f64)> }
+struct Memory<E> { screen: Option<Screen<E>>, ids: Ids<E>, window: Option<u64>, shot: Option<Shot> }
+/// How the pixels of the last picture map to the screen: its window, its size and the screen's pixels in one of its own.
+#[derive(Clone, Copy)]
+struct Shot { window: u64, w: f64, h: f64, scale: f64 }
 impl<E> Default for Memory<E> { fn default() -> Self { Memory { screen: None, ids: Ids::default(), window: None, shot: None } } }
 
 pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>> }
@@ -190,11 +193,12 @@ impl<P: Platform> Engine<P> {
     /// At most `longest` pixels on its long side. Remembers how its pixels map to the screen, so {click:[x,y]} can
     /// take coordinates read straight off the picture.
     fn picture(&mut self, app: Option<&AppInfo>, longest: f64) -> Res<(Vec<u8>, usize, usize)> {
-        let p = match app { Some(app) => { let (w, _) = self.window(app)?; self.p.capture(Some(&w))? } None => self.p.capture(None)? };
+        let mut window = 0;
+        let p = match app { Some(app) => { let (w, _) = self.window(app)?; window = w.key; self.p.capture(Some(&w))? } None => self.p.capture(None)? };
         if p.w == 0 || p.h == 0 { return Err("nothing to take a picture of".into()); }
         let scale = (longest / p.w.max(p.h) as f64).min(1.0);
         let (w, h, rgb) = shrink(&p, scale);
-        if let Some(app) = app { self.apps.entry(app.pid).or_default().shot = Some((p.origin, 1.0 / scale)); }
+        if let Some(app) = app { self.apps.entry(app.pid).or_default().shot = Some(Shot { window, w: w as f64, h: h as f64, scale: 1.0 / scale }); }
         let mut out = vec![];
         jpeg_encoder::Encoder::new(&mut out, 78).encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
         Ok((out, w, h))
@@ -252,8 +256,11 @@ impl<P: Platform> Engine<P> {
             Ref::At(p) => {
                 // Without a screenshot yet, the pixels are those of the one that would be taken now.
                 if self.apps.get(&act.app.pid).is_none_or(|m| m.shot.is_none()) { self.picture(Some(&act.app.clone()), 1280.0)?; }
-                let (o, s) = self.apps.get(&act.app.pid).and_then(|m| m.shot).unwrap_or((Point::default(), 1.0));
-                return Ok(Target::Spot(Point { x: o.x + p.x * s, y: o.y + p.y * s }));
+                let s = self.apps.get(&act.app.pid).and_then(|m| m.shot).ok_or("take a screenshot first")?;
+                if p.x < 0.0 || p.y < 0.0 || p.x > s.w || p.y > s.h { return Err(format!("[{}, {}] is outside the picture, which is {}x{}", p.x, p.y, s.w, s.h)); }
+                // The window may have moved since the picture, or be gone.
+                let o = self.p.origin(s.window).ok_or("the window in the last picture is gone: take a new screenshot")?;
+                return Ok(Target::Spot(Point { x: o.x + p.x * s.scale, y: o.y + p.y * s.scale }));
             }
             Ref::Name(n) => n.as_str(),
         };
@@ -599,6 +606,8 @@ impl<P: Platform> Engine<P> {
     fn act(&mut self, a: &Value) -> Res<Reply> {
         let steps = Step::parse_all(&a["steps"])?;
         let app = self.launch(arg(a, "app").unwrap_or(""), None)?;
+        // One agent at a time, or the second would take the first one's app for the user's and go back to that.
+        let _turn = if flag(a, "foreground") { Some(self.p.turn("front", 20000).ok_or("another agent is using the foreground; try again, or work in the background")?) } else { None };
         let before_front = if flag(a, "foreground") {
             let front = self.p.front();
             let w = self.window(&app)?.0;

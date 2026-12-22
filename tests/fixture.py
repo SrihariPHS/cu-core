@@ -37,6 +37,7 @@ check(statistics.median(times) < 60, f"read takes {statistics.median(times):.0f}
 ids = dict(re.findall(r'^(e\d+) \w+ "([^"]+)"', out, re.M)); ids = {v: k for k, v in ids.items()}
 o = act({"click": ids["Search items"]}, {"type": "wörld 12"}, {"key": "return"}); d = log()
 check(d["search"] == "wörld 12" and d["name"] == "" and d["status"] == "Searched wörld 12", "click puts the caret in the clicked field, typing goes there", (o, d))
+o = act({"set": "Search items", "value": ""}, {"click": "Search items"}, {"type": "two\r\n"}); d = log(); check(d["search"] == "two" and d["status"] == "Searched two", "a Windows line ending is one Return, not a letter", (o, d))
 o = act({"set": ids["Full name"], "value": "Bob"}, {"set": ids["Full name"], "value": "Alice"}); check(log()["name"] == "Alice", "set replaces a field, its id survives the change", o)
 o = act({"set": "Notes", "value": "one two three"}, {"replace": "Notes", "find": "two", "with": "2"}); check(log()["notes"] == "one 2 three", "replace edits part of a text", o)
 o = act({"set": "I agree", "value": True}, {"set": "I agree", "value": True}); check(log()["agree"] is True, "set a checkbox on (twice: stays on)", o)
@@ -63,6 +64,11 @@ before = len(log()["canvas"]); act({"drag": [400, 120], "to": [500, 180]}); d = 
 check(sum(e["kind"] == "drag" for e in d) >= 8 and abs(d[-1]["x"] - 168) < 3, "drag by pixels", d)
 before = len(log()["canvas"]); act({"click": [450, 150], "mods": "cmd+shift"}); d = log()["canvas"][before:]; check(d and d[-1]["mods"] & 0x120000 == 0x120000, "click with modifier keys held", d)
 act({"scroll": [450, 150], "dy": -5}); check(log()["wheel"] < 0, "scroll", log()["wheel"])
+wheel = log()["wheel"]; o = act({"scroll": [450, 150], "dy": -3e10}, {"wait": 100}); check(not o[1] and log()["wheel"] < wheel, "an absurd number does no harm", o)
+before = len(log()["canvas"]); o = act({"move": [260, 180]}, {"click": [450, 150]}); d = log()["canvas"][before:]; check(any(e["kind"] == "down" and abs(e["x"] - 118) < 3 for e in d), "a pixel is still the same spot after the window moved", (o, d))
+before = len(log()["canvas"]); r = subprocess.run([ROOT + "/build/cu", "act", "CuFixture", '[{"click":[450,150]}]'], env={**os.environ, "CU_SOCK": SOCK}, capture_output=True, text=True); d = log()["canvas"][before:]
+check(any(e["kind"] == "down" and abs(e["x"] - 118) < 3 for e in d), "pixels mean the window's picture even before one was taken", (r.stdout, d))
+o = act({"click": [450, 900]}); check(o[1] and "outside" in o[0], "a pixel outside the window is an error", o)
 
 o = act({"click": "Open Sheet"}, {"wait_for": "Sheet"}); check("Confirm Sheet" in o[0], "wait_for waits for something new, not for the button just pressed", o)
 o = act({"set": "Sheet field", "value": "x"}, {"click": "Confirm Sheet"}, {"wait_for": "Load Data"}); check(not o[1] and o[2] < 2000, f"and still accepts what was there all along ({o[2]:.0f} ms)", o)
@@ -78,5 +84,27 @@ o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0
 o = act({"click": "No Such Button"}, {"click": "Load Data"}); check(o[1] and "1 later step not run" in o[0] and "Load Data" in o[0], "a missing target stops the batch and lists what is there", o)
 o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2500, "wait_for gives up on time", o)
 check(front() == "Finder", "Finder is still in front after everything")
+
+# Difficult apps: the fixture does what the file it opens says.
+def ask(what): p = os.path.join(os.path.dirname(LOG), what); open(p, "w").write(what); return p
+APP = ROOT + "/build/CuFixture.app"
+subprocess.run(["pkill", "-STOP", "-x", "CuFixture"]); o = act({"wait_gone": "Load Data", "timeout": 2}); subprocess.run(["pkill", "-CONT", "-x", "CuFixture"])
+check(o[1] and "is still" in o[0] and "not answering" in o[0], f"an app that is stuck does not count as gone ({o[2]:.0f} ms)", o)
+def fronts(seconds):  # every app that is in front meanwhile
+    seen, stop = [], time.time() + seconds
+    while time.time() < stop:
+        if (now := front()) not in seen[-1:]: seen.append(now)
+        time.sleep(0.02)
+    return seen
+for how in ("running", "starting"):
+    if how == "starting": subprocess.run(["pkill", "-x", "CuFixture"]); time.sleep(0.5)
+    o = tool("open", app=APP, file=ask("activate")); seen = fronts(1)
+    check("Activated" in o[0] and seen == ["Finder"] and o[2] < 5000, f"an app that puts itself in front while {how} is put back ({o[2]:.0f} ms)", (o, seen))
+tool("open", app=APP, file=ask("activate")); o = act({"focus": True}); seen = fronts(1.5); check(seen == ["CuFixture"], "unless an agent asks for the front straight after", (o, seen))
+subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8)
+tool("open", app=APP, file=ask("activate")); subprocess.run(["open", "-a", "Calculator"]); time.sleep(0.5); seen = fronts(1); check(seen == ["Calculator"], "and another app that comes to the front stays there", seen)
+subprocess.run(["pkill", "-x", "Calculator"]); subprocess.run(["open", "-a", "Finder"]); time.sleep(0.5)
+button = re.search(r'^(e\d+) Button "Load Data"', tool("state", app="CuFixture")[0], re.M).group(1)
+o = act({"quit": True}, {"wait": 600}, {"click": button}); check(o[1] and "has quit" in o[0].splitlines()[0], "a click in an app that has quit is not a success", o)
 subprocess.run(["pkill", "-x", "CuFixture"])
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)

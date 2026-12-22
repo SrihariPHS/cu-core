@@ -6,6 +6,7 @@ import QuartzCore
 let changeLock = NSLock()
 var changedAt: [pid_t: CFTimeInterval] = [:]
 var observers: [pid_t: AXObserver] = [:]
+private var subscribing = Set<pid_t>()
 var observerLoop: CFRunLoop?
 
 func lastChange(_ pid: pid_t) -> CFTimeInterval {
@@ -20,8 +21,10 @@ let onChange: AXObserverCallback = { _, _, _, refcon in
 
 /// Subscribe to the app's UI-change notifications once. Returns false if the app does not support them.
 func watch(_ pid: pid_t) -> Bool {
-    sharedLock.lock(); defer { sharedLock.unlock() }
-    if observers[pid] != nil { return true }
+    // A busy app takes its time over this, so it is asked without holding up the agents in other apps.
+    let (known, mine) = sharedLock.withLock { observers[pid] != nil ? (true, false) : (false, subscribing.insert(pid).inserted) }
+    guard mine else { return known }
+    defer { sharedLock.withLock { _ = subscribing.remove(pid) } }
     guard let loop = observerLoop else { return false }
     var observer: AXObserver?
     guard AXObserverCreate(pid, onChange, &observer) == .success, let observer else { return false }
@@ -37,6 +40,6 @@ func watch(_ pid: pid_t) -> Bool {
     guard any else { return false }
     CFRunLoopAddSource(loop, AXObserverGetRunLoopSource(observer), .defaultMode)
     CFRunLoopWakeUp(loop)
-    observers[pid] = observer
+    sharedLock.withLock { observers[pid] = observer }
     return true
 }

@@ -43,7 +43,7 @@ func memory(_ pid: pid_t) -> AppMemory {
 /// A turn that one session holds at a time.
 final class Turn {
     private let condition = NSCondition()
-    private var owner: Session?
+    private var owner: Session?, depth = 0  // its holder may take it again inside: it is free after as many gives
     private var count = 0
     /// Goes up whenever the turn passes to a different session than the one that had it last.
     var handovers: Int { condition.lock(); defer { condition.unlock() }; return count }
@@ -57,14 +57,16 @@ final class Turn {
             if session.isCancelled || Date() > stop { return false }
             condition.wait(until: min(stop, Date().addingTimeInterval(0.1)))
         }
-        owner = session
+        owner = session; depth += 1
         if last !== session { last = session; count += 1 }
         return true
     }
 
     func give(_ session: Session) {
         condition.lock(); defer { condition.unlock() }
-        if owner === session { owner = nil; condition.broadcast() }
+        guard owner === session else { return }
+        depth -= 1
+        if depth == 0 { owner = nil; condition.broadcast() }
     }
 }
 

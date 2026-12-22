@@ -111,6 +111,7 @@ func legacy(_ line: String) -> String {
 /// One client. Reading never waits for a call to finish, so "cancelled" and a dropped connection stop work at once.
 func serve(_ client: Int32, _ number: Int) {
     let session = Session(id: number, name: "agent \(number)")
+    let shell = "shell \(number)"  // a `cu` command: they share a session, but each can be interrupted by itself
     let writeLock = NSLock()
     func send(_ reply: String) {
         writeLock.lock(); defer { writeLock.unlock() }
@@ -123,8 +124,10 @@ func serve(_ client: Int32, _ number: Int) {
     }
     func handle(_ line: String) {
         guard line.hasPrefix("{") else {
-            Session.cli.queue.async { Session.cli.use { send(legacy(line).replacingOccurrences(of: "\n", with: "\u{1e}")) } }
-            return
+            return Session.cli.queue.async {
+                Session.cli.begin(shell); defer { Session.cli.end() }
+                Session.cli.use { send(legacy(line).replacingOccurrences(of: "\n", with: "\u{1e}")) }
+            }
         }
         guard let msg = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else {
             return send(json(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "parse error"]]))
@@ -153,6 +156,7 @@ func serve(_ client: Int32, _ number: Int) {
         scanned = buffer.count
     }
     session.close()
+    Session.cli.cancel(shell)
     // Close the socket only after the last call has let go of it.
-    Session.cli.queue.async { session.queue.async { forgetPresence(session); close(client) } }
+    Session.cli.queue.async { Session.cli.begin(shell); Session.cli.end(); session.queue.async { forgetPresence(session); close(client) } }
 }

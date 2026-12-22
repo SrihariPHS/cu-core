@@ -101,9 +101,10 @@ impl X {
     }
 
     /// The window with the user's keyboard. Not what the window manager says: it also counts windows agents type in.
-    pub fn active(&self) -> u32 {
+    pub fn active(&self) -> u32 { self.window_of(self.keyboard_at()) }
+    /// The app's window that has or is `w`; 0 for nothing, the desktop and the window manager's own hidden windows.
+    pub fn window_of(&self, mut w: u32) -> u32 {
         let managed = self.words(self.root, self.atoms._NET_CLIENT_LIST);
-        let mut w = self.keyboard_at();
         // Toolkits put the focus on a helper window inside their own.
         while w > 1 && w != self.root {
             if managed.contains(&w) { return w; }
@@ -177,6 +178,11 @@ impl X {
         let r = self.pixels(if named { pixmap } else { top }, g.width, g.height, g.depth, origin);
         if named { let _ = self.c.free_pixmap(pixmap); }
         r.map_err(|_| "this window cannot be photographed (it may be minimized)".into())
+    }
+
+    pub fn origin(&self, w: u32) -> Option<Point> {
+        let g = self.c.get_geometry(self.top(w)).ok()?.reply().ok()?;
+        Some(Point { x: g.x as f64 + g.border_width as f64, y: g.y as f64 + g.border_width as f64 })
     }
 
     fn pixels(&self, d: u32, w: u16, h: u16, depth: u8, origin: Point) -> Res<Picture> {

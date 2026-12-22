@@ -127,7 +127,8 @@ static int reconnect(int old) {
 
 struct lines { char *data; size_t len, cap; };
 
-// Append what was read and pass on whole lines, noting which requests are open.
+// Append what was read and pass on whole lines, noting which requests are open. Returns where to send from now on:
+// a daemon that went away is replaced, and what it had not been sent yet goes to the new one. -1 if there is nobody.
 static int forward(struct lines *l, const char *buf, size_t n, int to, int sent) {
     if (l->len + n > l->cap) { l->cap = (l->len + n) * 2; l->data = realloc(l->data, l->cap); }
     memcpy(l->data + l->len, buf, n);
@@ -136,11 +137,11 @@ static int forward(struct lines *l, const char *buf, size_t n, int to, int sent)
     for (size_t i = l->len - n; i < l->len; i++) {
         if (l->data[i] != '\n') continue;
         track(l->data + start, i - start, sent);
-        if (write_all(to, l->data + start, i + 1 - start) < 0) { memmove(l->data, l->data + start, l->len -= start); return -1; }
+        if (write_all(to, l->data + start, i + 1 - start) < 0 && (!sent || (to = reconnect(to)) < 0)) return -1;
         start = i + 1;
     }
     memmove(l->data, l->data + start, l->len -= start);
-    return 0;
+    return to;
 }
 
 static int pipe_mcp(int sock) {
@@ -158,10 +159,7 @@ static int pipe_mcp(int sock) {
         if (fds[0].revents) {
             ssize_t n = read(0, buf, 1 << 16);
             if (n <= 0) return 0;
-            if (forward(&in, buf, (size_t)n, sock, 1) < 0) {
-                in.len = 0;
-                if ((sock = reconnect(sock)) < 0) return 1;
-            }
+            if ((sock = forward(&in, buf, (size_t)n, sock, 1)) < 0) return 1;
         }
     }
 }

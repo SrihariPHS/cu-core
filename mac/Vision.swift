@@ -103,17 +103,16 @@ func picture(_ pid: pid_t?, longest: CGFloat = 1280) throws -> Picture {
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
     guard let scaled = ctx.makeImage(),
           let data = NSBitmapImageRep(cgImage: scaled).representation(using: .jpeg, properties: [.compressionFactor: 0.75]) else { throw CUError("cannot encode picture") }
-    if let pid { memory(pid).shotScale = (origin, 1 / scale) } else { screenScale = 1 / scale }
+    if let pid { memory(pid).shotScale = (id ?? 0, origin, 1 / scale) }
     return Picture(jpeg: data, width: w, height: h)
 }
-var screenScale: CGFloat = 1
 private func pictureScale(_ points: CGSize, _ longest: CGFloat = 1280) -> CGFloat { min(1, longest / max(points.width, points.height, 1)) }
 
 /// Places on screen as pixels of the window's picture, whether or not one was taken yet: the same [x,y] that act takes.
 func pixels(_ pid: pid_t) -> ((CGRect) -> CGRect)? {
     let mem = memory(pid)
     guard let win = windowInfo(pid), !win.parked else { return nil }
-    if mem.shotScale?.origin != win.bounds.origin { mem.shotScale = (win.bounds.origin, 1 / pictureScale(win.bounds.size)) }
+    if mem.shotScale?.window != win.id || mem.shotScale?.origin != win.bounds.origin { mem.shotScale = (win.id, win.bounds.origin, 1 / pictureScale(win.bounds.size)) }
     guard let s = mem.shotScale else { return nil }
     return { CGRect(x: ($0.minX - s.origin.x) / s.perPixel, y: ($0.minY - s.origin.y) / s.perPixel, width: $0.width / s.perPixel, height: $0.height / s.perPixel) }
 }

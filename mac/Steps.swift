@@ -2,12 +2,15 @@
 import ApplicationServices
 import Foundation
 
+/// No screen, count or time needs more, and turning a larger one into an Int would end the daemon for everybody.
+private func sane(_ n: Double) -> Double { n.isNaN ? 0 : min(1e6, max(-1e6, n)) }
+
 /// Where to act: an id or label from the screen, or a pixel of the last picture.
 enum Ref: CustomStringConvertible {
     case name(String), point(CGPoint)
     init?(_ v: Any?) {
         if let s = v as? String, !s.isEmpty { self = .name(s) }
-        else if let xy = v as? [NSNumber], xy.count == 2 { self = .point(CGPoint(x: xy[0].doubleValue, y: xy[1].doubleValue)) }
+        else if let xy = v as? [NSNumber], xy.count == 2 { self = .point(CGPoint(x: sane(xy[0].doubleValue), y: sane(xy[1].doubleValue))) }
         else { return nil }
     }
     var description: String {
@@ -41,11 +44,11 @@ enum Step {
     init(_ s: [String: Any]) throws {
         func fail(_ m: String) -> CUError { CUError("bad step \(json(s)): \(m)") }
         func ref(_ k: String) throws -> Ref { guard let r = Ref(s[k]) else { throw fail("\"\(k)\" takes an id, a label or [x,y]") }; return r }
-        func number(_ k: String) -> Double? { (s[k] as? NSNumber)?.doubleValue ?? (s[k] as? String).flatMap(Double.init) }
+        func number(_ k: String) -> Double? { ((s[k] as? NSNumber)?.doubleValue ?? (s[k] as? String).flatMap(Double.init)).map(sane) }
         func string(_ k: String) -> String? { s[k] as? String ?? (s[k] as? NSNumber)?.stringValue }
         let mods = parseCombo((string("mods") ?? "") + "+").flags
         let given = number("timeout") ?? 5
-        let seconds = min(25, given > 60 ? given / 1000 : given)  // agents send both seconds and milliseconds
+        let seconds = min(25, max(0, given > 60 ? given / 1000 : given))  // agents send both seconds and milliseconds
         let times = min(100, max(1, Int(number("times") ?? 1)))
         if s["click"] != nil {
             let count = min(3, max(1, Int(number("count") ?? 1)))
@@ -101,6 +104,21 @@ enum Step {
     var mayOnlyShowInPixels: Bool {
         switch self {
         case .drag, .hover, .scroll, .click(.point, _, _, _, _): return true
+        default: return false
+        }
+    }
+
+    /// Steps that make sense after the app has quit.
+    var worksWithoutApp: Bool {
+        switch self { case .wait, .app, .waitFor(_, gone: true, _), .expect(_, _, gone: true, _): return true; default: return false }
+    }
+
+    /// Steps that only change or move about in a text: a window that appears after them is not their doing.
+    var staysInWindow: Bool {
+        switch self {
+        case .replace, .hover, .scroll, .scrollTo, .move, .size: return true
+        case .type(let s, _): return !s.contains(where: \.isNewline)
+        case .key(let k, _): return ["left", "right", "up", "down", "home", "end", "pageup", "pagedown"].contains(parseCombo(k).key)
         default: return false
         }
     }

@@ -45,6 +45,14 @@ check(not wrong, f"4 agents shared one app without mixing their text (20 acts in
 
 typing = False; user.join(); time.sleep(0.2)
 check(read(USER)["text"] == "u" * typed, f"the user's {typed} keys all arrived", (typed, read(USER)["text"]))
+wrong = []
+for i in range(6):
+    together([lambda a=a, n=n: a.act(n, {"set": "Full name", "value": f"front {i}"}, {"wait": 150}, foreground=True) for a, n in zip(agents[:3], names)]); now = sh("xdotool", "getactivewindow", "getwindowname")
+    if "TheUser" not in now or any(read(f"{d}/{n}")["name"] != f"front {i}" for n in names[:3]): wrong.append((i, now))
+check(not wrong, "3 agents that all want the front take turns, and the user's window is back after", wrong)
 agents[0].p.kill(); agents[0].p.wait(); b = Agent(); o = b.act("Alpha", {"click": "Search items"}, {"key": "ctrl+a"}, {"type": "after"}, {"expect": "Search items", "value": "after"})
 check(not o[1] and f"cu {agents[0].p.pid} " not in sh("xinput", "list"), "an agent that is killed blocks nobody and its pointer is cleaned up", (o, sh("xinput", "list")))
+c = Agent()
+for steps in ([{"wait": 1000}], [{"set": "Full name", "value": "too late"}]): c.send("tools/call", name="act", arguments={"app": "Bravo", "steps": steps})
+time.sleep(0.3); c.p.stdin.close(); c.p.wait(5); time.sleep(0.3); check(read(f"{d}/Bravo")["name"] != "too late", "a call still waiting when its agent leaves is not begun", read(f"{d}/Bravo")["name"])
 [a.close() for a in agents[1:] + [b]]; [p.kill() for p in apps]; done()

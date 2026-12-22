@@ -195,7 +195,7 @@ fn settle(pid: u32, ms: u64) {
 // ---- taking turns
 
 /// A named mutex: it frees itself if its owner dies.
-struct Turn(HANDLE);
+pub struct Turn(HANDLE);
 impl Turn {
     fn take(name: &str, ms: u64) -> Option<Turn> {
         unsafe {
@@ -238,8 +238,8 @@ impl Guard {
                         let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
                         let user = HWND(s.user as *mut _);
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
-                            to_front(user);
-                            unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); }
+                            // Unless another agent was asked to work in front just now: it gives the front back itself.
+                            if Turn::take("front", 0).is_some() { to_front(user); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
                         } else { s.user = now.0 as isize; }
                     }
                 }
@@ -557,6 +557,7 @@ fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.co
 #[allow(non_upper_case_globals)]
 impl Platform for Windows {
     type El = El;
+    type Turn = Turn;
 
     fn apps(&mut self) -> Res<Vec<AppInfo>> {
         let front = app_pid(unsafe { GetForegroundWindow() });
@@ -937,6 +938,7 @@ impl Platform for Windows {
         Ok(())
     }
 
+    fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).map(key_of) }
     fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
@@ -959,6 +961,8 @@ impl Platform for Windows {
         for t in tops().iter().rev().filter(|t| t.popup && t.pid == pid && t.h != h) { if let Ok(m) = window_photo(t.h) { p.paste(&m); } }
         Ok(p)
     }
+
+    fn origin(&mut self, key: u64) -> Option<Point> { let h = window_of(key); unsafe { IsWindow(Some(h)).as_bool() }.then(|| { let r = frame(h); Point { x: r.x, y: r.y } }) }
 
     fn read_picture(&mut self, p: &Picture) -> Res<Vec<(String, Rect)>> { e(recognize(p), "reading text from the picture failed (is a language with text recognition installed?)") }
 

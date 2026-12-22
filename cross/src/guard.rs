@@ -29,7 +29,7 @@ impl Guard {
         let armed = s.armed();
         if !armed {
             // Nobody has it just after the last watch: the dialog that act closed took it along. It is still the user's window's.
-            let lost = !x.shown(user) && s.until.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) && x.shown(s.user);
+            let lost = nobodys(x, user) && s.until.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) && x.shown(s.user);
             if !lost { s.user = user; }
             s.known = known;
             s.since = uptime();
@@ -62,9 +62,15 @@ fn users_own(pid: u32, app: u32, since: f64) -> bool {
     !marked && (app == 0 || parent != app)
 }
 
+/// When a dialog closes, the keyboard may end up on nothing, on a window that is gone, or on a hidden one of the window manager.
+/// Asked about one reading of who has it: it may be somewhere else a moment later.
+fn nobodys(x: &X, keyboard: u32) -> bool { keyboard <= 1 || !x.shown(keyboard) || (x.window_of(keyboard) == 0 && x.pid(keyboard) == 0) }
+
+/// Another agent was asked to work in front just now, and gives the front back itself.
+fn lent() -> bool { crate::linux::lock(&crate::linux::on_this_screen("front"), 0).is_none() }
+
 fn watch(x: &X, shared: &(Mutex<State>, Condvar)) {
     let mut acted = Instant::now();
-    let mut since: Option<Instant> = None;
     loop {
         {
             let mut s = shared.0.lock().unwrap();
@@ -72,19 +78,15 @@ fn watch(x: &X, shared: &(Mutex<State>, Condvar)) {
             if s.quit { return; }
             if x.user_acted() { acted = Instant::now(); }
             let now = x.keyboard_at();
-            // When a dialog closes, the keyboard may end up on nothing, on a window that is gone, or on a hidden one.
-            let nobody = now != s.user && (now <= 1 || !x.shown(now) || x.active() == 0);
-            if !nobody { since = None; }
             let by_user = acted.elapsed() <= Duration::from_millis(400);
             let had = s.user > 1 && x.shown(s.user);
-            if nobody {
-                // It may be on its way to another window: only step in if it stays there.
-                if by_user { s.user = now; } else if had && since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(12) { x.give_back(s.user, now, false); since = None; }
+            if now != s.user && nobodys(x, now) {
+                if by_user { s.user = now; } else if had && !lent() { x.give_back(s.user, now, false); }
             } else if now != s.user {
                 let pid = x.pid(now);
                 let new = !s.known.contains(&x.top(now));
                 let agents = (s.pid != 0 && pid == s.pid) || (new && !users_own(pid, s.pid, s.since));
-                if had && agents && !by_user { x.give_back(s.user, now, new); } else { s.user = now; }
+                if !had || !agents || by_user { s.user = now; } else if !lent() { x.give_back(s.user, now, new); }
             }
         }
         std::thread::sleep(Duration::from_millis(2));

@@ -90,6 +90,7 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 ## Background, foreground, many agents
 
 - **Background is the default.** The app never comes to the front and the user's keys keep going to their own window.
+  On macOS an app that puts itself in front while it is being opened is sent back at once, unless you went to it yourself.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
   own; on Windows input is posted to the window it is meant for.
 - **`foreground: true`** brings the app up for one act and gives the screen back, for the rare app that insists.
@@ -123,9 +124,9 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
 | Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window never loses the front. WPF, WinUI and browsers have not been tried yet |
 
-Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. Known fault on Linux: in 1 of 24
-runs of the GTK 3 test the user's window lost the keyboard when an app's dialog closed and did not get it back by itself, and in
-1 more a single key was lost. `cu --space` avoids it: the agent then has a screen of its own. The macOS Save
+Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an
+app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).
+`cu --space` avoids both: the agent then has a screen of its own. The macOS Save
 panel accepts its Save button only in front, so the app comes up for about a second there. Stage Manager keeps only a thumbnail of
 windows it has parked, so those can be read and used but not photographed.
 

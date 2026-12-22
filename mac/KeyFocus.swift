@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 
 // MARK: - Focus without raise (SkyLight window-server records, as used by yabai)
 // Tells an app one of its windows is now key, without activating the app or moving any window:
@@ -86,9 +87,64 @@ func frontPid() -> pid_t? {
 }
 func isFront(_ pid: pid_t) -> Bool { frontPid() == pid }
 
+/// An app that was asked to open behind the others can still put itself in front, as it starts or when its document is
+/// ready. For a few seconds this gives the front back to whoever had it, unless the user went there (a click, cmd+tab) or
+/// an agent asked for it.
+final class FrontGuard {
+    private let lock = NSLock()
+    private var watched: [String: CFTimeInterval] = [:]  // the apps being opened, by path, and until when
+    private var user: pid_t?                             // had the front last, not counting those
+    private var since = CFTimeInterval(0), command = CFTimeInterval(0), returned = CFTimeInterval(0)
+    private var running = false
+
+    private func path(_ url: URL?) -> String? { url?.resolvingSymlinksInPath().path }
+    private func path(_ pid: pid_t) -> String? { path(NSRunningApplication(processIdentifier: pid)?.bundleURL) }
+
+    /// Called before the app is opened, and once more when it is: from then on `seconds` are enough.
+    func keepBehind(_ app: URL, _ seconds: Double, start: Bool) {
+        guard let app = path(app) else { return }
+        lock.lock(); defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        guard start else { if watched[app] != nil { watched[app] = now + seconds }; return }
+        let front = frontPid()
+        guard front.flatMap(path) != app else { return }
+        watched[app] = now + seconds
+        if running { return }
+        running = true; user = front; since = now; command = 0
+        Thread.detachNewThread { while self.look() { Thread.sleep(forTimeInterval: 0.015) } }
+    }
+
+    /// An agent wants this app in front, whatever was opened a moment ago.
+    func allow(_ pid: pid_t) {
+        lock.lock()
+        if let p = path(pid) { watched[p] = nil }
+        let moving = CACurrentMediaTime() - returned < 0.3  // the front may just be on its way back
+        lock.unlock()
+        if moving { Thread.sleep(forTimeInterval: 0.3) }
+    }
+
+    private func look() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        watched = watched.filter { $0.value > now }
+        guard !watched.isEmpty else { running = false; return false }
+        if CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) { command = now }
+        guard let front = frontPid(), front != user, let its = path(front), now - returned > 0.06 else { return true }
+        guard let opened = watched.keys.first(where: { its == $0 || its.hasPrefix($0 + "/") }) else { user = front; since = now; return true }
+        let clicked = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < now - since
+        if clicked || now - command < 1 { watched[opened] = nil; return true }
+        guard let user, NSRunningApplication(processIdentifier: user)?.isTerminated == false else { watched[opened] = nil; return true }
+        _ = setAttr(appElement(user), kAXFrontmostAttribute, kCFBooleanTrue)
+        returned = CACurrentMediaTime()
+        return true
+    }
+}
+let frontGuard = FrontGuard()
+
 /// Only for the explicit {focus:true} step: cu-core otherwise never takes the screen.
 func bringToFront(_ app: NSRunningApplication) -> Bool {
     let pid = app.processIdentifier
+    frontGuard.allow(pid)
     func up() -> Bool { isFront(pid) && windowInfo(pid)?.parked != true }
     if up() { return true }
     // macOS 14+ ignores activate() from a background process; asking through accessibility works.
@@ -105,9 +161,10 @@ func bringToFront(_ app: NSRunningApplication) -> Bool {
 /// Run `body` with the app in front, one agent at a time, then give the screen back, unless the user has moved
 /// on to something else meanwhile.
 func inFront<T>(_ app: NSRunningApplication, within seconds: Double = 20, _ body: () throws -> T) throws -> T {
-    let session = Session.current, pid = app.processIdentifier, before = frontPid()
+    let session = Session.current, pid = app.processIdentifier
     guard frontTurn.take(session, within: seconds) else { throw CUError("another agent is using the foreground; try again, or work in the background") }
     defer { frontTurn.give(session) }
+    let before = frontPid()  // only now: while waiting it was the other agent's app
     guard bringToFront(app) else { throw CUError("macOS did not bring \(app.localizedName ?? "the app") to the front") }
     defer {
         if let before, before != pid, isFront(pid), let previous = NSRunningApplication(processIdentifier: before), !previous.isTerminated { _ = bringToFront(previous) }

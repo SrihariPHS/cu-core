@@ -24,4 +24,10 @@ ask("abc"); f.readline(); server.close(); server = listen(); f.close(); conn.clo
 r = json.loads(p.stdout.readline()); assert r["id"] == "abc" and r["result"]["isError"]; print("ok   daemon restart in mid-call is reported")
 conn = server.accept()[0]; f = conn.makefile("rw"); ask(3); answer(f)
 assert json.loads(p.stdout.readline())["id"] == 3; print("ok   next call goes to the new daemon")
+# The daemon goes while a long call is still being sent, with another right behind it: that one must not be lost.
+def both(): p.stdin.write("".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"t": t}}) + "\n" for i, t in ((4, "x" * 600000), (5, "xy")))); p.stdin.flush()
+threading.Thread(target=both).start(); time.sleep(0.4); server.close(); server = listen(); f.close(); conn.close()
+r = json.loads(p.stdout.readline()); assert r["id"] == 4 and r["result"]["isError"], r
+conn = server.accept()[0]; conn.settimeout(3); f = conn.makefile("rw"); answer(f)
+assert json.loads(p.stdout.readline()) == {"jsonrpc": "2.0", "id": 5, "result": 2}; print("ok   a call behind the one that failed goes to the new daemon")
 p.stdin.close(); assert p.wait(3) == 0; print("ok   exits when the client leaves")

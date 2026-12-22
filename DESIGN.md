@@ -21,6 +21,8 @@ One daemon holds the permissions and the warm state; `cu` is a small C client th
 - `Snapshot.swift` reads a level of the tree at a time with several requests in flight; the app answers them in one go.
 - `KeyFocus.swift` makes a window key without raising it, with the window-server records yabai found. The user's app is told
   nothing, so it keeps the keyboard.
+- macOS cannot stop an app from putting itself in front as it starts, so `FrontGuard` watches for a few seconds after `open` and
+  gives the front back, unless the user clicked or used cmd+tab, or an agent asked for the front.
 - `Sessions.swift`: one session per connection, with its own window per app. Agents take turns in an app; a turn is given up while
   waiting. Before any key, the caret must be in this agent's own window, or nothing is typed.
 - Save and Open panels of sandboxed apps belong to another process. Keys for them go to whoever really owns the window.

@@ -66,6 +66,8 @@ n = len(log()["canvas"]); o = act({"double_click": at(100, 100)}); c = log()["ca
 n = len(log()["canvas"]); act({"right_click": at(100, 100)}); c = log()["canvas"][n:]; check(any(e["button"] == 3 for e in c), "right-click by pixel", c)
 n = len(log()["canvas"]); act({"drag": at(50, 60), "to": at(150, 120)}); c = log()["canvas"][n:]; check(sum(e["kind"] == "move" and e["state"] & 256 for e in c) >= 8 and c[-1]["kind"] == "up" and abs(c[-1]["x"] - c[0]["x"] - 100) < 5, "drag by pixels", c)
 n = len(log()["canvas"]); act({"click": at(100, 100), "mods": "ctrl+shift"}); c = [e for e in log()["canvas"][n:] if e["kind"] == "down"]; check(c and c[0]["state"] & 5 == 5, "click with modifier keys held", c)
+n = len(log()["canvas"]); x = c[0]["x"]; o = act({"move": [60, 70]}, {"wait": 200}, {"click": at(100, 100)}); c = [e for e in log()["canvas"][n:] if e["kind"] == "down"]; check(c and abs(c[0]["x"] - x) < 3, "a pixel is still the same spot after the window moved", (o, x, c))
+o = act({"click": [50, 5000]}); check(o[1] and "outside" in o[0], "a pixel outside the picture is an error", o)
 act({"scroll": at(100, 100), "dy": -5}); check(log()["wheel"] == -5, "scroll", log()["wheel"])
 
 o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0], "a misspelt step is refused before anything runs", o)

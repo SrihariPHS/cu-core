@@ -24,6 +24,7 @@ struct Entry {
 final class Snapshot {
     var entries: [Entry] = []
     var partial = false        // the app was too slow to read in time
+    var unanswered = false     // the app did not answer at all: nothing here says what is on screen
     var busy = false           // a spinner, or a page still loading
     var hasWebContent = false
     var narrowed = false       // read while searching a table: its rows are the hits, not what is in view
@@ -42,7 +43,7 @@ final class AppMemory {
     var nextId = 0
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
-    var shotScale: (origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
+    var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }
 
 let skipRoles: Set<String> = ["ScrollBar", "ValueIndicator", "MenuBar", "Splitter", "GrowArea", "Ruler", "RulerMarker"]
@@ -265,6 +266,13 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     snap.takenAt = CACurrentMediaTime()
     snap.narrowed = options.search != nil
     let deadline = snap.takenAt + options.budget
+    // An app that is stuck would let every question below run into its time limit. What was on screen before still counts.
+    var list: CFTypeRef?
+    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .cannotComplete {
+        snap.partial = true; snap.busy = true; snap.unanswered = true
+        snap.entries = [Entry(id: nil, text: "(the app is not answering)")]
+        return snap
+    }
     let focused = attrElement(app, kAXFocusedUIElementAttribute)
     var lastLabel = "", windowTitle = ""
 
@@ -384,12 +392,13 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func walk(_ element: AXUIElement) {
         let root = Node(element)
         if !fetch(root, options, deadline) { snap.partial = true }
+        if root.values.isEmpty { snap.unanswered = true }
         show(root)
     }
 
     // Main window first: helper windows (e.g. Writing Tools) must not come first.
     let main = attrElement(app, kAXMainWindowAttribute)
-    var allWindows = attrList(app, kAXWindowsAttribute).sorted { a, b in same(a, main) && !same(b, main) }
+    var allWindows = ((list as? [AXUIElement]) ?? []).sorted { a, b in same(a, main) && !same(b, main) }
     // By default read only the window the user/agent is working in plus any dialogs: far fewer
     // tokens and AX calls than every window. Others are named so the agent can ask for them.
     let focusedWindow = attrElement(app, kAXFocusedWindowAttribute)
@@ -517,6 +526,8 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         var byText: [String: [String]] = [:]
         for old in mem.latest?.entries ?? [] { if let id = old.id, !claimed.contains(id) { byText[old.text, default: []].append(id) } }
         if mem.targets.count > 20000 { mem.idOf = [:]; mem.targets = [:] }
+        // An app that rebuilds its elements adds new keys for the same ids on every read.
+        if mem.idOf.count > 20000 { mem.idOf = mem.idOf.filter { claimed.contains($0.value) } }
         for i in pending {
             let id: String
             if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }

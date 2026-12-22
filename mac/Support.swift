@@ -9,7 +9,7 @@ struct CUError: Error, CustomStringConvertible {
 }
 
 func json(_ object: Any) -> String {
-    let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+    let data = (try? JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes)) ?? Data("{}".utf8)
     return String(decoding: data, as: UTF8.self)
 }
 

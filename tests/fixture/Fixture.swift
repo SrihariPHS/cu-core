@@ -101,9 +101,27 @@ struct Main: View {
     }
 }
 
+/// What older apps still do. Unlike NSApp.activate, macOS does not refuse it from behind.
+func takeFront() {
+    typealias Call = @convention(c) (UnsafeMutableRawPointer) -> Int32
+    let this = UnsafeMutableRawPointer(bitPattern: -2); var psn = [UInt32](repeating: 0, count: 2)
+    guard let current = dlsym(this, "GetCurrentProcess"), let front = dlsym(this, "SetFrontProcess") else { return }
+    _ = unsafeBitCast(current, to: Call.self)(&psn)
+    _ = unsafeBitCast(front, to: Call.self)(&psn)
+}
+
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) { model.save() }
     func applicationDidBecomeActive(_ n: Notification) { model.activations += 1 }
+    /// A file that says "activate" makes the app behave like a difficult one.
+    func application(_ app: NSApplication, open urls: [URL]) {
+        for url in urls {
+            switch (try? String(contentsOf: url, encoding: .utf8)) ?? "" {
+            case "activate": takeFront(); model.status = "Activated"
+            default: model.status = "Opened \(url.lastPathComponent)"
+            }
+        }
+    }
 }
 @main struct FixtureApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var d

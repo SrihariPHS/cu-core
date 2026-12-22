@@ -87,7 +87,8 @@ func keyTarget(_ pid: pid_t) -> (pid: pid_t, window: UInt32) {
     if let hit = foreignOwner(focused) { return hit }
     // A sheet on top of the panel ("Go to folder") does not say which window it is in: ask its neighbours, then the panel under it.
     var node = attrElement(focused, kAXParentAttribute)
-    while let n = node, roleOf(n) != "Window", roleOf(n) != "Application" {
+    for _ in 0..<60 {
+        guard let n = node, !["Window", "Application"].contains(roleOf(n)) else { break }
         if roleOf(n) == "Sheet" {
             for child in attrList(n, kAXChildrenAttribute).prefix(12) { if let hit = foreignOwner(child) { return hit } }
         }
@@ -130,8 +131,12 @@ func insertText(_ string: String, into e: AXUIElement) -> Bool {
 /// to see typing). Documents and long texts are inserted instead: exact, with no autocorrect or capitalizing.
 func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
     if let f = focusedElement(pid), !keys || string.count > 200 || (roleOf(f) == "TextArea" && !isChromium(pid)) {
-        let before = attrString(f, kAXValueAttribute)
-        if insertText(string, into: f), attrString(f, kAXValueAttribute) != before { return }
+        // The same text over itself changes nothing, and some apps take a moment: neither is a reason to type it again.
+        let before = attrString(f, kAXValueAttribute), picked = attrString(f, kAXSelectedTextAttribute)
+        if insertText(string, into: f) {
+            if picked == string { return }
+            for i in 0..<12 { if i > 0 { Thread.sleep(forTimeInterval: 0.02) }; if attrString(f, kAXValueAttribute) != before { return } }
+        }
     }
     typeKeys(string, pid)
 }
@@ -139,7 +144,7 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
 func typeKeys(_ string: String, _ pid: pid_t) {
     let to = keyTarget(pid)
     for (i, ch) in string.enumerated() {
-        if ch == "\n" { postKey(36, [], to, chars: "\r") }
+        if ch.isNewline { postKey(36, [], to, chars: "\r") }
         else if ch == "\t" { postKey(48, [], to, chars: "\t") }
         else { postKey(0, [], to, chars: String(ch)) }
         if i % 40 == 39 { Thread.sleep(forTimeInterval: 0.004) }  // let the app's event queue drain

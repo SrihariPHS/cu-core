@@ -66,6 +66,7 @@ impl Picture {
 
 pub trait Platform {
     type El: Clone + Eq + Hash + Debug;
+    type Turn;
 
     fn apps(&mut self) -> Res<Vec<AppInfo>>;
     /// Start an app, or open a file or url in it. Must not take the front.
@@ -105,6 +106,8 @@ pub trait Platform {
     fn key(&mut self, w: &Window<Self::El>, key: &str, mods: Mods) -> Res<()>;
     fn type_text(&mut self, w: &Window<Self::El>, text: &str) -> Res<()>;
 
+    /// Something only one agent on this computer has at a time, until it is dropped or its process ends.
+    fn turn(&self, name: &str, ms: u64) -> Option<Self::Turn>;
     fn front(&mut self) -> Option<u64>;
     fn bring_to_front(&mut self, key: u64) -> bool;
     fn close(&mut self, w: &Window<Self::El>) -> bool;
@@ -112,6 +115,8 @@ pub trait Platform {
 
     /// Picture of a window, covered or not; None is the whole screen.
     fn capture(&mut self, w: Option<&Window<Self::El>>) -> Res<Picture>;
+    /// Where the first pixel of that picture would be now; None if the window is gone.
+    fn origin(&mut self, key: u64) -> Option<Point>;
     fn read_picture(&mut self, _p: &Picture) -> Res<Vec<(String, Rect)>> { Err("text recognition is not available here".into()) }
     /// Why an app shows no elements, and what to do about it, if known.
     fn hint(&mut self, _app: &AppInfo) -> Option<String> { None }

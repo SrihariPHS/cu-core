@@ -17,7 +17,7 @@ mod tidy;
 use engine::{Engine, Reply, STOP};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 #[cfg(target_os = "linux")] fn platform() -> platform::Res<linux::Linux> { linux::Linux::new() }
@@ -103,6 +103,8 @@ fn mcp() {
     let (send, receive) = mpsc::channel::<Value>();
     let running = Arc::new(Mutex::new((Value::Null, Vec::<Value>::new()))); // the call in progress, and ones cancelled before they began
     let seen = running.clone();
+    let gone = Arc::new(AtomicBool::new(false)); // the client: calls it left behind are not begun
+    let left = gone.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -117,6 +119,8 @@ fn mcp() {
                 Err(_) => write_line(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
             }
         }
+        let _r = seen.lock().unwrap();
+        left.store(true, Ordering::Relaxed);
         STOP.store(true, Ordering::Relaxed);
     });
     let mut worker = Worker { engine: None };
@@ -124,6 +128,7 @@ fn mcp() {
         {
             let mut r = running.lock().unwrap();
             if let Some(i) = r.1.iter().position(|c| *c == m["id"] && !c.is_null()) { r.1.remove(i); continue; }
+            if gone.load(Ordering::Relaxed) && m["method"] == "tools/call" { continue; }
             r.0 = m["id"].clone();
             STOP.store(false, Ordering::Relaxed);
         }

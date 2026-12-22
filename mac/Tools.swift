@@ -166,7 +166,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         }
     }
     var shot: Picture?
-    if wantsPicture { do { shot = try picture(pid, longest: 1024) } catch { out += "\n(no picture: \(error))" } }
+    if wantsPicture { do { shot = try withTurn(pid) { try picture(pid, longest: 1024) } } catch { out += "\n(no picture: \(error))" } }
     if !failure.isEmpty { throw CUError(out) }
     return Reply(text: out, picture: shot)
 }
@@ -194,8 +194,15 @@ func findApp(_ name: String) -> URL? {
 func launch(_ name: String, _ document: String?) throws -> NSRunningApplication {
     guard !name.isEmpty else { throw CUError("which app? pass app (name, bundle id or pid)") }
     let running = runningApp(name)
-    if let running, document == nil, !attrList(appElement(running.processIdentifier), kAXWindowsAttribute).isEmpty || running.activationPolicy != .regular { return running }
+    if let running, document == nil {
+        // Only an app that says it has no window is asked for one: one that is too busy to say may have many.
+        var windows: CFTypeRef?
+        let answer = AXUIElementCopyAttributeValue(appElement(running.processIdentifier), kAXWindowsAttribute as CFString, &windows)
+        if answer == .cannotComplete || (windows as? [AXUIElement])?.isEmpty == false || running.activationPolicy != .regular { return running }
+    }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
+    frontGuard.keepBehind(url, 20, start: true)
+    defer { frontGuard.keepBehind(url, 4, start: false) }
     let config = NSWorkspace.OpenConfiguration()
     config.activates = false
     let done = DispatchSemaphore(value: 0)
@@ -216,7 +223,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
     _ = done.wait(timeout: .now() + 10)
     if let failure { throw CUError("could not open: \(failure.localizedDescription)") }
     guard let app = app ?? runningApp(name) else { throw CUError("\(name) did not start") }
-    appCache[name] = app
+    sharedLock.withLock { appCache[name] = app }
     let stop = Date().addingTimeInterval(running == nil ? 6 : 1.5)
     while Date() < stop, attrList(appElement(app.processIdentifier), kAXWindowsAttribute).isEmpty { Thread.sleep(forTimeInterval: 0.03) }
     return app
@@ -224,8 +231,17 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
 
 func openApp(_ args: [String: Any]) throws -> Reply {
     let document = (args["file"] as? String) ?? (args["url"] as? String)
-    let app = try launch(args["app"] as? String ?? "", document)
-    let pid = app.processIdentifier
+    let name = args["app"] as? String ?? ""
+    // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
+    // take this one for it, and type there.
+    let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document) } } else { try open(name, document) }
+    var reply = try state(["app": "\(app.processIdentifier)"])
+    reply.text = note + reply.text
+    return reply
+}
+
+private func open(_ app: String, _ document: String?) throws -> (NSRunningApplication, note: String) {
+    let app = try launch(app, document), pid = app.processIdentifier
     if let document {
         // The document's own window becomes this agent's, even if the app was busy with others.
         waitQuiet(pid, atMost: 1)
@@ -234,22 +250,24 @@ func openApp(_ args: [String: Any]) throws -> Reply {
         let starting = app.launchDate.map { Date().timeIntervalSince($0) < 10 } ?? false, local = !document.contains("://") && !document.hasPrefix("data:")
         let stop = Date().addingTimeInterval(starting ? 8 : 1.5)
         var found: AXUIElement?
+        // Not every app says which document a window shows: stop looking once it has a window and nothing happens any more.
+        var opened = CACurrentMediaTime()
         while found == nil && Date() < stop {
             let windows = attrList(appElement(pid), kAXWindowsAttribute)
             found = windows.first { (attrString($0, kAXDocumentAttribute) ?? "").removingPercentEncoding?.lowercased().hasSuffix("/" + name) == true }
                 ?? windows.first { !bare.isEmpty && (attrString($0, kAXTitleAttribute) ?? "").lowercased().hasPrefix(bare) }
             // It may have come as a tab behind another.
             if found == nil, local, let tab = windows.flatMap({ tabButtons($0) }).first(where: { title($0).lowercased() == name }) { _ = perform(tab, kAXPressAction) }
-            if found == nil { Thread.sleep(forTimeInterval: 0.05) }
+            if found != nil { break }
+            if windows.isEmpty { opened = CACurrentMediaTime() } else if CACurrentMediaTime() - max(opened, lastChange(pid)) > (local ? 2 : 0.7) { break }
+            Thread.sleep(forTimeInterval: 0.05)
         }
         memory(pid).window = found
         if found == nil, local {
-            var reply = try state(["app": "\(pid)"])
-            reply.text = "note: no window shows \(URL(fileURLWithPath: document).lastPathComponent) yet, and what follows is another one: call state again\n" + reply.text
-            return reply
+            return (app, "note: no window shows \(URL(fileURLWithPath: document).lastPathComponent) yet, and what follows is another one: call state again\n")
         }
     }
-    return try state(["app": "\(app.processIdentifier)"])
+    return (app, "")
 }
 
 // MARK: - apps, screenshot, dispatch

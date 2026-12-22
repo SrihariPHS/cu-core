@@ -151,6 +151,7 @@ fn name_of_process(pid: u32) -> String { std::fs::read_to_string(format!("/proc/
 
 impl Platform for Linux {
     type El = El;
+    type Turn = std::fs::File;
 
     fn apps(&mut self) -> Res<Vec<AppInfo>> {
         let windows = self.x.as_ref().map(|x| x.windows()).unwrap_or_default();
@@ -497,6 +498,7 @@ impl Platform for Linux {
     fn key(&mut self, w: &Window<El>, key: &str, mods: Mods) -> Res<()> { let at = w.key as u32; self.all_selected = key == "a" && mods == Mods { ctrl: true, ..Mods::default() }; self.x()?.key(at, key, mods) }
     fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> { let at = w.key as u32; self.x()?.type_text(at, text) }
 
+    fn turn(&self, name: &str, ms: u64) -> Option<std::fs::File> { lock(&on_this_screen(name), ms) }
     fn front(&mut self) -> Option<u64> { self.x.as_ref().map(|x| x.active() as u64).filter(|w| *w != 0) }
     fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); self.x.as_ref().is_some_and(|x| x.bring_to_front(key as u32)) }
     fn close(&mut self, w: &Window<El>) -> bool { self.x.as_ref().is_some_and(|x| x.close(w.key as u32)) }
@@ -511,6 +513,8 @@ impl Platform for Linux {
         for menu in x.windows().iter().rev().filter(|m| m.popup && m.pid == pid && m.id != key && m.rect.w > 8.0) { if let Ok(m) = x.capture(Some(menu.id)) { p.paste(&m); } }
         Ok(p)
     }
+
+    fn origin(&mut self, key: u64) -> Option<Point> { self.x.as_ref()?.origin(key as u32) }
 
     fn read_picture(&mut self, p: &Picture) -> Res<Vec<(String, Rect)>> {
         use std::io::Write;
@@ -572,8 +576,11 @@ impl Platform for Linux {
         self.turn = None; self.guard.arm(0, Duration::from_millis(400)); self.watch(false); }
 }
 
+/// Spaces are separate: what one of them does with its front is nothing to the others.
+pub fn on_this_screen(name: &str) -> String { name.to_string() + &std::env::var("DISPLAY").unwrap_or_default().replace('/', "_") }
+
 /// A lock file: it frees itself if its owner dies. None if someone else kept it for `ms`.
-fn lock(name: &str, ms: u64) -> Option<std::fs::File> {
+pub fn lock(name: &str, ms: u64) -> Option<std::fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
     let path = format!("{dir}/cu-{}-{name}.lock", unsafe { libc::getuid() });

@@ -35,6 +35,8 @@ check("72" in out[0], "keys can be named by the symbol drawn on them (× is Mult
 o = tool("open", app="CuTextEdit", file=DIR + "/doc.txt"); check("alpha beta gamma" in o[0], "open a file in an app", o)
 o = act("CuTextEdit", {"replace": "First Text View", "find": "beta", "with": "BETA"}, {"key": "cmd+down"}, {"type": "the end"}, {"key": "cmd+s"}); time.sleep(0.5)
 check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "edit and save with cmd+s, exactly as typed (no autocorrect)", (o, open(DIR + "/doc.txt").read()))
+act("CuTextEdit", {"key": "cmd+a"}, {"type": "alpha BETA gamma\nthe end"}, {"key": "cmd+s"}); time.sleep(0.4)
+check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "typing the same text over itself does not double it", open(DIR + "/doc.txt").read())
 o = act("CuTextEdit", {"key": "cmd+a"}); check("selected" in o[0], "cmd+a selects in a background window", o)
 act("CuTextEdit", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
@@ -49,8 +51,12 @@ tool("open", app="CuTextEdit", file=DIR + "/doc.txt")
 o = act("CuTextEdit", {"key": "cmd+n"}, {"wait": 400}, {"set": "First Text View", "value": "in the new one"}, {"expect": "in the new one"})
 doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check("the end" in doc and "in the new one" not in doc, "text goes to the window that opened during a wait, not to the old one", (o, doc[:300]))
 open(DIR + "/inner/other.txt", "w").write("opened through the panel")
-o = act("CuTextEdit", {"window": "doc.txt"}, {"key": "cmd+o"}, {"wait": 800}, {"key": "cmd+shift+g"}, {"type": DIR + "/inner/other.txt"}, {"key": "return"}, {"wait": 500}, {"click": "Open"}, {"wait_for": "opened through the panel"})
-doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check(not o[1] and DIR not in doc.split("TextArea", 1)[-1][:200], f"open a file through the Open panel ({o[2]:.0f} ms)", (o, doc[:300]))
+# Twice: the second time the panel comes up in the folder it was in last.
+for i in range(2):
+    act("CuTextEdit", {"window": "other.txt"}, {"key": "cmd+w"})
+    o = act("CuTextEdit", {"window": "doc.txt"}, {"key": "cmd+o"}, {"wait": 800}, {"key": "cmd+shift+g"}, {"type": DIR + "/inner/other.txt"}, {"key": "return"}, {"wait": 500}, {"click": "Open"}, {"wait_for": "opened through the panel"})
+    doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check(not o[1] and DIR not in doc.split("TextArea", 1)[-1][:200], f"open a file through the Open panel ({o[2]:.0f} ms)", (o, doc[:300]))
+act("CuTextEdit", {"window": "Untitled"}, {"key": "cmd+w"}, {"click": "Delete"})  # or it is back at the next start
 for w in ("other.txt", "doc.txt"): act("CuTextEdit", {"window": w}, {"key": "cmd+w"})
 check(front() == "Finder", "Finder stayed in front")
 
@@ -77,6 +83,10 @@ for view, key in (("list", "cmd+2"), ("icon", "cmd+1"), ("column", "cmd+3"), ("l
     o = act("Finder", {"right_click": "Crate"}); menu = [l for l in o[0].splitlines() if "MenuItem" in l]
     check(any("(submenu)" in l for l in menu) and len(menu) < 45, f"{view} view: a context menu lists its submenus closed ({len(menu)} lines)", o)
     act("Finder", {"key": "escape"})
+    # Close this folder's own window, by its unique name: once the folder is gone, Finder would show its parent in it.
+    for _ in range(3):
+        if act("Finder", {"window": os.path.basename(NAMES)}, {"click": "close window"}, {"wait_gone": os.path.basename(NAMES)})[1]: break
 check(front() == "Calculator", "Calculator stayed in front")
-act("Finder", {"key": "cmd+w"}); tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
+check(not [w for w in tool("state", app="Finder", all=True)[0].splitlines() if w.startswith("# window") and re.search(r'"(list|icon|column) \d+"', w)], "no Finder window of these tests is left open")
+tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)
