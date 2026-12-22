@@ -41,6 +41,8 @@ impl El {
     fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> { unsafe { self.e.as_ref()?.GetCurrentPatternAs(id).ok() } }
     /// The Win32 control behind it, if it is one of its own.
     fn hwnd(&self) -> Option<HWND> { match &self.e { None => self.plain(), Some(e) => unsafe { e.CurrentNativeWindowHandle().ok() }.filter(|h| !h.is_invalid()) } }
+    /// A standard slider is asked itself: UI Automation gives its place in percent, whatever its scale.
+    fn trackbar(&self) -> Option<HWND> { self.hwnd().filter(|h| class(*h).to_lowercase().contains("trackbar")) }
     fn window(h: HWND) -> El { El { id: [0, h.0 as isize as i32].into(), e: None } }
     fn plain(&self) -> Option<HWND> { if self.e.is_none() { self.id.get(1).map(|h| HWND(*h as isize as *mut _)) } else { None } }
     fn framework(&self) -> String { unsafe { self.e.as_ref().and_then(|e| e.CurrentFrameworkId().ok()) }.map(|s| s.to_string()).unwrap_or_default() }
@@ -174,6 +176,7 @@ fn rect(r: RECT) -> Rect { Rect { x: r.left as f64, y: r.top as f64, w: (r.right
 fn send(h: HWND, m: u32, w: usize, l: isize) -> Option<isize> {
     unsafe { let mut out = 0usize; if SendMessageTimeoutW(h, m, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, ANSWER, Some(&mut out)).0 == 0 { None } else { Some(out as isize) } }
 }
+fn track(h: HWND) -> Option<(f64, f64, f64)> { let n = |m| send(h, m, 0, 0).map(|v| v as f64); Some((n(TBM_GETPOS)?, n(TBM_GETRANGEMIN)?, n(TBM_GETRANGEMAX)?)).filter(|v| v.2 > v.1) }
 fn post(h: HWND, m: u32, w: usize, l: isize) -> Res<()> { e(unsafe { PostMessageW(Some(h), m, WPARAM(w), LPARAM(l)) }, "the window does not take input (it may run as administrator)") }
 
 /// An app that has nothing to do uses no processor time. That holds for every toolkit, and needs nothing from the app.
@@ -384,6 +387,7 @@ impl Windows {
             let (v, lo, hi) = (s.num(UIA_RangeValueValuePropertyId), s.num(UIA_RangeValueMinimumPropertyId), s.num(UIA_RangeValueMaximumPropertyId));
             n.value = format!("{}", (v * 1000.0).round() / 1000.0);
             if role != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); }
+            if own != 0 && role == "Slider" { if let Some((v, lo, hi)) = n.el.trackbar().and_then(track) { n.value = v.to_string(); n.range = Some((lo, hi)); } }
         } else if matches!(role, "TextField" | "TextArea" | "PopUpButton" | "Text" | "Stepper") || (role == "Row" && n.label.is_empty()) {
             n.value = s.text(UIA_ValueValuePropertyId);
             if role == "TextArea" && n.value.is_empty() || role == "Text" && n.label.is_empty() { if let Some(t) = n.el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId) { n.value = whole(&t, 2000).unwrap_or_default(); } }
@@ -640,6 +644,8 @@ impl Platform for Windows {
             if let Some(h) = el.hwnd().filter(|h| { let c = class(*h).to_lowercase(); c == "button" || c.contains(".button.") }) {
                 // Standard buttons: posted, so nothing can block.
                 if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
+                // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
+                if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
                 return post(h, BM_CLICK, 0, 0).map(|_| true);
             }
             if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return Ok(true), Some(false) => return Err("it is disabled".into()), None => {} } }
@@ -777,12 +783,12 @@ impl Platform for Windows {
     }
 
     fn number(&mut self, el: &El) -> Option<(f64, f64, f64)> {
-        if let Some(h) = el.plain() { let n = |m| send(h, m, 0, 0).map(|v| v as f64); return Some((n(TBM_GETPOS)?, n(TBM_GETRANGEMIN)?, n(TBM_GETRANGEMAX)?)).filter(|v| v.2 > v.1); }
+        if let Some(h) = el.trackbar() { return track(h); }
         let p = el.pattern::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)?;
         unsafe { Some((p.CurrentValue().ok()?, p.CurrentMinimum().ok()?, p.CurrentMaximum().ok()?)).filter(|v| v.2 > v.1) }
     }
     fn set_number(&mut self, el: &El, v: f64) -> bool {
-        if let Some(h) = el.plain() {
+        if let Some(h) = el.trackbar() {
             let across = if style(h).0 & 2 != 0 { WM_VSCROLL } else { WM_HSCROLL };
             let n = v.round() as i32 as usize;
             // Moved, then its window is told as if the user had let go of the knob there.

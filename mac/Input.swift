@@ -176,6 +176,16 @@ private func mouse(_ type: CGEventType, _ p: CGPoint, _ pid: pid_t, _ window: Ap
     postMouse(e, p, pid, window)
 }
 
+/// Work behind leaves a person's typing alone, with one exception: an open menu takes the whole keyboard, whoever
+/// opened it, and what they type meanwhile goes to its app. So open one only in a pause.
+func beforeMenu() throws {
+    let stop = CACurrentMediaTime() + 8
+    while CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 0.9 {  // macOS updates this record only about twice a second
+        if CACurrentMediaTime() > stop { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+}
+
 func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) {
     let window = windowAt(p, pid)
     mouse(.mouseMoved, p, pid, window)

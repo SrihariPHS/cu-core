@@ -342,8 +342,9 @@ final class Act {
     }
 
     private func click(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
-        guard case .element(let e) = target else { return clickAt(try point(target), pid, right: right, count: count, flags: mods) }
+        guard case .element(let e) = target else { if right { try beforeMenu() }; return clickAt(try point(target), pid, right: right, count: count, flags: mods) }
         if right {
+            try beforeMenu()
             if mods.isEmpty, actions(e).contains(kAXShowMenuAction), perform(e, kAXShowMenuAction) { return }
             return clickAt(try point(target), pid, right: true, flags: mods)
         }
@@ -371,6 +372,7 @@ final class Act {
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
         if roleOf(e) == "Row", setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         menuPressed = roleOf(e) == "MenuItem"
+        if ["PopUpButton", "MenuButton"].contains(roleOf(e)) { try beforeMenu() }
         if perform(e, kAXPressAction) || selectRow(e) { return }
         clickAt(try point(target), pid)
     }
@@ -593,6 +595,9 @@ final class Act {
     private func choose(_ e: AXUIElement, _ title: String) throws {
         if text(attr(e, kAXValueAttribute)).lowercased() == title.lowercased() { return }
         if title.hasPrefix("/") || title.hasPrefix("~"), inSheet(e) { return try goToFolder((title as NSString).expandingTildeInPath) }
+        try beforeMenu()
+        AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
+        defer { AXUIElementSetMessagingTimeout(e, 0) }
         let opened = perform(e, kAXPressAction) || perform(e, kAXShowMenuAction)
         guard opened else { throw CUError("popup did not open") }
         func menu() -> AXUIElement? {
