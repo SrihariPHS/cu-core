@@ -228,6 +228,13 @@ mod tests {
     }
 
     #[test]
+    fn a_key_answers_to_its_symbol_and_its_name() {
+        let s = screen(&mut Ids::default(), None, vec![node(1, "Button", "Multiply by", ""), node(2, "Button", "Four", ""), node(3, "Button", "Close", ""), node(4, "Button", "=", "")]);
+        let id = |q: &str| match find(q, &s.entries) { Match::One(e) => e.id.clone(), _ => String::new() };
+        assert_eq!([id("×"), id("4"), id("Equals"), id("close"), id("Divide")], ["e1", "e2", "e4", "e3", ""]);
+    }
+
+    #[test]
     fn ids_follow_the_element_and_survive_a_rebuild() {
         let mut ids = Ids::default();
         let a = screen(&mut ids, None, vec![node(1, "TextField", "Name", ""), node(2, "Button", "Go", "")]);
