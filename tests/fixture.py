@@ -64,6 +64,10 @@ check(sum(e["kind"] == "drag" for e in d) >= 8 and abs(d[-1]["x"] - 168) < 3, "d
 before = len(log()["canvas"]); act({"click": [450, 150], "mods": "cmd+shift"}); d = log()["canvas"][before:]; check(d and d[-1]["mods"] & 0x120000 == 0x120000, "click with modifier keys held", d)
 act({"scroll": [450, 150], "dy": -5}); check(log()["wheel"] < 0, "scroll", log()["wheel"])
 
+o = act({"click": "Open Sheet"}, {"wait_for": "Sheet"}); check("Confirm Sheet" in o[0], "wait_for waits for something new, not for the button just pressed", o)
+o = act({"set": "Sheet field", "value": "x"}, {"click": "Confirm Sheet"}, {"wait_for": "Load Data"}); check(not o[1] and o[2] < 2000, f"and still accepts what was there all along ({o[2]:.0f} ms)", o)
+o = tool("state", app="CuFixture", find="canvas target"); check("CANVAS TARGET" in o[0] and o[2] < 1500, f"words in a picture are found before the end of a long table ({o[2]:.0f} ms)", o)
+o = act({"double_click": "CANVAS TARGET"}); check("Row[" not in o[0] and o[2] < 2500, f"and pressed ({o[2]:.0f} ms), with no made-up changes", o)
 o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0] and "Loaded" not in o[0], "a misspelt step is refused before anything runs", o)
 o = act({"click": "No Such Button"}, {"click": "Load Data"}); check(o[1] and "1 later step not run" in o[0] and "Load Data" in o[0], "a missing target stops the batch and lists what is there", o)
 o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2500, "wait_for gives up on time", o)

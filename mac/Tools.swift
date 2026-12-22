@@ -18,13 +18,7 @@ func state(_ args: [String: Any]) throws -> Reply {
         throw CUError("cu-core has no Accessibility permission: System Settings > Privacy & Security > Accessibility > enable CuCore")
     }
     if let path = args["menu"] as? String { return Reply(text: try listMenu(pid, path)) }
-    if let title = (args["window"] as? String)?.lowercased(), !title.isEmpty {
-        let all = attrList(appElement(pid), kAXWindowsAttribute)
-        guard let w = all.first(where: { (attrString($0, kAXTitleAttribute) ?? "").lowercased().contains(title) }) else {
-            throw CUError("no window \"\(title)\"; have: " + all.compactMap { attrString($0, kAXTitleAttribute) }.filter { !$0.isEmpty }.joined(separator: ", "))
-        }
-        memory(pid).window = w
-    }
+    if let title = args["window"] as? String, !title.isEmpty { memory(pid).window = try withTurn(pid) { try window(titled: title, pid) } }
     if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
     let find = (args["find"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
@@ -33,12 +27,16 @@ func state(_ args: [String: Any]) throws -> Reply {
     let loading = Date().addingTimeInterval(4)
     while snap.busy && Date() < loading { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid, options) }
     func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.text.lowercased().contains(find) } }
+    // Words drawn in a picture are found much sooner than the end of a long table, so look there first.
+    var spots: [Entry]?
+    if !find.isEmpty && hits().isEmpty { spots = try? withTurn(pid) { try ocr(pid) } }
+    let drawn = (spots ?? []).contains { $0.label.lowercased().contains(find) }
     // Text typed into a search field is not what was asked for.
-    if !find.isEmpty && hits().allSatisfy({ ["TextField", "SearchField"].contains($0.role) }) { options.search = find; options.budget = 7; snap = snapshot(pid, options) }
+    if !drawn, !find.isEmpty && hits().allSatisfy({ ["TextField", "SearchField"].contains($0.role) }) { options.search = find; options.budget = 7; snap = snapshot(pid, options) }
 
     var lines = find.isEmpty ? snap.lines : snap.entries.filter { $0.text.hasPrefix("# window") }.map(\.line) + hits().map(\.line)
     if (args["ocr"] as? Bool) == true || (find.isEmpty && snap.elementCount < 3) || (!find.isEmpty && hits().isEmpty) {
-        if let spots = try? ocr(pid) {
+        if let spots = try? spots ?? withTurn(pid, { try ocr(pid) }) {
             let shown = find.isEmpty ? spots : spots.filter { $0.label.lowercased().contains(find) }
             if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(\.line) }
         }
@@ -119,8 +117,8 @@ func act(_ args: [String: Any]) throws -> Reply {
 
 private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: Any]) throws -> Reply {
     let first = app.processIdentifier
-    let before = memory(first).latest ?? snapshot(first)
-    let run = Act(app)
+    let before = memory(first).latest.flatMap { $0.narrowed ? nil : $0 } ?? snapshot(first)
+    let run = Act(app, before: before)
     var done: [String] = []
     var failure = ""
     for (i, step) in steps.enumerated() {
@@ -148,13 +146,14 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         // Changes that carry no content ("the field area moved") do not answer what the agent wants to know.
         let says = change.split(separator: "\n").contains { l in !l.hasPrefix("~ ") || [" = \"", "Text", " on", " off", "*", "expanded", "disabled"].contains { l.contains($0) } }
         if !change.isEmpty { out += change }
-        if change.isEmpty, let was = run.lookBefore, let now = thumbnail(pid), looksDifferent(was, now) {
+        let drew = run.lookBefore.flatMap { was in thumbnail(pid).map { looksDifferent(was, $0) } }
+        if change.isEmpty, drew == true {
             out += "(the UI tree did not change but the picture did: see it below)"
             wantsPicture = true
         } else if !says {
             // The steps may well have worked and ended where they began (the same sum again), so show what is there.
             let there = after.entries.filter { $0.role == "Text" || $0.text.contains("*focused") }.prefix(8).map(\.line)
-            out += (change.isEmpty ? "(looks the same as before" : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
+            out += (change.isEmpty ? "(looks the same as before" + (drew == false ? ", the picture too" : "") : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
         }
     }
     var shot: Picture?
@@ -246,7 +245,8 @@ func apps() -> String {
 
 func screenshot(_ args: [String: Any]) throws -> Reply {
     let named = (args["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-    let p = try picture(named == nil ? nil : try appFor(args).processIdentifier)
+    let pid = try named == nil ? nil : appFor(args).processIdentifier
+    let p = try pid.map { pid in try withTurn(pid) { try picture(pid) } } ?? picture(nil)
     return Reply(text: "\(p.width)x\(p.height)" + (named == nil ? " whole screen" : "; act on this app with [x,y] = pixels of this picture"), picture: p)
 }
 

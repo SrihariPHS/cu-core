@@ -25,6 +25,7 @@ final class Snapshot {
     var partial = false        // the app was too slow to read in time
     var busy = false           // a spinner, or a page still loading
     var hasWebContent = false
+    var narrowed = false       // read while searching a table: its rows are the hits, not what is in view
     var takenAt: CFTimeInterval = 0
     var focusedWindow: AXUIElement?
     var windows: [ElementKey] = []  // windows and sheets read, to notice when a dialog opened
@@ -112,6 +113,7 @@ private final class Node {
     var hiddenChildren = 0
     var searched = 0  // rows or items looked through when searching
     var loading = false
+    var submenu = false
     var table: (columns: [String], total: Int)?
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
@@ -129,6 +131,8 @@ private final class Node {
         subrole = text(v[A.subrole.rawValue]).replacingOccurrences(of: "AX", with: "")
         if skipRoles.contains(role) { return }
         var kids = (v[A.children.rawValue] as? [AXUIElement]) ?? []
+        // A submenu that is not open: say it is there, don't list it.
+        if role == "MenuItem", !kids.isEmpty, (v[A.selected.rawValue] as? Bool) != true { submenu = true; kids = [] }
         switch role {
         case "Table", "Outline":
             var total: CFIndex = 0
@@ -162,9 +166,12 @@ private final class Node {
 private func matching(_ items: [AXUIElement], _ query: String) -> (hits: [AXUIElement], searched: Int) {
     // A row is printed as "first | second": look for its first column.
     let stop = CACurrentMediaTime() + 5, q = query.lowercased().components(separatedBy: " | ")[0]
+    let wanted = [kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
     func contains(_ e: AXUIElement, _ depth: Int) -> Bool {
-        if let s = attrString(e, kAXValueAttribute) ?? attrString(e, kAXTitleAttribute), !s.isEmpty { return s.lowercased().contains(q) }
-        return depth < 5 && attrList(e, kAXChildrenAttribute).contains { contains($0, depth + 1) }
+        var raw: CFArray?  // all three in one request: most of the time goes into the number of requests
+        guard AXUIElementCopyMultipleAttributeValues(e, wanted, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return false }
+        if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { return s.lowercased().contains(q) }
+        return depth < 5 && ((v[2] as? [AXUIElement]) ?? []).contains { contains($0, depth + 1) }
     }
     var hits: [AXUIElement] = [], searched = 0
     for start in stride(from: 0, to: items.count, by: 60) {
@@ -234,6 +241,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     let app = appElement(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     snap.takenAt = CACurrentMediaTime()
+    snap.narrowed = options.search != nil
     let deadline = snap.takenAt + options.budget
     let focused = attrElement(app, kAXFocusedUIElementAttribute)
     var lastLabel = "", windowTitle = ""
@@ -279,7 +287,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
         let isFocused = same(focused, element)
         // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
-        if let row, !isFocused, ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
+        if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
             let s = value.isEmpty ? label : value
             if role != "Cell", !s.isEmpty, row.columns.last != s { row.columns.append(clip(s, 80)) }
             for child in node.children { show(child, cell: cell, row: row) }
@@ -306,6 +314,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if let s = attrString(element, kAXSelectedTextAttribute), !s.isEmpty { key += " (selected \"\(clip(s, 60))\")" }
             }
             if (node[.selected] as? Bool) == true { key += " *selected" }
+            if node.submenu { key += " (submenu)" }
             let enabled = (node[.enabled] as? Bool) != false
             if !enabled { key += " (disabled)" }
             snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled))
@@ -332,6 +341,14 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line
                 snap.entries[slot].label = joined
+                // A row that only wraps one control (a settings sidebar) is that control: one line, not two.
+                if joined.isEmpty, snap.entries.count == slot + 2, snap.entries[slot + 1].id != nil, snap.entries[slot + 1].isControl {
+                    let state = line.dropFirst("Row[r\(number)]".count)
+                    if !snap.entries[slot + 1].text.contains(" *selected") || !state.contains("*selected") { snap.entries[slot + 1].text += state }
+                    snap.entries.remove(at: slot)
+                } else if joined.isEmpty, snap.entries.count == slot + 1, (r[.selected] as? Bool) != true {
+                    snap.entries.removeLast()  // a gap between groups
+                }
             }
             for child in node.children where child.role != "Row" { show(child) }
             return
@@ -351,13 +368,15 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
     // Main window first: helper windows (e.g. Writing Tools) must not come first.
     let main = attrElement(app, kAXMainWindowAttribute)
-    let allWindows = attrList(app, kAXWindowsAttribute).sorted { a, b in same(a, main) && !same(b, main) }
+    var allWindows = attrList(app, kAXWindowsAttribute).sorted { a, b in same(a, main) && !same(b, main) }
     // By default read only the window the user/agent is working in plus any dialogs: far fewer
     // tokens and AX calls than every window. Others are named so the agent can ask for them.
     let focusedWindow = attrElement(app, kAXFocusedWindowAttribute)
     snap.focusedWindow = focusedWindow
-    var windows = allWindows
     let mem = memory(pid)
+    var behind: AXUIElement?  // our document, in a tab that is not in front: read all the same
+    if !options.followFocus, let own = mem.window, isBehindTab(own, pid) { behind = own; allWindows.insert(own, at: 0) }
+    var windows = allWindows
     // This agent's own window if it has one and it still exists; else the one the app has focused.
     var working = topWindow(focusedWindow) ?? main ?? allWindows.first
     if !options.followFocus, let own = mem.window, allWindows.contains(where: { same($0, own) }) { working = own }
@@ -376,7 +395,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     for window in windows {
         snap.windows.append(ElementKey(window))
         windowTitle = attrString(window, kAXTitleAttribute) ?? ""
-        note("# window \"\(clip(windowTitle, 80))\"" + (attrBool(window, kAXModalAttribute) ? " (modal: answer it first)" : ""))
+        note("# window \"\(clip(windowTitle, 80))\"" + (same(window, behind) ? " (in a background tab)" : "") + (attrBool(window, kAXModalAttribute) ? " (modal: answer it first)" : ""))
         walk(window)
     }
     // An open context menu hangs off the app, not a window.
@@ -391,6 +410,69 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 /// A helper surface rather than a window to work in, such as the little one Finder edits a file name in.
 func isOverlay(_ w: AXUIElement) -> Bool {
     roleOf(w) != "Sheet" && !["AXStandardWindow", "AXDialog", "AXSystemDialog"].contains(attrString(w, kAXSubroleAttribute) ?? "") && (attrString(w, kAXTitleAttribute) ?? "").isEmpty
+}
+
+// MARK: Documents in tabs. macOS lists only the front tab of a window as a window ("Prefer tabs when opening documents:
+// Always" makes that every document). The others still exist: they can be read, and brought to the front of their tabs.
+
+private func windowsOf(_ pid: pid_t) -> [AXUIElement] { attrList(appElement(pid), kAXWindowsAttribute) }
+private func title(_ e: AXUIElement) -> String { attrString(e, kAXTitleAttribute) ?? "" }
+
+/// The tab buttons of a window. They sit near the top of the tree; a web page's own tabs are not looked at.
+private func tabButtons(_ e: AXUIElement, _ depth: Int = 0) -> [AXUIElement] {
+    attrList(e, kAXChildrenAttribute).prefix(40).flatMap { child -> [AXUIElement] in
+        switch roleOf(child) {
+        case "TabGroup": return attrList(child, kAXChildrenAttribute).filter { roleOf($0) == "RadioButton" }
+        case "Group", "SplitGroup", "Toolbar": return depth < 5 ? tabButtons(child, depth + 1) : []
+        default: return []
+        }
+    }
+}
+
+/// This window is a tab with another tab in front of it.
+func isBehindTab(_ w: AXUIElement, _ pid: pid_t) -> Bool {
+    let listed = windowsOf(pid)
+    guard !listed.contains(where: { same($0, w) }), roleOf(w) == "Window" else { return false }
+    let name = title(w)
+    return !name.isEmpty && listed.contains { tabButtons($0).contains { title($0) == name } }
+}
+
+/// Switch to a window's tab by pressing it, which moves and raises nothing.
+func showTab(_ w: AXUIElement, _ pid: pid_t) -> Bool {
+    let name = title(w)
+    func shown(_ seconds: Double) -> Bool {
+        let stop = Date().addingTimeInterval(seconds)
+        repeat { if windowsOf(pid).contains(where: { same($0, w) }) { return true }; Thread.sleep(forTimeInterval: 0.02) } while Date() < stop
+        return false
+    }
+    // Two documents can have the same name: go on until it is really this one.
+    for tab in windowsOf(pid).flatMap({ tabButtons($0) }) where title(tab) == name { if perform(tab, kAXPressAction), shown(0.6) { return true } }
+    return perform(w, kAXRaiseAction) && shown(0.6)
+}
+
+/// The window or tab with this title; a tab is switched to.
+func window(titled wanted: String, _ pid: pid_t) throws -> AXUIElement {
+    let q = wanted.lowercased()
+    func best(_ list: [AXUIElement]) -> AXUIElement? { list.first { title($0).lowercased() == q } ?? list.first { title($0).lowercased().contains(q) } }
+    let all = windowsOf(pid)
+    if let w = best(all) { return w }
+    let inTabs = all.map { ($0, tabButtons($0)) }
+    for (w, list) in inTabs {
+        guard let tab = best(list), perform(tab, kAXPressAction) else { continue }
+        let stop = Date().addingTimeInterval(1)
+        while Date() < stop { if let now = best(windowsOf(pid)) { return now }; Thread.sleep(forTimeInterval: 0.03) }
+        return w
+    }
+    let names = (all + inTabs.flatMap(\.1)).map(title).filter { !$0.isEmpty }
+    throw CUError("no window \"\(wanted)\"; have: " + Array(Set(names)).sorted().joined(separator: ", "))
+}
+
+/// Hold an app's input for a moment outside an act, for something that has to switch tabs.
+func withTurn<T>(_ pid: pid_t, _ body: () throws -> T) throws -> T {
+    let turn = appTurn(pid), session = Session.current
+    guard turn.take(session, within: 10) else { throw CUError("another agent kept this app busy; try again") }
+    defer { turn.give(session) }
+    return try body()
 }
 
 /// The window a sheet belongs to (a window is its own).

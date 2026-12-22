@@ -34,6 +34,7 @@ func workingWindowID(_ pid: pid_t) -> UInt32 {
 
 /// The app's working window: this agent's, else its frontmost real one.
 func windowInfo(_ pid: pid_t) -> AppWindow? {
+    if let own = memory(pid).window, isBehindTab(own, pid) { return nil }  // not on screen, and the tab in front of it is not ours
     let mine = appWindows(pid), focused = workingWindowID(pid)
     return mine.first { $0.id == focused } ?? mine.first { $0.bounds.height > 40 } ?? mine.first
 }
@@ -70,6 +71,7 @@ func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
 
 /// The window to take a picture of. macOS keeps only a thumbnail of a window parked by Stage Manager.
 func visibleWindow(_ pid: pid_t) throws -> AppWindow {
+    if let own = memory(pid).window, isBehindTab(own, pid) { _ = showTab(own, pid) }
     guard let win = windowInfo(pid) else { throw CUError("no on-screen window") }
     guard !win.parked else {
         throw CUError("Stage Manager has parked this window as a thumbnail, so its picture is unreadable. state and act still work on it; if you need the picture, act [{\"focus\":true}] first")

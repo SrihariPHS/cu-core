@@ -15,14 +15,21 @@ final class Act {
     private let session = Session.current
     private var turn: Turn?           // this app's input, while we have it
     private var focusedBefore: AXUIElement?  // to notice that our own steps moved the app to another window
+    private let start: [String: String]      // what was on screen before the first step: id and line
+    private var acted = false                // a step that can change the screen has run
     private var known: Set<ElementKey>?      // the app's windows so far, to notice the ones our steps open
     private var handovers = 0
+    private var userTab: AXUIElement?  // the tab the user was looking at, put back afterwards
     private var menuPressed = false
     private var stale = false      // a step ran since the last read
+    private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private(set) var notes: [String] = []
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
-    init(_ app: NSRunningApplication) { self.app = app }
+    init(_ app: NSRunningApplication, before: Snapshot? = nil) {
+        self.app = app
+        start = Dictionary((before?.entries ?? []).compactMap { e in e.id.map { ($0, e.text) } }, uniquingKeysWith: { a, _ in a })
+    }
 
     // MARK: Finding things
 
@@ -61,6 +68,14 @@ final class Act {
             turn = t
             if known == nil { handovers = t.handovers }
             followNewWindow()
+            if let own = mem.window, isBehindTab(own, pid) {
+                // Another agent's document, or the user's, is in front of ours in the same window.
+                let front = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
+                guard showTab(own, pid) else { throw CUError("could not switch to the tab \"\(attrString(own, kAXTitleAttribute) ?? "")\"") }
+                if isFront(pid) { userTab = userTab ?? front }
+                known = (known ?? []).union(attrList(appElement(pid), kAXWindowsAttribute).map(ElementKey.init))
+                stale = true
+            }
             focusedBefore = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
         }
         if key {
@@ -96,7 +111,12 @@ final class Act {
     }
 
     /// Let others use the app; anything we still need is taken again by the next step.
-    func leave() { syncEvents(); focus.release(); turn?.give(session); turn = nil }
+    func leave() {
+        syncEvents(); focus.release()
+        if turn != nil, let userTab, isFront(pid), !same(userTab, mem.window), isBehindTab(userTab, pid) { _ = showTab(userTab, pid) }
+        userTab = nil
+        turn?.give(session); turn = nil
+    }
 
     private func current() -> Snapshot { mem.latest ?? read() }
 
@@ -185,8 +205,8 @@ final class Act {
             }
             Thread.sleep(forTimeInterval: 0.05)
         } while CACurrentMediaTime() < stop
-        // Scrolled out of view in a long table, or drawn without an accessibility element.
-        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, budget: 7)).entries), let t = hit.target { return t }
+        // Drawn without an accessibility element, or scrolled out of view in a long table. Reading the picture takes a
+        // quarter of a second, looking through a long table several, so the picture goes first.
         var hint = ""
         do {
             if case .one(let spot) = Act.match(name, in: try ocr(pid)), let t = spot.target {
@@ -194,6 +214,7 @@ final class Act {
                 return t
             }
         } catch { hint = " (\(error))" }
+        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, budget: 7)).entries), let t = hit.target { return t }
         let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(12).map { "\($0.id!) \($0.label.prefix(30))" }
         throw CUError("nothing labelled \"\(name)\" on screen. Controls here: " + near.joined(separator: ", ") + hint)
     }
@@ -220,7 +241,12 @@ final class Act {
         guard CACurrentMediaTime() < deadline else { throw CUError("out of time (\(Int(actBudget)) s per act)") }
         guard !session.isCancelled else { throw CUError("stopped") }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
-        defer { syncEvents(); if step.changesUI { stale = true } }
+        defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true } }
+        let opened = opener
+        opener = nil
+        if let opened, case .set(let ref, _) = step, case .name(let name) = ref, let hit = mem.targets[name] ?? { if case .one(let e) = Act.match(name, in: current().entries) { return e }; return nil }(), hit.role == "Row" {
+            awaitField(opened, quietly: true)  // a new folder's name box, about to take the keys meant for this row
+        }
         if step.mayOnlyShowInPixels && lookBefore == nil { lookBefore = thumbnail(pid) }
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
@@ -234,26 +260,27 @@ final class Act {
         case .type(let s, let into):
             if let into { try click(try resolve(into), right: false, count: 1, mods: []) ; syncEvents() }
             try confirmCaret()
+            if into == nil, let opened { awaitField(opened) }
+            takeWholeName(s)
             typeText(s, pid, keys: focus.reaches(pid))
         case .key(let combo, let times):
             try confirmCaret()
+            noteOpener(combo)
             for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try pressKey(part, pid, keys: focus.reaches(pid)) } }
         case .replace(let ref, let find, let with): try replaceText(try holder(of: find, ref), find: find, with: with)
         case .menu(let path):
             try confirmCaret()
+            opener = (path, focusedElement(pid), true)
             guard pressMenuItem(try resolveMenu(pid, path)) else { throw CUError("that menu item is disabled now") }
         case .scroll(let ref, let move): try scroll(ref, move)
         case .scrollTo(let ref):
             let e = try element(ref)
             if !perform(e, "AXScrollToVisible") { throw CUError("this element cannot scroll into view by itself: use scroll") }
-        case .waitFor(let text, let gone, let timeout): try waitFor(text, gone: gone, timeout: timeout)
+        case .waitFor(let text, let gone, let timeout): try waitFor(text, gone: gone, timeout: timeout, new: acted)
         case .expect(let ref, let value, let gone, let timeout): try expect(ref, value, gone: gone, timeout: timeout)
         case .wait(let s): pause(min(s, max(0, deadline - CACurrentMediaTime())))
         case .window(let title):
-            let all = attrList(appElement(pid), kAXWindowsAttribute)
-            guard let w = all.first(where: { (attrString($0, kAXTitleAttribute) ?? "").lowercased().contains(title.lowercased()) }) else {
-                throw CUError("no window \"\(title)\"; have: " + all.map { attrString($0, kAXTitleAttribute) ?? "" }.joined(separator: ", "))
-            }
+            let w = try window(titled: title, pid)
             focus.release()
             mem.window = w  // this agent's window from now on; nothing on screen has to move
         case .app(let name):
@@ -345,6 +372,45 @@ final class Act {
         return false
     }
 
+    // MARK: Typing into something that is only just opening
+
+    /// A shortcut can open a field (a new folder's name, a search bar), and Return on a list item opens its name.
+    private func noteOpener(_ combo: String) {
+        let (flags, key) = parseCombo(combo), at = focusedElement(pid)
+        if !flags.isDisjoint(with: [.maskCommand, .maskControl]) { opener = (combo, at, true) }
+        else if ["return", "enter", "f2"].contains(key), at.map({ ["Outline", "Table", "List", "Row", "Cell", "Browser", "Group"].contains(roleOf($0)) }) ?? false { opener = (combo, at, false) }
+    }
+
+    /// Text typed before that field is there goes nowhere, or loses its first letters. So give it a moment; where
+    /// the caret was in a text already, the shortcut most likely acted on that text and there is nothing to wait for.
+    private func awaitField(_ o: (step: String, focus: AXUIElement?, sure: Bool), quietly: Bool = false) {
+        syncEvents()
+        let inText = { (e: AXUIElement?) in e.map { textRoles.contains(roleOf($0)) } ?? false }
+        if inText(o.focus) { waitQuiet(pid, atMost: 0.25); return }
+        guard settledFor(o.sure ? 1.2 : 0.6, { inText(focusedElement(pid)) }), let field = focusedElement(pid) else {
+            if o.sure && !quietly { notes.append("after \(o.step) no text field had the caret, so what was typed may not have landed: check below") }
+            return
+        }
+        // A name opens with its text selected, a moment after the field itself.
+        if !(attrString(field, kAXValueAttribute) ?? "").isEmpty { _ = settledFor(0.2) { !(attrString(field, kAXSelectedTextAttribute) ?? "").isEmpty } }
+    }
+
+    /// A file's name opens with only the part before ".txt" selected. Typing "new.txt" there would give "new.txt.txt".
+    private func takeWholeName(_ typed: String) {
+        guard let f = focusedElement(pid), textRoles.contains(roleOf(f)), let now = attrString(f, kAXValueAttribute) as NSString?, now.length < 256,
+              let picked = attr(f, kAXSelectedTextRangeAttribute), CFGetTypeID(picked) == AXValueGetTypeID() else { return }
+        var range = CFRange()
+        guard AXValueGetValue(picked as! AXValue, .cfRange, &range), range.location == 0, range.length > 0, range.length < now.length else { return }
+        let rest = now.substring(from: range.length), name = typed.trimmingCharacters(in: .newlines)
+        guard rest.hasPrefix("."), rest.count > 1, !rest.dropFirst().contains(where: { !$0.isLetter && !$0.isNumber }), !name.contains("\n") else { return }
+        if name.lowercased().hasSuffix(rest.lowercased()) {
+            var all = CFRange(location: 0, length: now.length)
+            _ = setAttr(f, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!)
+        } else if !(name as NSString).pathExtension.isEmpty {
+            notes.append("only the part before \"\(rest)\" was selected, so the name now ends in \"\(rest)\"")
+        }
+    }
+
     // MARK: Setting values
 
     private func number(_ v: Any) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " %"))) } }
@@ -396,16 +462,30 @@ final class Act {
     /// Rename a row in place, as a person does: select it, Return, type, Return. Its value can also be set directly, but
     /// Finder then shows the new name and keeps the old one on disk.
     private func rename(_ row: AXUIElement, _ name: String) throws {
-        try click(.element(row), right: false, count: 1, mods: [])
-        syncEvents()
-        let was = focusedElement(pid)
-        try confirmCaret()
-        try pressKey("return", pid, keys: focus.reaches(pid))
-        var field: AXUIElement?
-        guard settledFor(1, { field = focusedElement(pid); return field.map { textRoles.contains(roleOf($0)) && !same($0, was) } ?? false }), let field else {
-            throw CUError("this row cannot be renamed in place; open it or use its menu")
+        // Another item's name still open for editing would swallow the Return: close it first.
+        if let open = focusedElement(pid), textRoles.contains(roleOf(open)), inList(open) {
+            try pressKey("escape", pid, keys: focus.reaches(pid))
+            syncEvents()
+            _ = settledFor(0.6) { !same(focusedElement(pid), open) }
         }
-        try finishName(field, name)
+        // A second try: the app may still have been busy with what came before.
+        for _ in 0..<2 {
+            try click(.element(row), right: false, count: 1, mods: [])
+            syncEvents()
+            waitQuiet(pid, atMost: 0.25)
+            let was = focusedElement(pid)
+            try confirmCaret()
+            try pressKey("return", pid, keys: focus.reaches(pid))
+            var field: AXUIElement?
+            if settledFor(0.8, { field = focusedElement(pid); return field.map { textRoles.contains(roleOf($0)) && !same($0, was) } ?? false }), let field { return try finishName(field, name) }
+        }
+        throw CUError("this row cannot be renamed in place; open it or use its menu")
+    }
+
+    private func inList(_ e: AXUIElement) -> Bool {
+        var node = attrElement(e, kAXParentAttribute)
+        for _ in 0..<6 { guard let n = node else { return false }; if ["Outline", "Table", "List", "Browser", "Collection"].contains(roleOf(n)) { return true }; node = attrElement(n, kAXParentAttribute) }
+        return false
     }
 
     /// The text field that is open over a name on screen (a new folder is born with one).
@@ -614,12 +694,17 @@ final class Act {
         throw CUError(found ? "expected \(name) to be \"\(want[0])\" but it is \"\(clip(was, 120))\"" : "expected \(name) to be \"\(want[0])\" but it is not on screen")
     }
 
-    private func waitFor(_ wanted: String, gone: Bool, timeout: Double) throws {
-        let q = wanted.lowercased()
-        let stop = min(deadline, CACurrentMediaTime() + timeout)
+    /// `new`: something was just pressed, so text that was there all along ("Open Sheet" while waiting for "Sheet")
+    /// is most likely not what it should bring. Look a little longer for something new, then settle for it and say so.
+    private func waitFor(_ wanted: String, gone: Bool, timeout: Double, new: Bool = false) throws {
+        let q = wanted.lowercased(), began = CACurrentMediaTime()
+        let stop = min(deadline, began + timeout)
         repeat {
-            let there = read().entries.contains { $0.text.lowercased().contains(q) }
-            if there != gone { return }
+            let hits = read().entries.filter { $0.text.lowercased().contains(q) }
+            if gone != hits.isEmpty { /* not yet */ } else if gone || !new { return } else {
+                guard let old = hits.first, hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
+                if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
+            }
             let seen = CACurrentMediaTime()
             while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.015) }
         } while CACurrentMediaTime() < stop && !session.isCancelled
@@ -635,6 +720,9 @@ final class Act {
         var snap = read()
         leave()
         let start = CACurrentMediaTime()
+        // A new page whose title came before its content.
+        let title = { let d = diff(before, snap); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
+        while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         while snap.busy && CACurrentMediaTime() - start < 4 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.15); snap = read() }
         // A menu that was just used takes a moment to fade out.
         while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }

@@ -59,6 +59,18 @@ for other in ("Finder", "Calculator"):  # with Finder in front, then behind
     check(os.path.exists(f"{DIR}/{dst}.txt"), f"rename a file, {other} in front", (o, os.listdir(DIR)))
 o = act("Finder", {"set": "c.txt", "value": "renamed.txt"}, {"key": "cmd+shift+n"}, {"set": "untitled folder", "value": "Archive"}); time.sleep(0.4)
 check(os.path.exists(DIR + "/renamed.txt") and os.path.isdir(DIR + "/Archive"), f"set renames a file and a new folder in one batch ({o[2]:.0f} ms)", (o, os.listdir(DIR)))
+# The way most agents go about it: no select-all before the full name, no wait before the folder's name.
+open(DIR + "/plain.txt", "w").write("p")
+time.sleep(0.6)
+o = act("Finder", {"click": "plain.txt"}, {"key": "return"}, {"type": "typed.txt"}, {"key": "return"}, {"key": "cmd+shift+n"}, {"type": "Box"}, {"key": "return"}); time.sleep(0.5)
+check(os.path.exists(DIR + "/typed.txt") and os.path.isdir(DIR + "/Box") and not os.path.exists(DIR + "/untitled folder"), f"a name typed the short way: no second extension, no lost letters ({o[2]:.0f} ms)", (o, os.listdir(DIR)))
+o = act("Finder", {"click": "typed.txt"}); check(any("Row[" in l and "typed.txt" in l and "*selected" in l for l in o[0].splitlines()), "a selected row still says its name", o)
+o = act("Finder", {"click": "typed.txt"}, {"key": "return"}, {"type": "typed.md"}, {"key": "return"}); time.sleep(0.4); check('name now ends in ".txt"' in o[0], "a new extension typed over the first part is pointed out", o)
+o = act("Finder", {"key": "cmd+shift+n"}, {"set": "Box", "value": "Crate"}); time.sleep(0.5)
+check(os.path.isdir(DIR + "/Crate"), "set renames an item while another name is still open", (o, os.listdir(DIR)))
+o = act("Finder", {"right_click": "Crate"}); menu = [l for l in o[0].splitlines() if "MenuItem" in l]
+check(any("(submenu)" in l for l in menu) and len(menu) < 45, f"a context menu lists its submenus closed ({len(menu)} lines)", o)
+act("Finder", {"key": "escape"})
 check(front() == "Calculator", "Calculator stayed in front")
 act("Finder", {"key": "cmd+w"}); tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)
