@@ -1,0 +1,511 @@
+//! The X11 half: windows, pictures and input. Each agent gets its own pointer and keyboard (X calls this MPX), so its
+//! clicks and keys never touch the user's, and several agents can type in different windows at the same moment.
+use crate::platform::{Mods, Mouse, Picture, Point, Rect, Res};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use x11rb::connection::Connection;
+use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use x11rb::protocol::xinput::{self, ConnectionExt as _, HierarchyChange, HierarchyChangeData, HierarchyChangeDataAddMaster, HierarchyChangeDataRemoveMaster};
+use x11rb::protocol::xkb::ConnectionExt as _;
+use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, FocusInEvent, GetPropertyReply, ImageFormat, InputFocus, MapState, ModMask, NotifyDetail, NotifyMode, StackMode, Window, WindowClass,
+    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, FOCUS_IN_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::protocol::Event;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+x11rb::atom_manager! {
+    pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL,
+        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, }
+}
+
+#[derive(Clone, Debug)]
+pub struct XWindow { pub id: u32, pub pid: u32, pub title: String, pub class: String, pub rect: Rect, pub popup: bool, pub active: bool, pub modal: bool }
+
+struct Device { pointer: u16, keyboard: u16, keys: u16, own: bool }
+
+pub struct X {
+    c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, pings: u32, redirected: HashSet<u32>,
+    keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
+}
+
+fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
+
+impl X {
+    pub fn connect() -> Res<X> {
+        let (c, n) = x(x11rb::connect(None))?;
+        let root = c.setup().roots[n].root;
+        let atoms = x(x(Atoms::new(&c))?.reply())?;
+        let _ = c.composite_query_version(0, 4).map(|r| r.reply());
+        let _ = c.xinput_xi_query_version(2, 3).map(|r| r.reply());
+        let devices = c.xinput_xi_query_device(xinput::Device::ALL).ok().and_then(|r| r.reply().ok()).map(|r| r.infos).unwrap_or_default();
+        let user_pointer = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_POINTER && !d.name.starts_with(b"cu ")).map_or(2, |d| d.deviceid);
+        let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
+        let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
+        Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7 })
+    }
+
+    fn words(&self, w: u32, atom: u32) -> Vec<u32> {
+        self.c.get_property(false, w, atom, AtomEnum::ANY, 0, 4096).ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().map(|v| v.collect())).unwrap_or_default()
+    }
+
+    /// Exactly where the user's keyboard points (0 and 1: nowhere in particular).
+    pub fn keyboard_at(&self) -> u32 { self.c.xinput_xi_get_focus(self.user_keyboard).ok().and_then(|r| r.reply().ok()).map_or(0, |r| r.focus) }
+
+    /// Every top window there is, shown or not.
+    pub fn all(&self) -> Vec<u32> { self.c.query_tree(self.root).ok().and_then(|r| r.reply().ok()).map(|r| r.children).unwrap_or_default() }
+
+    pub fn shown(&self, w: u32) -> bool { self.c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE) }
+
+    /// The process a window belongs to, asking its parents if it does not say.
+    pub fn pid(&self, mut w: u32) -> u32 {
+        while w > 1 && w != self.root {
+            if let Some(p) = self.words(w, self.atoms._NET_WM_PID).first() { return *p; }
+            w = self.c.query_tree(w).ok().and_then(|r| r.reply().ok()).map_or(0, |t| t.parent);
+        }
+        0
+    }
+
+    /// Hear about the user's own clicks and keys (that they happened, not what they were).
+    pub fn watch_user(&self) {
+        let mask = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_KEY_PRESS] };
+        let _ = self.c.xinput_xi_select_events(self.root, &[mask]);
+        let _ = self.c.sync();
+    }
+    /// Has the user done anything since the last call that could move their keyboard to another window?
+    pub fn user_acted(&self) -> bool {
+        let mut acted = false;
+        while let Ok(Some(e)) = self.c.poll_for_event() {
+            match e {
+                Event::XinputRawButtonPress(e) => acted |= e.deviceid == self.user_pointer,
+                Event::XinputRawKeyPress(e) if e.deviceid == self.user_keyboard => {
+                    let mods = self.c.xinput_xi_query_pointer(self.root, self.user_pointer).ok().and_then(|r| r.reply().ok()).map_or(0, |r| r.mods.effective);
+                    acted |= mods & u32::from(u16::from(ModMask::M1 | ModMask::M4 | ModMask::CONTROL)) != 0;
+                }
+                _ => {}
+            }
+        }
+        acted
+    }
+
+    /// Return the user's keyboard to `user`. A window that just appeared is also tucked in behind theirs.
+    pub fn give_back(&self, user: u32, taker: u32, new: bool) {
+        let _ = self.c.xinput_xi_set_focus(user, x11rb::CURRENT_TIME, self.user_keyboard);
+        if !new { self.remind_manager(); let _ = self.c.sync(); return; }
+        let (theirs, taker) = (self.top(user), self.top(taker));
+        let _ = self.c.change_window_attributes(taker, &ChangeWindowAttributesAux::new().override_redirect(1));
+        let _ = self.c.configure_window(taker, &ConfigureWindowAux::new().sibling(theirs).stack_mode(StackMode::BELOW));
+        let _ = self.c.change_window_attributes(taker, &ChangeWindowAttributesAux::new().override_redirect(0));
+        self.remind_manager();
+        let _ = self.c.sync();
+    }
+
+    /// The window with the user's keyboard. Not what the window manager says: it also counts windows agents type in.
+    pub fn active(&self) -> u32 {
+        let managed = self.words(self.root, self.atoms._NET_CLIENT_LIST);
+        let mut w = self.keyboard_at();
+        // Toolkits put the focus on a helper window inside their own.
+        while w > 1 && w != self.root {
+            if managed.contains(&w) { return w; }
+            let Some(t) = self.c.query_tree(w).ok().and_then(|r| r.reply().ok()) else { break };
+            if managed.is_empty() && t.parent == self.root { return w; }
+            w = t.parent;
+        }
+        0
+    }
+
+    /// Every window that belongs to an app, topmost first, asked in one round trip per question.
+    pub fn windows(&self) -> Vec<XWindow> {
+        let tops = self.c.query_tree(self.root).ok().and_then(|r| r.reply().ok()).map(|r| r.children).unwrap_or_default();
+        let mut managed = self.words(self.root, self.atoms._NET_CLIENT_LIST_STACKING);
+        if managed.is_empty() { managed = self.words(self.root, self.atoms._NET_CLIENT_LIST); }
+        let bare = managed.is_empty(); // no window manager: every top window with a class is an app window
+        let known: HashSet<u32> = managed.iter().copied().collect();
+        let all: Vec<u32> = managed.iter().copied().chain(tops.into_iter().filter(|w| !known.contains(w))).collect();
+        let active = self.active();
+        let a = &self.atoms;
+        let asked: Vec<_> = all.iter().map(|&w| (w,
+            self.c.get_window_attributes(w), self.c.get_geometry(w), self.c.translate_coordinates(w, self.root, 0, 0),
+            self.c.get_property(false, w, a._NET_WM_PID, AtomEnum::CARDINAL, 0, 1), self.c.get_property(false, w, a._NET_WM_NAME, a.UTF8_STRING, 0, 256),
+            self.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256), self.c.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256),
+            self.c.get_property(false, w, a._NET_WM_STATE, AtomEnum::ATOM, 0, 32))).collect();
+        let mut out = vec![];
+        for (id, attributes, geometry, origin, pid, name, old_name, class, state) in asked {
+            let (Some(at), Some(g), Some(o)) = (attributes.ok().and_then(|r| r.reply().ok()), geometry.ok().and_then(|r| r.reply().ok()), origin.ok().and_then(|r| r.reply().ok())) else { continue };
+            let bytes = |r: Result<x11rb::cookie::Cookie<'_, _, GetPropertyReply>, _>| r.ok().and_then(|r| r.reply().ok()).map(|r| r.value).unwrap_or_default();
+            let pid = pid.ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().and_then(|mut v| v.next())).unwrap_or(0);
+            let (name, old_name, class) = (bytes(name), bytes(old_name), bytes(class));
+            let states: Vec<u32> = state.ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().map(|v| v.collect())).unwrap_or_default();
+            let ours = known.contains(&id) || (bare && !at.override_redirect && !class.is_empty());
+            if at.map_state != MapState::VIEWABLE && !ours { continue; }
+            if !ours && !(at.override_redirect && pid != 0) { continue; }
+            if bare && ours && at.map_state != MapState::VIEWABLE { continue; }
+            let title = String::from_utf8_lossy(if name.is_empty() { &old_name } else { &name }).into_owned();
+            let class = class.split(|b| *b == 0).nth(1).map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();
+            out.push(XWindow { id, pid, title, class, rect: Rect { x: o.dst_x as f64, y: o.dst_y as f64, w: g.width as f64, h: g.height as f64 }, popup: !ours, active: id == active,
+                modal: states.contains(&a._NET_WM_STATE_MODAL) });
+        }
+        out.reverse();
+        out
+    }
+
+    /// The child of the root that holds this window (the window manager's frame, or the window itself).
+    pub fn top(&self, w: u32) -> u32 {
+        let mut now = w;
+        while let Some(t) = self.c.query_tree(now).ok().and_then(|r| r.reply().ok()) { if t.parent == self.root || t.parent == 0 { break; } now = t.parent; }
+        now
+    }
+
+    // ---- pictures
+
+    pub fn capture(&mut self, w: Option<u32>) -> Res<Picture> {
+        let Some(w) = w else {
+            let g = x(x(self.c.get_geometry(self.root))?.reply())?;
+            return self.pixels(self.root, g.width, g.height, g.depth, Point::default());
+        };
+        let top = self.top(w);
+        // Redirected windows keep all their pixels, so covered ones can be read too. A compositor does this already.
+        if self.redirected.insert(top) {
+            x(self.c.composite_redirect_window(top, Redirect::AUTOMATIC))?;
+            let _ = self.c.sync();
+            std::thread::sleep(Duration::from_millis(60)); // the app redraws what was covered
+        }
+        let g = x(x(self.c.get_geometry(top))?.reply())?;
+        let pixmap = x(self.c.generate_id())?;
+        let named = self.c.composite_name_window_pixmap(top, pixmap).map(|r| r.check().is_ok()).unwrap_or(false);
+        let origin = Point { x: g.x as f64 + g.border_width as f64, y: g.y as f64 + g.border_width as f64 };
+        let r = self.pixels(if named { pixmap } else { top }, g.width, g.height, g.depth, origin);
+        if named { let _ = self.c.free_pixmap(pixmap); }
+        r.map_err(|_| "this window cannot be photographed (it may be minimized)".into())
+    }
+
+    fn pixels(&self, d: u32, w: u16, h: u16, depth: u8, origin: Point) -> Res<Picture> {
+        let image = x(x(self.c.get_image(ImageFormat::Z_PIXMAP, d, 0, 0, w, h, !0))?.reply())?;
+        if !matches!(depth, 24 | 32) || image.data.len() < w as usize * h as usize * 4 { return Err(format!("unsupported screen depth {depth}")); }
+        let rgb = image.data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        Ok(Picture { w: w as usize, h: h as usize, rgb, origin })
+    }
+
+    // ---- input
+
+    /// Our own pointer and keyboard, made on first use. Where the server refuses, the shared ones are used.
+    fn device(&mut self) -> Res<(u16, u16)> {
+        if let Some(d) = &self.device { return Ok((d.pointer, d.keyboard)); }
+        let name = format!("cu {}", std::process::id());
+        let list = |x: &X| x.c.xinput_xi_query_device(xinput::Device::ALL).ok().and_then(|r| r.reply().ok()).map(|r| r.infos).unwrap_or_default();
+        // Ones left behind by an agent that was killed.
+        for d in list(self) {
+            let n = String::from_utf8_lossy(&d.name).into_owned();
+            if let Some(pid) = n.strip_prefix("cu ").and_then(|n| n.strip_suffix(" pointer")).filter(|_| d.type_ == xinput::DeviceType::MASTER_POINTER).and_then(|n| n.parse::<u32>().ok()) {
+                if !std::path::Path::new(&format!("/proc/{pid}")).exists() { self.remove(d.deviceid); }
+            }
+        }
+        let add = HierarchyChange { len: 2 + name.len().div_ceil(4) as u16, data: HierarchyChangeData::AddMaster(HierarchyChangeDataAddMaster { send_core: true, enable: true, name: name.clone().into_bytes() }) };
+        let made = self.c.xinput_xi_change_hierarchy(&[add]).map(|r| r.check().is_ok()).unwrap_or(false);
+        let find = |infos: &[xinput::XIDeviceInfo], suffix: &str| infos.iter().find(|d| d.name == format!("{name} {suffix}").into_bytes()).map(|d| d.deviceid);
+        let infos = list(self);
+        let d = match (made, find(&infos, "pointer"), find(&infos, "keyboard")) {
+            (true, Some(pointer), Some(keyboard)) => {
+                // From here on our XTEST events come from these devices.
+                x(x(self.c.xinput_xi_set_client_pointer(x11rb::NONE, pointer))?.check())?;
+                let keys = find(&infos, "XTEST keyboard").unwrap_or(keyboard);
+                Device { pointer, keyboard, keys, own: true }
+            }
+            _ => {
+                let master = |t| infos.iter().find(|d| d.type_ == t).map(|d| d.deviceid);
+                let keyboard = master(xinput::DeviceType::MASTER_KEYBOARD).unwrap_or(3);
+                Device { pointer: master(xinput::DeviceType::MASTER_POINTER).unwrap_or(2), keyboard, keys: keyboard, own: false }
+            }
+        };
+        let ids = (d.pointer, d.keyboard);
+        self.device = Some(d);
+        self.read_keys()?;
+        Ok(ids)
+    }
+
+    fn remove(&self, pointer: u16) {
+        let gone = HierarchyChange { len: 3, data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: pointer, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) };
+        if let Ok(Err(e)) = self.c.xinput_xi_change_hierarchy(&[gone]).map(|r| r.check()) { eprintln!("could not remove pointer {pointer}: {e:?}"); }
+    }
+
+    fn read_keys(&mut self) -> Res<()> {
+        let (lo, hi) = (self.c.setup().min_keycode, self.c.setup().max_keycode);
+        let m = x(x(self.c.get_keyboard_mapping(lo, hi - lo + 1))?.reply())?;
+        self.per_key = m.keysyms_per_keycode;
+        self.keys.clear(); self.spare.clear();
+        for (i, syms) in m.keysyms.chunks(m.keysyms_per_keycode.max(1) as usize).enumerate() {
+            let code = lo + i as u8;
+            if syms.iter().all(|s| *s == 0) { self.spare.push(code); continue; }
+            for (shift, s) in syms.iter().take(2).enumerate() { if *s != 0 { self.keys.entry(*s).or_insert((code, shift == 1)); } }
+        }
+        Ok(())
+    }
+
+    /// While we act on an app, our pointer and keyboard are its main ones. Menus it opens, keyboard grabs it makes and
+    /// focus it asks for then use ours, not the user's. `w` is any window of the app.
+    pub fn adopt(&mut self, w: u32, on: bool) {
+        if on && self.device().is_err() { return; }
+        let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
+        let _ = self.c.xinput_xi_set_client_pointer(w, if on { d.pointer } else { self.user_pointer }).map(|r| r.check());
+    }
+
+    /// Point our keyboard at a window. The user's keyboard keeps pointing at theirs.
+    pub fn focus(&mut self, w: u32) -> Res<()> {
+        let (_, keyboard) = self.device()?;
+        let now = self.c.xinput_xi_get_focus(keyboard).ok().and_then(|r| r.reply().ok()).map_or(0, |r| r.focus);
+        if now != w {
+            x(x(self.c.xinput_xi_set_focus(w, x11rb::CURRENT_TIME, keyboard))?.check()).map_err(|_| "this window cannot take the keyboard (minimized?)".to_string())?;
+            self.remind_manager();
+            let _ = self.c.sync();
+        }
+        Ok(())
+    }
+
+    /// Window managers take our keyboard moving for the user changing windows, and would send the user's Alt+F4 there.
+    /// Tell them where the user still is, on the frame they put around the window and on the window itself: some listen
+    /// to one, some to the other.
+    fn remind_manager(&self) {
+        let user = self.active();
+        if user == 0 { return; }
+        let frame = self.top(user);
+        let say = |window, detail| {
+            let e = FocusInEvent { response_type: FOCUS_IN_EVENT, detail, sequence: 0, event: window, mode: NotifyMode::NORMAL };
+            let _ = self.c.send_event(false, window, EventMask::FOCUS_CHANGE, e);
+        };
+        if frame != user { say(frame, NotifyDetail::NONLINEAR_VIRTUAL); }
+        say(user, NotifyDetail::NONLINEAR);
+    }
+
+    /// Take our keyboard away from whatever it points at.
+    pub fn unfocus(&mut self) {
+        let Some(keyboard) = self.device.as_ref().filter(|d| d.own).map(|d| d.keyboard) else { return };
+        // Onto a tiny window of our own: pointing it at nothing makes window managers look for something to focus.
+        if self.rest == 0 {
+            let Ok(id) = self.c.generate_id() else { return };
+            let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+            let _ = self.c.map_window(id);
+            self.rest = id;
+        }
+        let _ = self.c.xinput_xi_set_focus(self.rest, x11rb::CURRENT_TIME, keyboard);
+        self.remind_manager();
+        let _ = self.c.sync();
+    }
+
+    /// Window managers grab plain clicks to focus and raise the clicked window, for any pointer. While this unused
+    /// modifier is down on our keyboard our clicks are not plain to them; apps ignore it.
+    fn unplain(&self, on: bool) {
+        let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
+        let bit = ModMask::M3;
+        for id in [d.keys, d.keyboard] { let _ = self.c.xkb_latch_lock_state(id, bit, if on { bit } else { ModMask::default() }, false, 0u8.into(), ModMask::default(), false, 0); }
+    }
+
+    fn fake(&self, kind: u8, detail: u8, at: Point) -> Res<()> {
+        x(self.c.xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, self.root, at.x as i16, at.y as i16, 0)).map(|_| ())
+    }
+
+    fn press_mods(&mut self, m: Mods, down: bool) -> Res<()> {
+        let kind = if down { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT };
+        for (on, sym) in [(m.ctrl, 0xffe3u32), (m.alt, 0xffe9), (m.shift, 0xffe1), (m.meta, 0xffeb)] {
+            if on { let (code, _) = *self.keys.get(&sym).ok_or("this keyboard has no such modifier")?; self.fake(kind, code, Point::default())?; }
+        }
+        Ok(())
+    }
+
+    /// Press at a point of a window even if other windows cover it. If something is on top, the window is lifted and
+    /// put back within the same burst of requests, so nothing is drawn in between and focus does not move.
+    pub fn mouse(&mut self, w: u32, at: Point, what: Mouse, mods: Mods) -> Res<()> {
+        self.device()?;
+        let top = self.top(w);
+        // The app's own open menu is not in the way: it is what we mean to click.
+        let pid = self.pid(w);
+        let own: Vec<u32> = self.windows().iter().filter(|p| p.popup && p.pid == pid).map(|p| p.id).chain([top]).collect();
+        let covered = self.over(&own, at) || if let Mouse::Drag { to } = what { self.over(&own, to) } else { false };
+        let above = if covered { self.lift(top)? } else { None };
+        self.unplain(true);
+        let done = self.gesture(at, what, mods);
+        self.unplain(false);
+        self.behind = w;
+        if covered { self.lower(top, above)?; }
+        x(self.c.flush())?;
+        let _ = self.c.sync();
+        done
+    }
+
+    /// Is a window that is not one of these at this point?
+    fn over(&self, own: &[u32], at: Point) -> bool {
+        self.c.translate_coordinates(self.root, self.root, at.x as i16, at.y as i16).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.child != 0 && !own.contains(&r.child))
+    }
+
+    fn lift(&self, top: u32) -> Res<Option<u32>> {
+        let order = x(x(self.c.query_tree(self.root))?.reply())?.children;
+        let above = order.iter().position(|w| *w == top).and_then(|i| order.get(i + 1)).copied();
+        // Skips the window manager, which would also move focus.
+        x(self.c.change_window_attributes(top, &ChangeWindowAttributesAux::new().override_redirect(1)))?;
+        x(self.c.configure_window(top, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE)))?;
+        Ok(above)
+    }
+    fn lower(&self, top: u32, above: Option<u32>) -> Res<()> {
+        if let Some(above) = above { x(self.c.configure_window(top, &ConfigureWindowAux::new().sibling(above).stack_mode(StackMode::BELOW)))?; }
+        x(self.c.change_window_attributes(top, &ChangeWindowAttributesAux::new().override_redirect(0)))?;
+        Ok(())
+    }
+
+    fn gesture(&mut self, at: Point, what: Mouse, mods: Mods) -> Res<()> {
+        self.fake(MOTION_NOTIFY_EVENT, 0, at)?;
+        if mods != Mods::default() { self.press_mods(mods, true)?; }
+        let button = |x: &X, n: u8, times: u32| -> Res<()> { for _ in 0..times { x.fake(BUTTON_PRESS_EVENT, n, at)?; x.fake(BUTTON_RELEASE_EVENT, n, at)?; } Ok(()) };
+        let r = match what {
+            Mouse::Move => Ok(()),
+            Mouse::Click { right, count } => button(self, if right { 3 } else { 1 }, count),
+            Mouse::Scroll { dx, dy } => button(self, if dy > 0 { 4 } else { 5 }, dy.unsigned_abs().min(400)).and_then(|_| button(self, if dx > 0 { 6 } else { 7 }, dx.unsigned_abs().min(400))),
+            Mouse::Drag { to } => {
+                self.fake(BUTTON_PRESS_EVENT, 1, at)?;
+                for i in 1..=12 {
+                    let t = i as f64 / 12.0;
+                    self.fake(MOTION_NOTIFY_EVENT, 0, Point { x: at.x + (to.x - at.x) * t, y: at.y + (to.y - at.y) * t })?;
+                    let _ = self.c.flush();
+                    std::thread::sleep(Duration::from_millis(6));
+                }
+                self.fake(BUTTON_RELEASE_EVENT, 1, to)
+            }
+        };
+        if mods != Mods::default() { self.press_mods(mods, false)?; }
+        r
+    }
+
+    pub fn key(&mut self, w: u32, name: &str, mut mods: Mods) -> Res<()> {
+        self.device()?;
+        self.behind = w;
+        let sym = keysym(name).ok_or_else(|| format!("unknown key {name}"))?;
+        let (code, shift) = self.code(sym)?;
+        mods.shift |= shift;
+        self.press_mods(mods, true)?;
+        self.fake(KEY_PRESS_EVENT, code, Point::default())?;
+        self.fake(KEY_RELEASE_EVENT, code, Point::default())?;
+        self.press_mods(mods, false)?;
+        x(self.c.sync())
+    }
+
+    pub fn type_text(&mut self, w: u32, text: &str) -> Res<()> {
+        self.device()?;
+        self.behind = w;
+        let mut shifted = false;
+        for ch in text.chars() {
+            let sym = match ch { '\n' => 0xff0d, '\t' => 0xff09, c => char_sym(c) };
+            let (code, shift) = self.code(sym)?;
+            if shift != shifted { self.press_mods(Mods { shift: true, ..Mods::default() }, shift)?; shifted = shift; }
+            self.fake(KEY_PRESS_EVENT, code, Point::default())?;
+            self.fake(KEY_RELEASE_EVENT, code, Point::default())?;
+        }
+        if shifted { self.press_mods(Mods { shift: true, ..Mods::default() }, false)?; }
+        x(self.c.sync())
+    }
+
+    /// The key for a symbol. Characters this keyboard lacks (é, 中, emoji) borrow a key that has nothing on it.
+    fn code(&mut self, sym: u32) -> Res<(u8, bool)> {
+        if let Some(k) = self.keys.get(&sym) { return Ok(*k); }
+        if self.spare.is_empty() { return Err("this keyboard has no free key for that character: use set instead of type".into()); }
+        let code = self.spare[self.next_spare % self.spare.len()];
+        self.next_spare += 1;
+        self.keys.retain(|_, k| k.0 != code);
+        x(self.c.sync())?;
+        std::thread::sleep(Duration::from_millis(15)); // the app looks up earlier keys before this one changes
+        self.map_key(code, sym)?;
+        x(self.c.sync())?;
+        std::thread::sleep(Duration::from_millis(15));
+        self.keys.insert(sym, (code, false));
+        self.borrowed.insert(code);
+        Ok((code, false))
+    }
+
+    /// Put a symbol on a free key: of our keyboard, and of the user's, which is the one many apps look symbols up on.
+    fn map_key(&self, code: u8, sym: u32) -> Res<()> {
+        let own = self.device.as_ref().filter(|d| d.own).map(|d| d.pointer);
+        let map = || -> Res<()> { x(x(self.c.change_keyboard_mapping(1, code, self.per_key, &vec![sym; self.per_key as usize]))?.check()) };
+        map()?;
+        let Some(own) = own else { return Ok(()) };
+        // "The" keyboard of a connection is the one that belongs to its pointer.
+        let _ = self.c.xinput_xi_set_client_pointer(x11rb::NONE, self.user_pointer);
+        let done = map();
+        let _ = self.c.xinput_xi_set_client_pointer(x11rb::NONE, own);
+        done
+    }
+
+    /// Wait until an app has handled every key and click sent so far. Accessibility calls reach it by another road and
+    /// could otherwise overtake them. Apps answer this ping (made for "not responding" checks) in the order of input.
+    pub fn catch_up(&mut self) {
+        let w = std::mem::take(&mut self.behind);
+        if w == 0 || !self.words(w, self.atoms.WM_PROTOCOLS).contains(&self.atoms._NET_WM_PING) { return; }
+        if self.pings == 0 { let _ = self.c.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY)); }
+        self.pings += 1;
+        let e = ClientMessageEvent::new(32, w, self.atoms.WM_PROTOCOLS, [self.atoms._NET_WM_PING, self.pings, w, std::process::id(), 0]);
+        let _ = self.c.send_event(false, w, EventMask::NO_EVENT, e);
+        let _ = self.c.flush();
+        let end = std::time::Instant::now() + Duration::from_millis(250);
+        while std::time::Instant::now() < end {
+            while let Ok(Some(e)) = self.c.poll_for_event() {
+                if let Event::ClientMessage(m) = e { let d = m.data.as_data32(); if m.window == self.root && d[1] == self.pings && d[2] == w { return; } }
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+
+    // ---- windows
+
+    fn ask_manager(&self, w: u32, kind: u32, data: [u32; 5]) {
+        let e = ClientMessageEvent::new(32, w, kind, data);
+        let _ = self.c.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, e);
+        let _ = self.c.sync();
+    }
+
+    pub fn bring_to_front(&self, w: u32) -> bool {
+        if self.active() == w { return true; }
+        if self.words(self.root, self.atoms._NET_CLIENT_LIST).is_empty() {
+            let _ = self.c.map_window(w);
+            let _ = self.c.configure_window(self.top(w), &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+            let _ = self.c.set_input_focus(InputFocus::PARENT, w, x11rb::CURRENT_TIME);
+            let _ = self.c.sync();
+        } else { self.ask_manager(w, self.atoms._NET_ACTIVE_WINDOW, [2, x11rb::CURRENT_TIME, 0, 0, 0]); }
+        for _ in 0..60 { if self.active() == w { return true; } std::thread::sleep(Duration::from_millis(5)); }
+        false
+    }
+
+    pub fn close(&self, w: u32) -> bool {
+        let e = ClientMessageEvent::new(32, w, self.atoms.WM_PROTOCOLS, [self.atoms.WM_DELETE_WINDOW, x11rb::CURRENT_TIME, 0, 0, 0]);
+        let sent = self.c.send_event(false, w, EventMask::NO_EVENT, e).is_ok();
+        sent && self.c.sync().is_ok()
+    }
+
+    pub fn place(&self, w: u32, at: Option<Point>, size: Option<Point>) -> bool {
+        let mut c = ConfigureWindowAux::new();
+        if let Some(p) = at { c = c.x(p.x as i32).y(p.y as i32); }
+        if let Some(s) = size { c = c.width(s.x.max(1.0) as u32).height(s.y.max(1.0) as u32); }
+        self.c.configure_window(w, &c).is_ok() && self.c.sync().is_ok()
+    }
+
+    /// Invisible margin a GTK window draws its shadow in: left, top.
+    pub fn shadow(&self, w: u32) -> Point {
+        let m = self.words(w, self.atoms._GTK_FRAME_EXTENTS);
+        if m.len() == 4 { Point { x: m[0] as f64, y: m[2] as f64 } } else { Point::default() }
+    }
+}
+
+impl Drop for X {
+    fn drop(&mut self) {
+        for code in std::mem::take(&mut self.borrowed) { let _ = self.map_key(code, 0); }
+        if let Some(d) = &self.device { if d.own { self.remove(d.pointer); let _ = self.c.sync(); } }
+    }
+}
+
+fn char_sym(c: char) -> u32 { let n = c as u32; if (0x20..0x7f).contains(&n) || (0xa0..0x100).contains(&n) { n } else { 0x0100_0000 | n } }
+
+fn keysym(k: &str) -> Option<u32> {
+    let mut chars = k.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) { return Some(char_sym(c)); }
+    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) { return Some(0xffbd + n); }
+    Some(match k {
+        "return" | "enter" => 0xff0d, "tab" => 0xff09, "space" => 0x20, "escape" | "esc" => 0xff1b, "delete" | "backspace" => 0xff08, "forwarddelete" | "del" => 0xffff,
+        "home" => 0xff50, "left" => 0xff51, "up" => 0xff52, "right" => 0xff53, "down" => 0xff54, "pageup" => 0xff55, "pagedown" => 0xff56, "end" => 0xff57,
+        "insert" => 0xff63, "menu" => 0xff67, _ => return None,
+    })
+}

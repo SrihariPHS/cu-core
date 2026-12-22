@@ -1,0 +1,9 @@
+{
+  "app": "CuFixture",
+  "tests": [
+    {"name": "loads data", "steps": [{"click": "Load Data"}, {"expect": "Loading"}, {"wait_for": "Loaded"}, {"expect": "Loaded 42 records"}]},
+    {"name": "fills the form", "steps": [{"set": "Full name", "value": "Ada"}, {"set": "Size", "value": "Large"}, {"set": "I agree", "value": true},
+      {"expect": "Full name", "value": "Ada"}, {"expect": "Size", "value": "Large"}, {"expect": "I agree", "value": true}]},
+    {"name": "confirms the sheet", "steps": [{"click": "Open Sheet"}, {"set": "Sheet field", "value": "yes"}, {"click": "Confirm Sheet"}, {"expect": "Confirmed yes"}, {"expect_gone": "Sheet field"}]}
+  ]
+}

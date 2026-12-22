@@ -4,9 +4,11 @@ APPDIR ?= $(HOME)/Applications
 
 all: build/cu-core build/cu
 
-build/cu-core: main.swift
+SOURCES = $(wildcard mac/*.swift)
+
+build/cu-core: $(SOURCES)
 	@mkdir -p build
-	swiftc $(SWIFTFLAGS) main.swift -o $@
+	swiftc $(SWIFTFLAGS) $(SOURCES) -o $@
 	strip -x $@
 
 build/cu: cu.c
@@ -25,10 +27,24 @@ install: app build/cu
 	mkdir -p $(APPDIR) $(PREFIX)/bin
 	rm -rf $(APPDIR)/CuCore.app
 	cp -R build/CuCore.app $(APPDIR)/CuCore.app
-	cp build/cu $(PREFIX)/bin/cu
+	cp build/cu $(PREFIX)/bin/cu.new && mv -f $(PREFIX)/bin/cu.new $(PREFIX)/bin/cu   # agents may be running the old one
+	-pkill -f '^$(APPDIR)/CuCore.app/Contents/MacOS/cu-core$$'   # the next call starts the new one
 	@echo "Installed. Add to Claude Code:  claude mcp add cu -- $(PREFIX)/bin/cu mcp"
+
+# Needs a Mac whose terminal has Accessibility and Screen Recording. Starts its own daemon next to an installed one,
+# and works only in its own two apps, in its own folder, and in Calculator and Finder.
+export CU_SOCK ?= $(HOME)/.cu/test.sock
+test: all
+	sh tests/fixture/build.sh && sh tests/textedit.sh
+	build/cu-core & pid=$$!; sleep 1; for t in client fixture background agents; do python3 tests/$$t.py || bad=1; done; kill $$pid; test -z "$$bad"
+
+# Linux and Windows builds and the Linux tests, in a container.
+cross:
+	docker build -t cu-cross cross/docker
+	docker run --rm --init -v "$(CURDIR)":/repo cu-cross sh -c 'export CU=/repo/cross/target/release/cu; cargo test --release && cargo build --release && cargo build --release --target x86_64-pc-windows-gnu \
+		&& for t in "gtk.py" "gtk.py gtk4" agents.py "web.py chromium" "web.py firefox-esr"; do $$CU --space -- python3 tests/$$t || exit 1; done'
 
 clean:
 	rm -rf build
 
-.PHONY: all app install clean
+.PHONY: all app install test cross clean

@@ -1,71 +1,47 @@
-# cu-core v2 design
+# Design
 
-Goal: the fastest, smallest macOS computer use for agents. What matters is
-**agent turns**, not tool milliseconds: a 5 ms click that forces the model to
-re-read the screen costs a 2-10 s model turn. So v2 optimizes, in order:
+Goal: the fewest, shortest model turns, without disturbing the person at the computer. A 5 ms click that makes the model look
+again costs a 2 to 10 s turn, so turns come first and milliseconds second.
 
-1. **No verification turns.** Every action returns what changed (a diff of the
-   compact state). Values are visible (`= "421"`), so the agent never needs a
-   screenshot to read a result.
-2. **Many actions per turn.** `act` takes a list of steps.
-3. **Native MCP, zero startup.** The daemon speaks MCP JSON-RPC on its socket;
-   `cu mcp` is a ~1 ms C shim piping stdio to it.
-4. **Few tokens.** Flat state: only actionable or valued elements, short ids that
-   reset every snapshot, no layout-only lines.
-5. **Never steal the user's input.** AX press / set value first; keys and typing
-   go to the target pid (`CGEventPostToPid`), not the global HID stream.
-6. **Own permissions.** Shipped as `CuCore.app` (LSUIElement), started through
-   LaunchServices so macOS grants Accessibility to CuCore itself, not to
-   whichever terminal or agent launched it.
+1. **The answer is the check.** Every act returns the difference between before and after. If nothing changed in the tree but the
+   picture did, it says so and shows the picture.
+2. **Batches that survive reality.** Steps are resolved when they run. A label that is not there yet is waited for; an element
+   that was rebuilt is found again; an ambiguous label stops the batch with the choices listed, because pressing the wrong
+   button is worse than asking. The first failure stops the batch and says what was on screen.
+3. **Read little.** One line per useful element. Rows out of view are counted, not listed. Text that repeats its parent is dropped.
+4. **Ask the element first.** Accessibility actions and values where they exist, then keys and mouse sent to that window only,
+   then reading the picture.
+5. **Never guess that it worked.** Values are read back. A press on a disabled item is not a success, even where the system says so.
 
-## Pieces
+## macOS (`mac/`, `cu.c`)
 
-| file | what |
-|---|---|
-| `main.swift` | daemon `cu-core`: socket server, MCP + legacy line protocol, AX engine |
-| `cu.c` | client `cu`: `cu mcp` (stdio <-> socket pipe) and `cu <op> args...` CLI |
-| `Makefile` | builds both, bundles `CuCore.app`, ad-hoc signs, installs |
+One daemon holds the permissions and the warm state; `cu` is a small C client that pipes MCP to its socket
+(`$CU_SOCK` or `~/.cu/core.sock`).
 
-Socket: `$CU_SOCK` or `~/.cu/core.sock`.
+- `Snapshot.swift` reads a level of the tree at a time with several requests in flight; the app answers them in one go.
+- `KeyFocus.swift` makes a window key without raising it, with the window-server records yabai found. The user's app is told
+  nothing, so it keeps the keyboard.
+- `Sessions.swift`: one session per connection, with its own window per app. Agents take turns in an app; a turn is given up while
+  waiting. Before any key, the caret must be in this agent's own window, or nothing is typed.
+- Save and Open panels of sandboxed apps belong to another process. Keys for them go to whoever really owns the window.
+- Parts of a window that no element covers are compared with the picture once, so a canvas is pointed out instead of missed.
 
-## MCP tools (keep descriptions short: they cost tokens every session)
+## Linux and Windows (`cross/`)
 
-- `apps()` running regular apps: `Name [bundle.id]`.
-- `state(app, find?)` compact state of the app's windows. Header line
-  `App "Window title"`, then one line per element:
-  `e7 Button "7"`, `e2 StaticText = "421"`, `e9 TextField "Search" = "abc" *focused`.
-  Label = title || description || placeholder; value printed separately when it
-  is a string/number and differs from the label. Layout-only roles (Group,
-  SplitGroup, Splitter, ScrollArea, Toolbar without label...) are skipped but
-  their children are walked. `find` filters lines case-insensitively.
-  Ids are `e1..eN`, reset on every `state` call for that app (old map discarded).
-- `act(app, steps, return_state=true)` runs steps in order and stops at the first
-  error (reporting which step). Steps:
-  `{"click":"e7"}` (AXPress; fallback: post a mouse click at the element center
-  to the pid), `{"set":"e9","value":"abc"}` (AXValue), `{"type":"hello"}`
-  (types into the focused element: CGEventPostToPid unicode events),
-  `{"key":"cmd+shift+t"}` (modifiers cmd/shift/alt/ctrl, letters, digits,
-  return/tab/escape/space/delete/arrows/home/end/pageup/pagedown/f1-f12),
-  `{"scroll":"e3","dy":-5}`, `{"wait":100}` (ms), `{"focus":true}` (raise app),
-  `{"move":[x,y]}` / `{"size":[w,h]}` (front window).
-  After the steps, settle (re-read every 20 ms until two reads match, cap
-  250 ms) and return only the lines that changed vs. the state before the act
-  (`+ line` / `- line`), or `(no visible change)`. Ids in the returned diff
-  come from a fresh snapshot, so they are valid for the next act.
-- `screenshot(app?)` capture the app's front window (or the screen) to a PNG
-  path, returned with its origin and scale.
-- `safari_js(code)` run JavaScript in Safari's current tab.
+No daemon: every agent runs its own `cu mcp`. `engine.rs` (batches, waiting, diffs), `screen.rs` (the printed form) and `steps.rs`
+are shared, and answer in the same form as the Mac. `platform.rs` is all a system has to provide.
 
-## Legacy CLI
+**Linux.** `dbus.rs` is a small D-Bus client that sends a whole level of questions at once; that is why a window reads in about
+10 ms. `x11.rs` gives each agent its own pointer and keyboard (X calls it MPX) and, while it acts, makes them the app's main ones,
+so menus and grabs use the agent's and not the user's. `guard.rs` watches for windows that take the user's keyboard because of
+something an agent did and gives it back within about 2 ms, unless the user clicked or used a shortcut, or started the app
+themselves. `space.rs` is `--space`: Xvfb, a window manager and a session bus of its own, all of which end with it.
 
-`cu ping | apps | state <app> [find] | act <app> '<json steps>' | shot [app] |
-js <code>` maps onto the same functions (tab-separated line protocol), so shell
-use and benchmarks keep working.
+Per toolkit, found the hard way: GTK 3 raises a window when asked for focus (so it is clicked instead), counts inserted text in
+bytes, and GTK 4 knows places only inside a window. Firefox answers "none" to the first question of each kind, so each is asked
+once in advance. Chromium describes its pages only when started with a switch, which `open` adds.
 
-## Benchmark (tests/bench.sh)
-
-Calculator, 12345 x 6789 = 83,810,205:
-- v1: 1 state + 12 clicks + screenshot to read the result = 14 tool calls.
-- v2 target: 1 `state` + 1 `act` whose diff shows `= "83,810,205"` = 2 calls.
-Also median ms of state/act, bytes per state, bogus-id error, window shake
-(`act` move x20, then a click still lands).
+**Windows.** `windows.rs` asks UI Automation for a window in one call, with the filter for rows in view evaluated by the app.
+Input is posted to the control at that point. For shortcuts, the app's own view of which keys are held is set while it handles
+them; the real keyboard is not touched. "The app is done" means it stopped using processor time. Standard controls are also read
+without UI Automation, as a fallback.

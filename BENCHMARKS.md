@@ -1,4 +1,43 @@
-# Benchmarks — coreuse vs agent-desktop (aside historical)
+# Benchmarks
+
+## cu-core 3: whole tasks by real models (2026-12-22)
+
+Mac mini M4, macOS 26.6.2, other work running. Models: Claude Haiku 5.5 at medium effort and GPT-6 Luna, chosen because small
+models show a tool's faults first. Each got a task in plain words and only the cu tools. Scoring looks at the file, the page or
+the app afterwards, never at what the model says. Averages are per task and include the model's own time.
+
+**Before and after, macOS** (13 tasks, one run each):
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| cu-core 2, Haiku | 6/13 | 79.1 s | 29.0 | 488k |
+| **cu-core 3, Haiku** | **13/13** | **16.7 s** | **6.2** | **67k** |
+| cu-core 2, Luna | 4/13 | 28.8 s | 7.6 | 218k |
+| **cu-core 3, Luna** | **12/13** | **14.6 s** | **3.1** | **101k** |
+
+**The last build, macOS** (same tasks, three runs each):
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku | 38/39 | 10.6 s | 4.1 | 38k |
+| Luna | 37/39 | 14.0 s | 3.2 | 96k |
+
+The three misses: Luna twice typed `renamed.txt` over the part before the extension in Finder and got `renamed.txt.txt`, which it
+reported. `set` on a file now renames it properly in one step, but in three more runs Luna kept to its habit and missed each time.
+Haiku once got no definition out of Dictionary. After these runs only that rename step was added.
+
+**Linux** (6 tasks, one run each: Mousepad, Galculator, Firefox, Chromium, and one across three apps):
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku | 6/6 | 6.5 s | 4.2 | 34k |
+| Luna | 6/6 | 12.2 s | 2.8 | 85k |
+
+Not compared: Codex's own computer use (it was not allowed to run on this Mac), Cua Driver and Browse in their current versions.
+One run per task is little: the first table shows a large difference, not an exact one. Raw results:
+[`bench/models/results/`](bench/models/results/). Again: `bench/models/run.py` (macOS), `bench/models/linux.py`.
+
+## Older: coreuse vs agent-desktop (December 2026, before cu-core 3)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
 Primary evidence: **fresh Mac Mini run, 2026-12-09** ([`verify-fresh-mini/`](verify-fresh-mini/)) —

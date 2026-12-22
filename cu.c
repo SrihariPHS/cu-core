@@ -2,6 +2,7 @@
 //   cu mcp            MCP over stdio (pipes to the daemon's socket)
 //   cu <op> args...   one call, e.g.  cu state Calculator   cu act Calculator '[{"click":"e7"}]'
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,29 +75,111 @@ static int write_all(int fd, const char *p, size_t n) {
     return 0;
 }
 
+// The id of a JSON-RPC line ("id":7 or "id":"x"), copied as written. Our own scan: it only has to find a
+// top-level id in the compact messages MCP clients send. Empty for notifications.
+static void request_id(const char *line, size_t n, char *out, size_t cap) {
+    int depth = 0, string = 0;
+    out[0] = 0;
+    for (size_t i = 0; i + 5 < n; i++) {
+        char c = line[i];
+        if (string) { if (c == '\\') i++; else if (c == '"') string = 0; continue; }
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') depth--;
+        else if (c == '"') {
+            if (depth == 1 && memcmp(line + i, "\"id\"", 4) == 0) {
+                size_t j = i + 4, k = 0;
+                while (j < n && (line[j] == ' ' || line[j] == ':')) j++;
+                int quoted = j < n && line[j] == '"';
+                do { out[k++] = line[j++]; } while (j < n && k + 2 < cap && (quoted ? line[j - 1] != '"' || k == 1 : line[j] != ',' && line[j] != '}' && line[j] != ' '));
+                out[k] = 0;
+                return;
+            }
+            string = 1;
+        }
+    }
+}
+
+#define MAX_OPEN 64
+static char open_ids[MAX_OPEN][80];
+static int open_count = 0;
+
+static void track(const char *line, size_t n, int sent) {
+    char id[80];
+    request_id(line, n, id, sizeof id);
+    if (!id[0]) return;
+    if (sent) { if (open_count < MAX_OPEN) strcpy(open_ids[open_count++], id); return; }
+    for (int i = 0; i < open_count; i++)
+        if (strcmp(open_ids[i], id) == 0) { memmove(open_ids[i], open_ids[--open_count], 80); return; }
+}
+
+// The daemon restarted (update, crash): answer what it still owed with an error, so the client is never left
+// waiting, and carry on with the new daemon. Steps may already have run, so nothing is sent twice.
+static int reconnect(int old) {
+    close(old);
+    for (int i = 0; i < open_count; i++) {
+        char out[400];
+        int n = snprintf(out, sizeof out, "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"cu-core restarted during this call: check state before repeating it\"}]}}\n", open_ids[i]);
+        write_all(1, out, (size_t)n);
+    }
+    open_count = 0;
+    return connect_daemon();
+}
+
+struct lines { char *data; size_t len, cap; };
+
+// Append what was read and pass on whole lines, noting which requests are open.
+static int forward(struct lines *l, const char *buf, size_t n, int to, int sent) {
+    if (l->len + n > l->cap) { l->cap = (l->len + n) * 2; l->data = realloc(l->data, l->cap); }
+    memcpy(l->data + l->len, buf, n);
+    l->len += n;
+    size_t start = 0;
+    for (size_t i = l->len - n; i < l->len; i++) {
+        if (l->data[i] != '\n') continue;
+        track(l->data + start, i - start, sent);
+        if (write_all(to, l->data + start, i + 1 - start) < 0) { memmove(l->data, l->data + start, l->len -= start); return -1; }
+        start = i + 1;
+    }
+    memmove(l->data, l->data + start, l->len -= start);
+    return 0;
+}
+
 static int pipe_mcp(int sock) {
-    struct pollfd fds[2] = {{.fd = 0, .events = POLLIN}, {.fd = sock, .events = POLLIN}};
-    char buf[65536];
+    struct lines in = {0}, out = {0};
+    char *buf = malloc(1 << 16);
+    signal(SIGPIPE, SIG_IGN);
     for (;;) {
+        struct pollfd fds[2] = {{.fd = 0, .events = POLLIN}, {.fd = sock, .events = POLLIN}};
         if (poll(fds, 2, -1) < 0) return 1;
-        for (int i = 0; i < 2; i++) {
-            if (!(fds[i].revents & (POLLIN | POLLHUP))) continue;
-            ssize_t n = read(fds[i].fd, buf, sizeof buf);
+        if (fds[1].revents) {
+            ssize_t n = read(sock, buf, 1 << 16);
+            if (n <= 0) { out.len = 0; if ((sock = reconnect(sock)) < 0) return 1; continue; }
+            if (forward(&out, buf, (size_t)n, 1, 0) < 0) return 0;
+        }
+        if (fds[0].revents) {
+            ssize_t n = read(0, buf, 1 << 16);
             if (n <= 0) return 0;
-            if (write_all(i == 0 ? sock : 1, buf, (size_t)n) < 0) return 1;
+            if (forward(&in, buf, (size_t)n, sock, 1) < 0) {
+                in.len = 0;
+                if ((sock = reconnect(sock)) < 0) return 1;
+            }
         }
     }
 }
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: cu mcp | cu ping | cu apps | cu state <app> [find] | cu menu <app> [path]\n"
-                        "       cu act <app> '<json steps>' | cu shot [app] | cu js <code>\n");
+        fprintf(stderr, "usage: cu mcp | cu ping | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
+                        "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu quit <app>\n"
+                        "       cu test <flow.json>   run UI tests in the background, exit 1 if any fails\n");
         return 2;
     }
     int sock = connect_daemon();
     if (sock < 0) return 1;
     if (strcmp(argv[1], "mcp") == 0) return pipe_mcp(sock);
+
+    // The daemon has its own working directory: give it full paths.
+    int file = strcmp(argv[1], "test") == 0 ? 2 : (strcmp(argv[1], "open") == 0 ? 3 : 0);
+    if (file && file < argc) { char *full = realpath(argv[file], NULL); if (full) argv[file] = full; }
 
     size_t cap = 4096, len = 0;
     char *line = malloc(cap);

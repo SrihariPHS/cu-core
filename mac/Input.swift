@@ -1,0 +1,209 @@
+// Synthetic input. Everything is addressed to the target app's process, never the global HID stream,
+// so it works with the app in the background and never touches the user's mouse or keyboard.
+import AppKit
+import ApplicationServices
+import Foundation
+
+let keyCodes: [String: CGKeyCode] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
+    "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27,
+    "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36, "enter": 36, "l": 37, "j": 38,
+    "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50,
+    "delete": 51, "backspace": 51, "escape": 53, "esc": 53, "f5": 96, "f6": 97, "f7": 98, "f3": 99, "f8": 100, "f9": 101,
+    "f11": 103, "f10": 109, "f12": 111, "home": 115, "pageup": 116, "forwarddelete": 117, "f4": 118, "end": 119,
+    "f2": 120, "pagedown": 121, "f1": 122, "left": 123, "right": 124, "down": 125, "up": 126,
+]
+
+/// Posted events are delivered asynchronously while AX calls run at once; before the next
+/// step, let the app drain them so steps always happen in the order given.
+func syncEvents() {
+    let s = Session.current
+    if s.postedEvents { Thread.sleep(forTimeInterval: 0.03); s.postedEvents = false }
+}
+
+func post(_ event: CGEvent?, _ pid: pid_t) {
+    guard let event else { return }
+    event.postToPid(pid)
+    Session.current.postedEvents = true
+}
+
+typealias SetWindowLocationFn = @convention(c) (CGEvent, CGPoint) -> Void
+let setWindowLocation = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation").map { unsafeBitCast($0, to: SetWindowLocationFn.self) }
+
+/// Post a mouse event to one window of a background app. AppKit drops a mouse event sent to a process unless it
+/// carries both the window's number (field 51) and a position inside that window; with both, it is delivered as usual.
+func postMouse(_ event: CGEvent?, _ p: CGPoint, _ pid: pid_t, _ window: AppWindow?) {
+    guard let event else { return }
+    event.location = p
+    if let window {
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
+        event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.id))
+        event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(window.id))
+        setWindowLocation?(event, CGPoint(x: p.x - window.bounds.minX, y: p.y - window.bounds.minY))
+    }
+    post(event, pid)
+}
+
+func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
+    var flags: CGEventFlags = []
+    var keyName = ""
+    for part in combo.lowercased().split(separator: "+").map(String.init) {
+        switch part {
+        case "cmd", "command", "super_l": flags.insert(.maskCommand)
+        case "shift", "shift_l": flags.insert(.maskShift)
+        case "alt", "opt", "option", "alt_l": flags.insert(.maskAlternate)
+        case "ctrl", "control", "control_l": flags.insert(.maskControl)
+        case "fn": flags.insert(.maskSecondaryFn)
+        default: keyName = part
+        }
+    }
+    return (flags, keyName)
+}
+
+let namedCharacters = ["return": "\r", "enter": "\r", "tab": "\t", "space": " ", "escape": "\u{1b}", "esc": "\u{1b}",
+                       "delete": "\u{7f}", "backspace": "\u{7f}"]
+
+typealias ConnectionFn = @convention(c) () -> Int32
+typealias WindowOwnerFn = @convention(c) (Int32, UInt32, UnsafeMutablePointer<Int32>) -> Int32
+typealias ConnectionPIDFn = @convention(c) (Int32, UnsafeMutablePointer<pid_t>) -> Int32
+private let serverConnection = dlsym(skyLight, "SLSMainConnectionID").map { unsafeBitCast($0, to: ConnectionFn.self) }
+private let windowOwner = dlsym(skyLight, "SLSGetWindowOwner").map { unsafeBitCast($0, to: WindowOwnerFn.self) }
+private let connectionPID = dlsym(skyLight, "SLSConnectionGetPID").map { unsafeBitCast($0, to: ConnectionPIDFn.self) }
+
+/// Where keys for this app must go: the process and window of its focused element. Open and Save panels of
+/// sandboxed apps are drawn by a separate system process; accessibility hides that, and keys sent to the app
+/// itself never reach them, so ask the window server who really owns the window.
+func keyTarget(_ pid: pid_t) -> (pid: pid_t, window: UInt32) {
+    // No focused window or a nameless helper one (Finder renaming a file): number 0 lets the app use its key window.
+    let window = attrElement(appElement(pid), kAXFocusedWindowAttribute)
+    if window.map(isOverlay) ?? true { return (pid, 0) }
+    guard let focused = focusedElement(pid) else { return (pid, workingWindowID(pid)) }
+    func foreignOwner(_ e: AXUIElement) -> (pid: pid_t, window: UInt32)? {
+        var window: UInt32 = 0, connection: Int32 = 0, owner: pid_t = 0
+        guard axGetWindow?(e, &window) == 0, window != 0, let serverConnection, let windowOwner, let connectionPID,
+              windowOwner(serverConnection(), window, &connection) == 0, connectionPID(connection, &owner) == 0, owner > 0, owner != pid else { return nil }
+        return (owner, window)
+    }
+    if let hit = foreignOwner(focused) { return hit }
+    // A sheet on top of the panel ("Go to folder") does not say which window it is in: ask its neighbours, then the panel under it.
+    var node = attrElement(focused, kAXParentAttribute)
+    while let n = node, roleOf(n) != "Window", roleOf(n) != "Application" {
+        if roleOf(n) == "Sheet" {
+            for child in attrList(n, kAXChildrenAttribute).prefix(12) { if let hit = foreignOwner(child) { return hit } }
+        }
+        node = attrElement(n, kAXParentAttribute)
+    }
+    return (pid, workingWindowID(pid))
+}
+
+func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws {
+    if combo.count == 1 { return typeKeys(combo, pid) }  // a character, exactly as written ("+", "A")
+    let (flags, keyName) = parseCombo(combo)
+    // Ctrl+End and cmd+End mean the end of the text everywhere else; on a Mac that is cmd+down, and End only scrolls.
+    if keyName == "end" || keyName == "home", !flags.isDisjoint(with: [.maskCommand, .maskControl]), let f = focusedElement(pid), textRoles.contains(roleOf(f)) {
+        return try pressKey((flags.contains(.maskShift) ? "shift+" : "") + "cmd+" + (keyName == "end" ? "down" : "up"), pid, keys: keys)
+    }
+    // 1. A menu shortcut: press the menu item itself (works in the background, any app).
+    //    Not while a system panel has the keys: cmd+shift+g there means "go to folder", not the app's Find Previous.
+    let to = keyTarget(pid)
+    if to.pid == pid, let item = menuItemFor(combo, pid), pressMenuItem(item) { return }
+    // 2. When key events cannot reach the app: the focused element's own confirm/cancel action. Only then,
+    //    because confirming a field ends its editing without pressing the dialog's default button as Return does.
+    if !keys, flags.isEmpty, let action = ["return": "AXConfirm", "enter": "AXConfirm", "escape": "AXCancel", "esc": "AXCancel"][keyName],
+       let focused = focusedElement(pid), actions(focused).contains(action), perform(focused, action) { return }
+    // 3. Otherwise a key event addressed to the app's process.
+    guard let code = keyCodes[keyName] else { throw CUError("unknown key \"\(keyName)\"") }
+    postKey(code, flags, to, chars: namedCharacters[keyName] ?? (keyName.count == 1 ? (flags.contains(.maskShift) ? keyName.uppercased() : keyName) : nil))
+}
+
+let textRoles: Set<String> = ["TextField", "TextArea", "ComboBox", "SearchField"]
+
+/// Insert at the caret through accessibility: instant, any length, no keystrokes.
+func insertText(_ string: String, into e: AXUIElement) -> Bool {
+    var settable = DarwinBoolean(false)
+    return textRoles.contains(roleOf(e))
+        && AXUIElementIsAttributeSettable(e, kAXSelectedTextAttribute as CFString, &settable) == .success && settable.boolValue
+        && setAttr(e, kAXSelectedTextAttribute, string as CFString)
+}
+
+/// Type at the caret. Fields get real keystrokes when the app can receive them (search and autocomplete need
+/// to see typing). Documents and long texts are inserted instead: exact, with no autocorrect or capitalizing.
+func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
+    if let f = focusedElement(pid), !keys || string.count > 200 || (roleOf(f) == "TextArea" && !isChromium(pid)) {
+        let before = attrString(f, kAXValueAttribute)
+        if insertText(string, into: f), attrString(f, kAXValueAttribute) != before { return }
+    }
+    typeKeys(string, pid)
+}
+
+func typeKeys(_ string: String, _ pid: pid_t) {
+    let to = keyTarget(pid)
+    for (i, ch) in string.enumerated() {
+        if ch == "\n" { postKey(36, [], to, chars: "\r") }
+        else if ch == "\t" { postKey(48, [], to, chars: "\t") }
+        else { postKey(0, [], to, chars: String(ch)) }
+        if i % 40 == 39 { Thread.sleep(forTimeInterval: 0.004) }  // let the app's event queue drain
+    }
+}
+
+/// A key event stamped with the app's focused window number (as AppKit's own events are), sent to the
+/// app's process only: AppKit then delivers it to that window even while the app is in the background.
+func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, _ to: (pid: pid_t, window: UInt32), chars: String? = nil) {
+    for type in [NSEvent.EventType.keyDown, .keyUp] {
+        var mods: NSEvent.ModifierFlags = []
+        if flags.contains(.maskCommand) { mods.insert(.command) }
+        if flags.contains(.maskShift) { mods.insert(.shift) }
+        if flags.contains(.maskAlternate) { mods.insert(.option) }
+        if flags.contains(.maskControl) { mods.insert(.control) }
+        let c = chars ?? ""
+        if let ns = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                                     windowNumber: Int(to.window), context: nil, characters: c, charactersIgnoringModifiers: c,
+                                     isARepeat: false, keyCode: UInt16(code)), let cg = ns.cgEvent {
+            if !flags.isEmpty { cg.flags = flags }
+            post(cg, to.pid)
+        }
+    }
+}
+
+private var mouseEventNumber: Int64 = 1000
+private func mouse(_ type: CGEventType, _ p: CGPoint, _ pid: pid_t, _ window: AppWindow?, button: CGMouseButton = .left, clicks: Int = 0, flags: CGEventFlags = []) {
+    let e = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: type, mouseCursorPosition: p, mouseButton: button)
+    e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
+    if type == .leftMouseDown || type == .leftMouseDragged || type == .rightMouseDown { e?.setDoubleValueField(.mouseEventPressure, value: 1) }
+    let number = sharedLock.withLock { mouseEventNumber += type == .leftMouseDown || type == .rightMouseDown ? 1 : 0; return mouseEventNumber }
+    e?.setIntegerValueField(.mouseEventNumber, value: number)  // a drag and its release carry the press's number
+    e?.flags = flags
+    postMouse(e, p, pid, window)
+}
+
+func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) {
+    let window = windowAt(p, pid)
+    mouse(.mouseMoved, p, pid, window)
+    for n in 1...max(1, count) {
+        mouse(right ? .rightMouseDown : .leftMouseDown, p, pid, window, button: right ? .right : .left, clicks: n, flags: flags)
+        mouse(right ? .rightMouseUp : .leftMouseUp, p, pid, window, button: right ? .right : .left, clicks: n, flags: flags)
+    }
+}
+
+func hoverAt(_ p: CGPoint, _ pid: pid_t) { mouse(.mouseMoved, p, pid, windowAt(p, pid)) }
+
+/// Press, move in small steps, release. Apps start a drag only after real movement, and drop targets need time to react.
+func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = []) {
+    let window = windowAt(a, pid)
+    mouse(.mouseMoved, a, pid, window)
+    mouse(.leftMouseDown, a, pid, window, clicks: 1, flags: flags)
+    Thread.sleep(forTimeInterval: 0.04)
+    let steps = 12
+    for i in 1...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), pid, window, clicks: 1, flags: flags)
+        Thread.sleep(forTimeInterval: 0.008)
+    }
+    Thread.sleep(forTimeInterval: 0.04)
+    mouse(.leftMouseUp, b, pid, window, clicks: 1, flags: flags)
+}
+
+func scrollAt(_ p: CGPoint, _ pid: pid_t, dx: Int32, dy: Int32) {
+    let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
+    postMouse(e, p, pid, windowAt(p, pid))
+}

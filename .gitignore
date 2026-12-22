@@ -1,3 +1,5 @@
 build/
 coreuse/.build/
 __pycache__/
+cross/target/
+.DS_Store

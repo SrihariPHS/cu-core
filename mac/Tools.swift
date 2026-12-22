@@ -1,0 +1,281 @@
+// The five tools: what each one does with its arguments and what it answers.
+import AppKit
+import ApplicationServices
+import Foundation
+import QuartzCore
+
+struct Reply {
+    var text: String
+    var picture: Picture?
+}
+
+// MARK: - state
+
+func state(_ args: [String: Any]) throws -> Reply {
+    let app = try appFor(args)
+    let pid = app.processIdentifier
+    guard AXIsProcessTrusted() else {
+        throw CUError("cu-core has no Accessibility permission: System Settings > Privacy & Security > Accessibility > enable CuCore")
+    }
+    if let path = args["menu"] as? String { return Reply(text: try listMenu(pid, path)) }
+    if let title = (args["window"] as? String)?.lowercased(), !title.isEmpty {
+        let all = attrList(appElement(pid), kAXWindowsAttribute)
+        guard let w = all.first(where: { (attrString($0, kAXTitleAttribute) ?? "").lowercased().contains(title) }) else {
+            throw CUError("no window \"\(title)\"; have: " + all.compactMap { attrString($0, kAXTitleAttribute) }.filter { !$0.isEmpty }.joined(separator: ", "))
+        }
+        memory(pid).window = w
+    }
+    if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
+    let find = (args["find"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
+    var snap = snapshot(pid, options)
+    _ = watch(pid)
+    let loading = Date().addingTimeInterval(4)
+    while snap.busy && Date() < loading { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid, options) }
+    func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.text.lowercased().contains(find) } }
+    // Text typed into a search field is not what was asked for.
+    if !find.isEmpty && hits().allSatisfy({ ["TextField", "SearchField"].contains($0.role) }) { options.search = find; options.budget = 7; snap = snapshot(pid, options) }
+
+    var lines = find.isEmpty ? snap.lines : snap.entries.filter { $0.text.hasPrefix("# window") }.map(\.line) + hits().map(\.line)
+    if (args["ocr"] as? Bool) == true || (find.isEmpty && snap.elementCount < 3) || (!find.isEmpty && hits().isEmpty) {
+        if let spots = try? ocr(pid) {
+            let shown = find.isEmpty ? spots : spots.filter { $0.label.lowercased().contains(find) }
+            if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(\.line) }
+        }
+    }
+    if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, drawnArea(pid, snap) {
+        lines.append("# part of this window has no elements (a canvas or picture?): a screenshot shows it; words in it can be clicked by name")
+    }
+    var more = snap.partial ? "\n(app answered slowly: list may be partial; a dialog or busy app can cause this)" : ""
+    if lines.count > maxLines {
+        more = "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
+        lines = Array(lines.prefix(maxLines))
+    }
+    let head = "\(app.localizedName ?? "?") pid=\(pid)\(isFront(pid) ? " front" : "")"
+    let warning = neighbours(pid).map { "\n" + $0 } ?? ""
+    notePresence(pid)
+    return Reply(text: head + warning + "\n" + lines.joined(separator: "\n") + more)
+}
+
+/// Everything written in one element (a document, a message list, a web page), not clipped to a line.
+func fullText(_ pid: pid_t, _ id: String) throws -> String {
+    if memory(pid).latest == nil { _ = snapshot(pid) }
+    guard case .element(let e) = try Act(NSRunningApplication(processIdentifier: pid)!).resolve(.name(id)) else { throw CUError("\(id) is a spot on screen") }
+    var out: [String] = []
+    if let s = attrString(e, kAXValueAttribute), !s.isEmpty { out = [s] } else {
+        let stop = CACurrentMediaTime() + 4
+        func walk(_ n: AXUIElement, _ depth: Int) {
+            if depth > 40 || CACurrentMediaTime() > stop { return }
+            let s = attrString(n, kAXValueAttribute) ?? ""
+            if !s.isEmpty { if out.last != s { out.append(s) }; return }
+            let kids = attrList(n, kAXChildrenAttribute)
+            if kids.isEmpty { let t = attrString(n, kAXTitleAttribute) ?? attrString(n, kAXDescriptionAttribute) ?? ""; if !t.isEmpty { out.append(t) } }
+            kids.forEach { walk($0, depth + 1) }
+        }
+        walk(e, 0)
+    }
+    let all = out.joined(separator: "\n")
+    return all.isEmpty ? "(no text in \(id))" : (all.count > 40000 ? String(all.prefix(40000)) + "\n(cut at 40000 of \(all.count) characters)" : all)
+}
+
+// MARK: - act
+
+let tracing = ProcessInfo.processInfo.environment["CU_TRACE"] != nil  // step times on stderr
+
+func describe(_ step: Step, _ mem: AppMemory) -> String {
+    func name(_ r: Ref) -> String {
+        guard case .name(let s) = r else { return r.description }
+        guard let e = mem.targets[s] else { return "\"\(clip(s, 40))\"" }
+        return "\(s) \(e.role)" + (e.label.isEmpty ? "" : " \"\(clip(e.label, 40))\"")
+    }
+    switch step {
+    case .click(let r, let right, let count, let times, _): return (right ? "right-click " : count > 1 ? "double-click " : "click ") + name(r) + (times > 1 ? " x\(times)" : "")
+    case .hover(let r): return "hover " + name(r)
+    case .drag(let a, let b, _): return "drag \(name(a)) to \(name(b))"
+    case .set(let r, let v): return "set \(name(r)) to \"\(clip("\(v)", 40))\""
+    case .type(let s, _): return "type \"\(clip(s, 40))\""
+    case .key(let k, let n): return "key \(k)" + (n > 1 ? " x\(n)" : "")
+    case .replace(let r, _, _): return "replace in " + name(r)
+    case .menu(let m): return "menu " + m
+    case .scroll: return "scroll"
+    case .scrollTo(let r): return "scroll to " + name(r)
+    case .waitFor(let t, let gone, _): return (gone ? "wait until gone " : "wait for ") + "\"\(t)\""
+    case .wait: return "wait"
+    case .expect(let r, let v, let gone, _): return "expect " + name(r) + (gone ? " gone" : v.map { " = \"\($0)\"" } ?? "")
+    case .window(let w): return "window " + w
+    case .app(let a): return "app " + a
+    case .move: return "move"
+    case .size: return "size"
+    case .focus: return "focus"
+    case .quit: return "quit"
+    }
+}
+
+func act(_ args: [String: Any]) throws -> Reply {
+    let steps = try Step.parse(args["steps"])
+    let app = try launch(args["app"] as? String ?? "", nil)
+    return (args["foreground"] as? Bool) == true ? try inFront(app) { try act(app, steps, args) } : try act(app, steps, args)
+}
+
+private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: Any]) throws -> Reply {
+    let first = app.processIdentifier
+    let before = memory(first).latest ?? snapshot(first)
+    let run = Act(app)
+    var done: [String] = []
+    var failure = ""
+    for (i, step) in steps.enumerated() {
+        let began = CACurrentMediaTime()
+        defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
+        do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))) } catch {
+            let left = steps.count - i - 1
+            failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"
+            break
+        }
+    }
+    defer { run.leave(); notePresence(run.app.processIdentifier) }
+    if (args["return_state"] as? Bool) == false { if failure.isEmpty { return Reply(text: "ok") } else { throw CUError(failure) } }
+
+    let pid = run.app.processIdentifier
+    var out = failure
+    if done.count > 6 { out += "did: \(done.count) steps (\(done.prefix(2).joined(separator: "; ")); ... \(done.last!))\n" }
+    else if !done.isEmpty { out += "did: " + done.joined(separator: "; ") + "\n" }
+    if let warning = neighbours(pid) { out += warning + "\n" }
+    out += run.notes.map { "note: \($0)\n" }.joined()
+    var wantsPicture = (args["screenshot"] as? Bool) ?? false
+    if run.app.isTerminated { out += "\(run.app.localizedName ?? "app") has quit" } else {
+        let after = run.settle(comparedTo: pid == first ? before : Snapshot())
+        let change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
+        // Changes that carry no content ("the field area moved") do not answer what the agent wants to know.
+        let says = change.split(separator: "\n").contains { l in !l.hasPrefix("~ ") || [" = \"", "Text", " on", " off", "*", "expanded", "disabled"].contains { l.contains($0) } }
+        if !change.isEmpty { out += change }
+        if change.isEmpty, let was = run.lookBefore, let now = thumbnail(pid), looksDifferent(was, now) {
+            out += "(the UI tree did not change but the picture did: see it below)"
+            wantsPicture = true
+        } else if !says {
+            // The steps may well have worked and ended where they began (the same sum again), so show what is there.
+            let there = after.entries.filter { $0.role == "Text" || $0.text.contains("*focused") }.prefix(8).map(\.line)
+            out += (change.isEmpty ? "(looks the same as before" : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
+        }
+    }
+    var shot: Picture?
+    if wantsPicture { do { shot = try picture(pid, longest: 1024) } catch { out += "\n(no picture: \(error))" } }
+    if !failure.isEmpty { throw CUError(out) }
+    return Reply(text: out, picture: shot)
+}
+
+// MARK: - open (LaunchServices and the app's own menu: no Apple Events, so no "wants to control <App>" prompts)
+
+func findApp(_ name: String) -> URL? {
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: name) { return url }
+    if name.hasPrefix("/"), FileManager.default.fileExists(atPath: name) { return URL(fileURLWithPath: name) }
+    let dirs = ["/Applications", "/System/Applications", "/System/Applications/Utilities", "/Applications/Utilities",
+                NSHomeDirectory() + "/Applications", "/System/Library/CoreServices"]
+    let q = name.lowercased().replacingOccurrences(of: ".app", with: "")
+    var prefixHit: URL?
+    for dir in dirs {
+        for item in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where item.hasSuffix(".app") {
+            let base = String(item.dropLast(4)).lowercased()
+            if base == q { return URL(fileURLWithPath: dir + "/" + item) }
+            if prefixHit == nil && base.hasPrefix(q) { prefixHit = URL(fileURLWithPath: dir + "/" + item) }
+        }
+    }
+    return prefixHit
+}
+
+/// The running app, started first if needed. `document` is a file path or URL to open in it. Never takes the front.
+func launch(_ name: String, _ document: String?) throws -> NSRunningApplication {
+    guard !name.isEmpty else { throw CUError("which app? pass app (name, bundle id or pid)") }
+    let running = runningApp(name)
+    if let running, document == nil, !attrList(appElement(running.processIdentifier), kAXWindowsAttribute).isEmpty || running.activationPolicy != .regular { return running }
+    guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
+    let config = NSWorkspace.OpenConfiguration()
+    config.activates = false
+    let done = DispatchSemaphore(value: 0)
+    var app: NSRunningApplication?, failure: Error?
+    let finish = { (a: NSRunningApplication?, e: Error?) in app = a; failure = e; done.signal() }
+    if let document {
+        let item: URL
+        if document.contains("://") || document.hasPrefix("data:") { guard let u = URL(string: document) else { throw CUError("bad url \(document)") }; item = u }
+        else {
+            item = URL(fileURLWithPath: (document as NSString).expandingTildeInPath)
+            guard FileManager.default.fileExists(atPath: item.path) else { throw CUError("no file at \(item.path)") }
+        }
+        NSWorkspace.shared.open([item], withApplicationAt: url, configuration: config, completionHandler: finish)
+    } else {
+        // Also right for a running app with no window: it is asked to reopen one, like clicking its Dock icon.
+        NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: finish)
+    }
+    _ = done.wait(timeout: .now() + 10)
+    if let failure { throw CUError("could not open: \(failure.localizedDescription)") }
+    guard let app = app ?? runningApp(name) else { throw CUError("\(name) did not start") }
+    appCache[name] = app
+    let stop = Date().addingTimeInterval(running == nil ? 6 : 1.5)
+    while Date() < stop, attrList(appElement(app.processIdentifier), kAXWindowsAttribute).isEmpty { Thread.sleep(forTimeInterval: 0.03) }
+    return app
+}
+
+func openApp(_ args: [String: Any]) throws -> Reply {
+    let document = (args["file"] as? String) ?? (args["url"] as? String)
+    let app = try launch(args["app"] as? String ?? "", document)
+    let pid = app.processIdentifier
+    if let document {
+        // The document's own window becomes this agent's, even if the app was busy with others.
+        waitQuiet(pid, atMost: 1)
+        let name = URL(fileURLWithPath: document).lastPathComponent.lowercased(), bare = (name as NSString).deletingPathExtension
+        let stop = Date().addingTimeInterval(1.5)
+        var found: AXUIElement?
+        while found == nil && Date() < stop {
+            let windows = attrList(appElement(pid), kAXWindowsAttribute)
+            found = windows.first { (attrString($0, kAXDocumentAttribute) ?? "").removingPercentEncoding?.lowercased().hasSuffix("/" + name) == true }
+                ?? windows.first { !bare.isEmpty && (attrString($0, kAXTitleAttribute) ?? "").lowercased().hasPrefix(bare) }
+            if found == nil { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        memory(pid).window = found
+    }
+    return try state(["app": "\(app.processIdentifier)"])
+}
+
+// MARK: - apps, screenshot, dispatch
+
+func apps() -> String {
+    let front = frontPid()
+    return liveApps().filter { $0.activationPolicy == .regular }
+        .map { "\($0.localizedName ?? "?") [\($0.bundleIdentifier ?? "?")]\($0.processIdentifier == front ? " front" : "")" }
+        .joined(separator: "\n")
+}
+
+func screenshot(_ args: [String: Any]) throws -> Reply {
+    let named = (args["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let p = try picture(named == nil ? nil : try appFor(args).processIdentifier)
+    return Reply(text: "\(p.width)x\(p.height)" + (named == nil ? " whole screen" : "; act on this app with [x,y] = pixels of this picture"), picture: p)
+}
+
+/// Every tool and CLI op lands here. Returns an answer or throws.
+func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
+    switch tool {
+    case "state", "ax.state": return try state(args)
+    case "act": return try act(args)
+    case "screenshot", "shot", "screen.shot": return try screenshot(args)
+    case "open": return try openApp(args)
+    case "test": return try runTests(args["file"] as? String ?? "")
+    case "quit": return try act(["app": args["app"] ?? "", "steps": [["quit": true]]])
+    // v1 single-action ops, kept for existing scripts.
+    case "ax.click":
+        guard let id = args["id"] as? String, let pid = Session.current.memories.first(where: { $0.value.targets[id] != nil })?.key else { throw CUError("unknown id \(args["id"] ?? ""): call state again") }
+        return try act(["app": "\(pid)", "steps": [["click": id]], "return_state": false])
+    case "ax.key":
+        guard let app = frontPid().flatMap(NSRunningApplication.init(processIdentifier:)) else { throw CUError("no front app") }
+        return try act(["app": "\(app.processIdentifier)", "steps": [["key": args["key"] ?? "return"]], "return_state": false])
+    case "ax.type": return try act(["app": args["app"] ?? "", "steps": [["type": args["text"] ?? ""]], "return_state": false])
+    case "window.bounds":
+        let ax = appElement(try appFor(args).processIdentifier)
+        guard let w = attrElement(ax, kAXFocusedWindowAttribute) ?? attrList(ax, kAXWindowsAttribute).first, let f = frame(w) else { throw CUError("no window") }
+        return Reply(text: "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))")
+    case "window.set":
+        var steps: [[String: Any]] = []
+        if let x = args["x"], let y = args["y"] { steps.append(["move": [x, y]]) }
+        if let w = args["w"], let h = args["h"] { steps.append(["size": [w, h]]) }
+        return try act(["app": args["app"] ?? "", "steps": steps, "return_state": false])
+    default: throw CUError("unknown tool \(tool)")
+    }
+}

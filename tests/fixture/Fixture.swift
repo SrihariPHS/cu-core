@@ -1,0 +1,111 @@
+// CuFixture: a disposable app covering the controls computer use has to handle.
+// It writes what actually happened to $CU_FIXTURE_LOG (JSON), so tests check the app, not the tool's own report.
+import AppKit
+import SwiftUI
+
+let logPath = ProcessInfo.processInfo.environment["CU_FIXTURE_LOG"] ?? NSTemporaryDirectory() + "cu-fixture.json"
+
+final class Model: ObservableObject {
+    @Published var name = "" { didSet { save() } }
+    @Published var search = "" { didSet { save() } }
+    @Published var notes = "alpha beta gamma" { didSet { save() } }
+    @Published var agree = false { didSet { save() } }
+    @Published var size = "Small" { didSet { save() } }
+    @Published var volume = 20.0 { didSet { save() } }
+    @Published var count = 0 { didSet { save() } }
+    @Published var status = "Idle" { didSet { save() } }
+    @Published var sheet = false { didSet { save() } }
+    @Published var sheetText = "" { didSet { save() } }
+    var canvas: [[String: Any]] = [] { didSet { save() } }
+    var row = -1 { didSet { save() } }
+    var rowDouble = -1 { didSet { save() } }
+    var activations = 0 { didSet { save() } }
+    var wheel = 0.0 { didSet { save() } }
+    func save() {
+        let d: [String: Any] = ["name": name, "search": search, "notes": notes, "agree": agree, "size": size, "volume": volume, "count": count,
+                                "status": status, "sheet": sheet, "sheetText": sheetText, "canvas": canvas, "row": row, "rowDouble": rowDouble,
+                                "activations": activations, "wheel": wheel]
+        try? JSONSerialization.data(withJSONObject: d).write(to: URL(fileURLWithPath: logPath), options: .atomic)
+    }
+}
+let model = Model()
+
+/// Custom-drawn area with no accessibility children: only real mouse events reach it.
+final class CanvasNSView: NSView {
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    func add(_ kind: String, _ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        model.canvas.append(["kind": kind, "x": Int(p.x), "y": Int(p.y), "clicks": e.type == .scrollWheel || e.type == .mouseMoved ? 0 : e.clickCount, "mods": Int(e.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue)])
+    }
+    override func mouseDown(with e: NSEvent) { add("down", e) }
+    override func mouseUp(with e: NSEvent) { add("up", e) }
+    override func mouseDragged(with e: NSEvent) { add("drag", e) }
+    override func rightMouseDown(with e: NSEvent) { add("right", e) }
+    override func scrollWheel(with e: NSEvent) { model.wheel += Double(e.scrollingDeltaY) }
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways], owner: self))
+    }
+    override func mouseMoved(with e: NSEvent) { add("move", e) }
+    override func draw(_ r: NSRect) {
+        NSColor.systemIndigo.setFill(); bounds.fill()
+        ("CANVAS TARGET" as NSString).draw(at: NSPoint(x: 20, y: 20), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 22), .foregroundColor: NSColor.white])
+    }
+}
+struct Canvas: NSViewRepresentable { func makeNSView(context: Context) -> CanvasNSView { CanvasNSView() }; func updateNSView(_ v: CanvasNSView, context: Context) {} }
+
+final class TableSource: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    func numberOfRows(in t: NSTableView) -> Int { 2000 }
+    func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row: Int) -> NSView? {
+        let f = NSTextField(labelWithString: c?.identifier.rawValue == "a" ? "Item \(row + 1)" : "\(row * 7 % 1000)"); return f
+    }
+    func tableViewSelectionDidChange(_ n: Notification) { model.row = (n.object as! NSTableView).selectedRow + 1 }
+    @objc func dbl(_ t: NSTableView) { model.rowDouble = t.clickedRow + 1 }
+}
+let source = TableSource()
+struct BigTable: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSScrollView {
+        let t = NSTableView(); for (id, title) in [("a", "Name"), ("b", "Value")] { let c = NSTableColumn(identifier: .init(id)); c.title = title; c.width = 120; t.addTableColumn(c) }
+        t.dataSource = source; t.delegate = source; t.target = source; t.doubleAction = #selector(TableSource.dbl(_:))
+        let s = NSScrollView(); s.documentView = t; s.hasVerticalScroller = true; return s
+    }
+    func updateNSView(_ v: NSScrollView, context: Context) {}
+}
+
+struct Main: View {
+    @ObservedObject var m = model
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Full name", text: $m.name)
+                TextField("Search items", text: $m.search).onSubmit { m.status = "Searched \(m.search)" }
+                TextEditor(text: $m.notes).frame(height: 60).accessibilityLabel("Notes")
+                Toggle("I agree", isOn: $m.agree)
+                Picker("Size", selection: $m.size) { ForEach(["Small", "Medium", "Large", "Extra Large"], id: \.self) { Text($0) } }
+                Slider(value: $m.volume, in: 0...100) { Text("Volume") }
+                Stepper("Count \(m.count)", value: $m.count)
+                HStack {
+                    Button("Load Data") { m.status = "Loading"; DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { m.status = "Loaded 42 records" } }
+                    Button("Open Sheet") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { m.sheet = true } }
+                }
+                Text("Hold here").padding(6).background(Color.yellow.opacity(0.4)).accessibilityLabel("Context Area")
+                    .contextMenu { Button("Archive") { m.status = "Archived" }; Button("Duplicate") { m.status = "Duplicated" } }
+                Text(m.status).accessibilityIdentifier("status")
+            }.frame(width: 300)
+            VStack { Canvas().frame(width: 320, height: 200); BigTable().frame(width: 320, height: 220) }
+        }.padding(16)
+        .sheet(isPresented: $m.sheet) {
+            VStack { TextField("Sheet field", text: $m.sheetText); Button("Confirm Sheet") { m.status = "Confirmed \(m.sheetText)"; m.sheet = false } }.padding(30).frame(width: 300)
+        }
+    }
+}
+
+final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ n: Notification) { model.save() }
+    func applicationDidBecomeActive(_ n: Notification) { model.activations += 1 }
+}
+@main struct FixtureApp: App {
+    @NSApplicationDelegateAdaptor(Delegate.self) var d
+    var body: some Scene { Window("CuFixture", id: "main") { Main() }.windowResizability(.contentSize) }
+}

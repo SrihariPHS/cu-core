@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Every kind of step against tests/fixture, with another app in front. The fixture logs what really reached it.
+
+    sh tests/fixture/build.sh && CU_SOCK=~/.cu/dev.sock python3 tests/fixture.py
+"""
+import json, os, re, socket, statistics, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
+LOG = os.path.join(tempfile.mkdtemp(), "log.json")
+s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
+
+def tool(name, **args):
+    global n; n += 1
+    f.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n"); f.flush()
+    t = time.perf_counter(); r = json.loads(f.readline())["result"]
+    return r["content"][0]["text"], r["isError"], (time.perf_counter() - t) * 1000
+
+def act(*steps): return tool("act", app="CuFixture", steps=list(steps))
+def log(): time.sleep(0.15); return json.load(open(LOG))
+def front(): return next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
+def check(ok, what, detail=""):
+    global failed
+    print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:600])); failed += not ok
+
+subprocess.run(["pkill", "-x", "CuFixture"]); time.sleep(0.4)
+subprocess.run(["open", "-g", "--env", "CU_FIXTURE_LOG=" + LOG, ROOT + "/build/CuFixture.app"], check=True); time.sleep(1.5)
+subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8)
+check(front() == "Finder", "Finder is in front")
+
+out, _, _ = tool("state", app="CuFixture")
+check('PopUpButton "Size" = "Small"' in out and 'Slider "Volume"' in out, "controls carry the names beside them", out)
+check('of 2000 in view' in out and out.count("Row[") < 40 and out.count("*focused") <= 1, "a long table lists only the rows in view", out)
+times = [tool("state", app="CuFixture")[2] for _ in range(15)]
+check(statistics.median(times) < 60, f"read takes {statistics.median(times):.0f} ms")
+
+ids = dict(re.findall(r'^(e\d+) \w+ "([^"]+)"', out, re.M)); ids = {v: k for k, v in ids.items()}
+o = act({"click": ids["Search items"]}, {"type": "wörld 12"}, {"key": "return"}); d = log()
+check(d["search"] == "wörld 12" and d["name"] == "" and d["status"] == "Searched wörld 12", "click puts the caret in the clicked field, typing goes there", (o, d))
+o = act({"set": ids["Full name"], "value": "Bob"}, {"set": ids["Full name"], "value": "Alice"}); check(log()["name"] == "Alice", "set replaces a field, its id survives the change", o)
+o = act({"set": "Notes", "value": "one two three"}, {"replace": "Notes", "find": "two", "with": "2"}); check(log()["notes"] == "one 2 three", "replace edits part of a text", o)
+o = act({"set": "I agree", "value": True}, {"set": "I agree", "value": True}); check(log()["agree"] is True, "set a checkbox on (twice: stays on)", o)
+o = act({"set": "Size", "value": "Extra Large"}); check(log()["size"] == "Extra Large", "set a popup by option name", o)
+o = act({"set": "Size", "value": "Huge"}); check(o[1] and "Medium" in o[0] and log()["size"] == "Extra Large", "a missing popup option is an error that lists the options", o)
+for v in (70, 35): o = act({"set": "Volume", "value": v}); check(abs(log()["volume"] - v) < 1.5, f"set a slider to {v}", (o, log()["volume"]))
+o = act({"click": "increment", "times": 3}); check(log()["count"] == 3, "press three times", o)
+o = act({"click": "Load Data"}, {"wait_for": "Loaded"}); check(not o[1] and "Loaded 42 records" in o[0], f"wait_for a slow result ({o[2]:.0f} ms)", o)
+o = act({"click": "Open Sheet"}, {"set": "Sheet field", "value": "hi"}, {"click": "Confirm Sheet"}, {"wait_gone": "Confirm Sheet"})
+check(log()["status"] == "Confirmed hi", f"one batch opens a sheet, fills it and confirms ({o[2]:.0f} ms)", o)
+o = act({"right_click": "Context Area"}, {"click": "Archive"}); check(log()["status"] == "Archived", "context menu", o)
+o = act({"double_click": "Item 5"}); d = log(); check(d["row"] == 5 and d["rowDouble"] == 5, "double-click a table row", (o, d["row"]))
+o = act({"click": "Item 200"}); check(log()["row"] == 200, f"select a row far out of view ({o[2]:.0f} ms)", o)
+
+at = lambda x, y: {"canvas": (x, y)}
+tool("act", app="CuFixture", steps=[{"focus": True}]); check(front() == "CuFixture", "focus brings the app to the front")
+pic, err, ms = tool("screenshot", app="CuFixture"); check(not err and "668x492" in pic, f"picture ({ms:.0f} ms)", pic)
+subprocess.run(["open", "-a", "Finder"]); time.sleep(1)
+before = len(log()["canvas"])
+o = act({"click": [450, 150]}); d = log()["canvas"][before:]; check([e["kind"] for e in d if e["kind"] != "move"] == ["down", "up"] and abs(d[-1]["x"] - 118) < 3, "click a picture pixel on a custom-drawn view", (o, d))
+before = len(log()["canvas"]); act({"double_click": [450, 150]}); d = log()["canvas"][before:]; check(d and d[-1]["clicks"] == 2, "double-click by pixel", d)
+before = len(log()["canvas"]); act({"right_click": [450, 150]}); d = log()["canvas"][before:]; check(any(e["kind"] == "right" for e in d), "right-click by pixel", d)
+before = len(log()["canvas"]); act({"drag": [400, 120], "to": [500, 180]}); d = log()["canvas"][before:]
+check(sum(e["kind"] == "drag" for e in d) >= 8 and abs(d[-1]["x"] - 168) < 3, "drag by pixels", d)
+before = len(log()["canvas"]); act({"click": [450, 150], "mods": "cmd+shift"}); d = log()["canvas"][before:]; check(d and d[-1]["mods"] & 0x120000 == 0x120000, "click with modifier keys held", d)
+act({"scroll": [450, 150], "dy": -5}); check(log()["wheel"] < 0, "scroll", log()["wheel"])
+
+o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0] and "Loaded" not in o[0], "a misspelt step is refused before anything runs", o)
+o = act({"click": "No Such Button"}, {"click": "Load Data"}); check(o[1] and "1 later step not run" in o[0] and "Load Data" in o[0], "a missing target stops the batch and lists what is there", o)
+o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2500, "wait_for gives up on time", o)
+check(front() == "Finder", "Finder is still in front after everything")
+subprocess.run(["pkill", "-x", "CuFixture"])
+print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)

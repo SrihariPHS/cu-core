@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>CU Web Fixture</title>
+<style>body{font:16px system-ui;margin:20px}label{display:block;margin:8px 0}#tall{height:1800px}canvas{border:1px solid}</style>
+<h1>Order form</h1>
+<label>Name <input id=name></label>
+<label>Email <input id=email type=email placeholder="you@example.com"></label>
+<label>Country <select id=country><option>Australia<option>Japan<option>Brazil</select></label>
+<label><input type=checkbox id=gift> Gift wrap</label>
+<fieldset><legend>Speed</legend><label><input type=radio name=speed value=slow checked> Slow</label><label><input type=radio name=speed value=fast> Fast</label></fieldset>
+<label>Comments <textarea id=comments></textarea></label>
+<label>Quantity <input id=qty type=range min=0 max=10 value=1></label>
+<div id=rich contenteditable aria-label="Rich note" role=textbox style="border:1px solid;min-height:30px"></div>
+<button id=later>Load price</button> <span id=price aria-live=polite></span>
+<canvas id=c width=300 height=120></canvas>
+<div id=tall></div>
+<button id=submit>Place order</button><p id=out></p>
+<script>
+// Controlled like React: state follows real input events, never the DOM value alone.
+const state={events:[]};const $=i=>document.getElementById(i);
+const send=()=>{state.n=(state.n||0)+1;fetch('/log',{method:'POST',body:JSON.stringify(state)})};
+for(const i of['name','email','comments','qty'])$(i).addEventListener('input',e=>{state[i]=e.target.value;send()});
+$('country').addEventListener('change',e=>{state.country=e.target.value;send()});
+$('gift').addEventListener('change',e=>{state.gift=e.target.checked;send()});
+document.querySelectorAll('[name=speed]').forEach(r=>r.addEventListener('change',e=>{state.speed=e.target.value;send()}));
+$('rich').addEventListener('input',e=>{state.rich=e.target.textContent;send()});
+$('later').onclick=()=>{$('price').textContent='Loading';setTimeout(()=>{$('price').textContent='Price is $37';send()},1200)};
+const x=$('c').getContext('2d');x.font='24px sans-serif';x.fillText('HIT ME',90,70);
+for(const t of['mousedown','mouseup','contextmenu','dblclick'])$('c').addEventListener(t,e=>{state.events.push([t,Math.round(e.offsetX),Math.round(e.offsetY)]);send();if(t==='contextmenu')e.preventDefault()});
+$('submit').onclick=()=>{state.submitted=true;send();$('out').textContent='Order placed for '+(state.name||'nobody')};
+send();
+</script>

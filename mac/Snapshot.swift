@@ -1,0 +1,450 @@
+// Reading an app's UI: walk the accessibility tree once, print one short line per useful element,
+// and give every element an id that stays the same for as long as the element exists.
+import AppKit
+import ApplicationServices
+import Foundation
+import QuartzCore
+
+/// What an id points at: an AX element, or a screen point from text recognition.
+enum Target { case element(AXUIElement), point(CGPoint) }
+
+struct Entry {
+    var id: String?            // nil for notes ("# window ...")
+    var text: String           // the printed line without its id
+    var role = ""
+    var label = ""
+    var target: Target?
+    var cells: [AXUIElement] = []  // rows only: e12c2 is column 2 of row e12
+    var enabled = true
+    var line: String { id.map { "\($0) \(text)" } ?? text }
+    var isControl: Bool { actionable.contains(role) }
+}
+
+final class Snapshot {
+    var entries: [Entry] = []
+    var partial = false        // the app was too slow to read in time
+    var busy = false           // a spinner, or a page still loading
+    var hasWebContent = false
+    var takenAt: CFTimeInterval = 0
+    var focusedWindow: AXUIElement?
+    var windows: [ElementKey] = []  // windows and sheets read, to notice when a dialog opened
+    var lines: [String] { entries.map(\.line) }
+    var elementCount: Int { entries.reduce(0) { $0 + ($1.id == nil ? 0 : 1) } }
+}
+
+/// Everything remembered about one app between calls.
+final class AppMemory {
+    var latest: Snapshot?
+    var idOf: [ElementKey: String] = [:]
+    var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives
+    var nextId = 0
+    var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
+    var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
+    var shotScale: (origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
+}
+
+let skipRoles: Set<String> = ["ScrollBar", "ValueIndicator", "MenuBar", "Splitter", "GrowArea", "Ruler", "RulerMarker"]
+let layoutRoles: Set<String> = ["Group", "SplitGroup", "ScrollArea", "LayoutArea", "LayoutItem", "Unknown", "Image", "Matte", "Toolbar", "Window", "Sheet", "Column", "Grid", "Menu"]
+let actionable: Set<String> = [
+    "Button", "TextField", "TextArea", "CheckBox", "RadioButton", "PopUpButton", "MenuButton", "MenuItem", "Link",
+    "Tab", "Slider", "ComboBox", "SearchField", "Row", "Cell", "Incrementor", "DisclosureTriangle", "ColorWell",
+    "DateField", "TimeField", "Stepper", "SegmentedControl", "Switch", "Toggle", "Heading",
+]
+let toggles: Set<String> = ["CheckBox", "RadioButton", "Switch", "Toggle"]
+/// Controls that are meaningless without a name: when they have none, the text just before them is it.
+let wantsCaption: Set<String> = ["PopUpButton", "MenuButton", "TextField", "TextArea", "SearchField", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell"]
+let subroleNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement", "CloseButton": "close window",
+                    "MinimizeButton": "minimize window", "ZoomButton": "zoom window", "FullScreenButton": "full screen"]
+
+private enum A: Int, CaseIterable {
+    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index
+    var name: String {
+        switch self {
+        case .role: return kAXRoleAttribute
+        case .subrole: return kAXSubroleAttribute
+        case .title: return kAXTitleAttribute
+        case .description: return kAXDescriptionAttribute
+        case .value: return kAXValueAttribute
+        case .placeholder: return kAXPlaceholderValueAttribute
+        case .enabled: return kAXEnabledAttribute
+        case .children: return kAXChildrenAttribute
+        case .min: return kAXMinValueAttribute
+        case .max: return kAXMaxValueAttribute
+        case .selected: return kAXSelectedAttribute
+        case .help: return kAXHelpAttribute
+        case .identifier: return kAXIdentifierAttribute
+        case .titleElement: return kAXTitleUIElementAttribute
+        case .disclosing: return kAXDisclosingAttribute
+        case .index: return kAXIndexAttribute
+        }
+    }
+}
+private let attributeNames = A.allCases.map(\.name) as CFArray
+
+func text(_ value: AnyObject?) -> String {
+    switch value {
+    case let s as String: return s
+    case let n as NSNumber: return n.stringValue
+    default: return ""
+    }
+}
+
+func clip(_ s: String, _ n: Int = 160) -> String {
+    let flat = s.replacingOccurrences(of: "\n", with: "⏎")
+    return flat.count > n ? String(flat.prefix(n)) + "…" : flat
+}
+
+/// Electron and Chromium apps ship "<Name> Framework.framework" (Electron Framework, Google Chrome Framework...).
+func isChromium(_ pid: pid_t) -> Bool {
+    guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL?.appendingPathComponent("Contents/Frameworks"),
+          let items = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return false }
+    return items.contains { $0.hasSuffix(" Framework.framework") }
+}
+
+// MARK: - Fetching
+
+/// One element with everything needed to print it, read in a single round trip.
+private final class Node {
+    let element: AXUIElement
+    var values: [AnyObject] = []
+    var role = "", subrole = ""
+    var children: [Node] = []
+    var hiddenChildren = 0
+    var searched = 0  // rows or items looked through when searching
+    var loading = false
+    var table: (columns: [String], total: Int)?
+    init(_ e: AXUIElement) { element = e }
+    subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
+    var titleElement: AXUIElement? {
+        guard let t = self[.titleElement], CFGetTypeID(t) == AXUIElementGetTypeID() else { return nil }
+        return (t as! AXUIElement)
+    }
+
+    func load(_ options: ReadOptions) {
+        var raw: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+              let v = raw as? [AnyObject], v.count == A.allCases.count else { return }
+        values = v
+        role = text(v[A.role.rawValue]).replacingOccurrences(of: "AX", with: "")
+        subrole = text(v[A.subrole.rawValue]).replacingOccurrences(of: "AX", with: "")
+        if skipRoles.contains(role) { return }
+        var kids = (v[A.children.rawValue] as? [AXUIElement]) ?? []
+        switch role {
+        case "Table", "Outline":
+            var total: CFIndex = 0
+            AXUIElementGetAttributeValueCount(element, kAXRowsAttribute as CFString, &total)
+            var rows = attrList(element, kAXVisibleRowsAttribute)
+            if rows.isEmpty { rows = Array(attrList(element, kAXRowsAttribute).prefix(200)) }
+            if rows.isEmpty { rows = Array(kids.filter { roleOf($0) == "Row" }.prefix(200)) }
+            if let q = options.search, rows.count < total { (rows, searched) = matching(attrList(element, kAXRowsAttribute), q) }
+            // A selected row matters even when it is scrolled away: it is what the next command acts on.
+            for r in attrList(element, kAXSelectedRowsAttribute).prefix(5) where !rows.contains(where: { same($0, r) }) { rows.append(r) }
+            let header = attrElement(element, "AXHeader")
+            let titles = header.map { attrList($0, kAXChildrenAttribute).map { attrString($0, kAXTitleAttribute) ?? attrString($0, kAXDescriptionAttribute) ?? "" } } ?? []
+            table = (titles.contains { !$0.isEmpty } ? titles : [], max(total, rows.count))
+            // Everything that is not a row or a column: usually nothing, sometimes a header with sort buttons.
+            kids = rows + (kids.count - total < 20 ? kids.suffix(20).filter { k in !rows.contains { same($0, k) } && !["Row", "Column"].contains(roleOf(k)) && !same(k, header) } : [])
+        case "List", "Collection":
+            let visible = attrList(element, kAXVisibleChildrenAttribute)
+            if !visible.isEmpty, visible.count < kids.count {
+                let all = kids
+                if let q = options.search { (kids, searched) = matching(all, q) } else { kids = visible }
+                hiddenChildren = all.count - kids.count
+            }
+        case "WebArea": loading = (attr(element, "AXLoaded") as? Bool) == false
+        default: break
+        }
+        children = kids.prefix(300).map(Node.init)
+    }
+}
+
+/// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after 5 s.
+private func matching(_ items: [AXUIElement], _ query: String) -> (hits: [AXUIElement], searched: Int) {
+    // A row is printed as "first | second": look for its first column.
+    let stop = CACurrentMediaTime() + 5, q = query.lowercased().components(separatedBy: " | ")[0]
+    func contains(_ e: AXUIElement, _ depth: Int) -> Bool {
+        if let s = attrString(e, kAXValueAttribute) ?? attrString(e, kAXTitleAttribute), !s.isEmpty { return s.lowercased().contains(q) }
+        return depth < 5 && attrList(e, kAXChildrenAttribute).contains { contains($0, depth + 1) }
+    }
+    var hits: [AXUIElement] = [], searched = 0
+    for start in stride(from: 0, to: items.count, by: 60) {
+        if hits.count >= 20 || CACurrentMediaTime() > stop || (!hits.isEmpty && CACurrentMediaTime() > stop - 4) { break }
+        let batch = Array(items[start..<min(items.count, start + 60)])
+        var found = [Bool](repeating: false, count: batch.count)
+        found.withUnsafeMutableBufferPointer { out in
+            let out = UncheckedBuffer(out)
+            DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = contains(batch[$0], 0) }
+        }
+        hits += zip(batch, found).filter(\.1).map(\.0)
+        searched += batch.count
+    }
+    return (hits, searched)
+}
+struct UncheckedBuffer<T>: @unchecked Sendable { let base: UnsafeMutableBufferPointer<T>; init(_ b: UnsafeMutableBufferPointer<T>) { base = b } }
+
+/// Load a whole tree, one level at a time, several elements at once: the app answers queued requests in one go,
+/// which is about 2.5 times faster than asking one by one. False if time ran out first.
+private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInterval) -> Bool {
+    var level = [root], seen = 0, depth = 0
+    while !level.isEmpty, depth < 60 {
+        if level.count == 1 { level[0].load(options) } else {
+            let nodes = level, workers = min(6, nodes.count)
+            DispatchQueue.concurrentPerform(iterations: workers) { w in
+                for i in stride(from: w, to: nodes.count, by: workers) {
+                    // A busy app (open save panel, beachball) answers each call slowly: stop on time.
+                    if CACurrentMediaTime() > deadline { return }
+                    nodes[i].load(options)
+                }
+            }
+        }
+        seen += level.count
+        if CACurrentMediaTime() > deadline || seen > 6000 { return false }
+        level = level.flatMap(\.children)
+        depth += 1
+    }
+    return true
+}
+
+let maxLines = 300
+var manualAXDone = Set<pid_t>()
+
+struct ReadOptions {
+    var allWindows = false
+    var followFocus = false   // move to the window the app has focused now
+    var search: String?       // also find table rows and list items containing this, scrolled out of view or not
+    var frames = false        // add each element's place on screen
+    var budget = 2.0          // seconds
+}
+
+/// Read the app's UI. The first look at a Chromium or Electron app also switches its accessibility on and waits
+/// for the page to appear in the tree, which takes it a second or two.
+func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
+    guard sharedLock.withLock({ manualAXDone.insert(pid).inserted }), isChromium(pid) else { return readOnce(pid, options) }
+    for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {  // reports an error but works
+        AXUIElementSetAttributeValue(appElement(pid), name as CFString, kCFBooleanTrue)
+    }
+    let stop = CACurrentMediaTime() + 4
+    var snap = readOnce(pid, options)
+    while !snap.hasWebContent && CACurrentMediaTime() < stop { Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options) }
+    return snap
+}
+
+private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
+    let snap = Snapshot()
+    let app = appElement(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    snap.takenAt = CACurrentMediaTime()
+    let deadline = snap.takenAt + options.budget
+    let focused = attrElement(app, kAXFocusedUIElementAttribute)
+    var lastLabel = "", windowTitle = ""
+
+    func note(_ line: String) { snap.entries.append(Entry(id: nil, text: line)) }
+
+    /// `row` collects the plain text of a table row, printed as one line instead of one per cell.
+    final class RowText { var columns: [String] = [] }
+
+    func noteSearch(_ node: Node, of total: Int) {
+        if node.searched > 0, node.searched < total, node.children.isEmpty { note("# window note: searched only the first \(node.searched) of \(total) rows; use the app's own search or scroll") }
+    }
+
+    func show(_ node: Node, cell: String = "", row: RowText? = nil) {
+        let role = node.role, subrole = node.subrole, element = node.element
+        if skipRoles.contains(role) || ["MinimizeButton", "ZoomButton", "FullScreenButton"].contains(subrole) { return }
+        if role == "Sheet" || role == "Drawer" { snap.windows.append(ElementKey(element)) }
+        if role == "Sheet", !node.children.contains(where: { $0.role == "Sheet" }) { note("# sheet \"\(clip(text(node[.description]), 40))\" (answer it first)") }
+        if role == "BusyIndicator" || (role == "ProgressIndicator" && text(node[.value]).isEmpty) || node.loading { snap.busy = true }
+
+        if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
+
+        let shownRole = role == "StaticText" ? "Text" : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
+        var label = [text(node[.title]), text(node[.description]), text(node[.placeholder])].first { !$0.isEmpty } ?? ""
+        var value = text(node[.value])
+        if value == label { value = "" }
+        if role == "StaticText" && label.isEmpty { label = value; value = "" }
+        if role == "Heading" { value = "" }  // its level
+        if layoutRoles.contains(role) && label == windowTitle || role == "StaticText" && label == windowTitle { label = "" }
+        let isActionable = actionable.contains(shownRole)
+        if isActionable && role != "Cell" && role != "Row" {
+            if label.isEmpty, let t = node.titleElement { label = attrString(t, kAXValueAttribute) ?? attrString(t, kAXTitleAttribute) ?? "" }
+            if label.isEmpty { label = subroleNames[subrole] ?? "" }
+            if wantsCaption.contains(shownRole), row == nil, let last = snap.entries.last, last.role == "Text", last.id != nil, last.label.count <= 40 {
+                let caption = last.label.trimmingCharacters(in: CharacterSet(charactersIn: ": "))
+                if label.isEmpty { label = caption }
+                if label.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == caption { snap.entries.removeLast() }  // now the control's own name
+            }
+            if label.isEmpty { label = text(node[.help]) }
+            if label.isEmpty { let i = text(node[.identifier]); if !i.isEmpty && !i.hasPrefix("_") && !i.hasPrefix("NS") { label = i } }
+        }
+        if role == "MenuItem" && label.isEmpty { return }  // separator
+
+        let isFocused = same(focused, element)
+        // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
+        if let row, !isFocused, ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
+            let s = value.isEmpty ? label : value
+            if role != "Cell", !s.isEmpty, row.columns.last != s { row.columns.append(clip(s, 80)) }
+            for child in node.children { show(child, cell: cell, row: row) }
+            return
+        }
+
+        let interesting = role != "Window" && role != "Sheet" && role != "Cell" && (isActionable || !label.isEmpty || !value.isEmpty)
+        let duplicateText = !isActionable && (label.isEmpty ? value : label) == lastLabel
+        if interesting && !(layoutRoles.contains(role) && label.isEmpty && value.isEmpty) && !duplicateText {
+            var key = shownRole + cell
+            if !label.isEmpty { key += " \"\(clip(label))\"" }
+            if toggles.contains(shownRole) {
+                key += value == "1" ? " on" : (value == "0" ? " off" : (value == "2" ? " mixed" : ""))
+            } else if role == "DisclosureTriangle" { key += value == "1" ? " open" : " closed"
+            } else if !value.isEmpty { key += " = \"\(clip(value, 300))\"" }
+            if ["Slider", "Stepper"].contains(role) {
+                let lo = text(node[.min]), hi = text(node[.max])
+                if !lo.isEmpty || !hi.isEmpty { key += " [\(lo)..\(hi)]" }
+            }
+            if options.frames, let f = frame(element) { key += " @\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width))x\(Int(f.height))" }
+            if isFocused {
+                key += " *focused"
+                // Show a text selection: it is otherwise invisible, and agents need it to verify select/replace.
+                if let s = attrString(element, kAXSelectedTextAttribute), !s.isEmpty { key += " (selected \"\(clip(s, 60))\")" }
+            }
+            if (node[.selected] as? Bool) == true { key += " *selected" }
+            let enabled = (node[.enabled] as? Bool) != false
+            if !enabled { key += " (disabled)" }
+            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled))
+            lastLabel = label.isEmpty ? value : label
+        }
+
+        if let table = node.table {
+            if !table.columns.isEmpty { note("# columns: " + table.columns.enumerated().map { "c\($0.offset + 1) \($0.element)" }.joined(separator: " | ")) }
+            let rows = node.children.filter { $0.role == "Row" }
+            func number(_ r: Node, _ i: Int) -> Int { ((r[.index] as? NSNumber)?.intValue ?? i) + 1 }
+            if rows.count < table.total, options.search == nil, let a = rows.first, let b = rows.last(where: { ($0[.selected] as? Bool) != true }) {
+                note("# rows \(number(a, 0))-\(number(b, rows.count - 1)) of \(table.total) in view (state with find searches all)")
+            }
+            noteSearch(node, of: table.total)
+            for (i, r) in rows.enumerated() {
+                let number = number(r, i)
+                let slot = snap.entries.count
+                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element)))
+                let collected = RowText()
+                for (c, cell) in r.children.enumerated() { show(cell, cell: "[r\(number),c\(c + 1)]", row: collected) }
+                let joined = collected.columns.joined(separator: " | ")
+                var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
+                if (r[.selected] as? Bool) == true { line += " *selected" }
+                if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
+                snap.entries[slot].text = line
+                snap.entries[slot].label = joined
+            }
+            for child in node.children where child.role != "Row" { show(child) }
+            return
+        }
+        noteSearch(node, of: node.children.count + node.hiddenChildren)
+        if node.hiddenChildren > 0, options.search == nil { note("# showing \(node.children.count) of \(node.children.count + node.hiddenChildren) items in view (state with find searches all)") }
+        // Nothing behind an open sheet can be used until it is answered, so only the sheet is worth reading.
+        let sheets = role == "Window" || role == "Sheet" ? node.children.filter { $0.role == "Sheet" } : []
+        for child in sheets.isEmpty ? node.children : sheets { show(child, cell: cell, row: row) }
+    }
+
+    func walk(_ element: AXUIElement) {
+        let root = Node(element)
+        if !fetch(root, options, deadline) { snap.partial = true }
+        show(root)
+    }
+
+    // Main window first: helper windows (e.g. Writing Tools) must not come first.
+    let main = attrElement(app, kAXMainWindowAttribute)
+    let allWindows = attrList(app, kAXWindowsAttribute).sorted { a, b in same(a, main) && !same(b, main) }
+    // By default read only the window the user/agent is working in plus any dialogs: far fewer
+    // tokens and AX calls than every window. Others are named so the agent can ask for them.
+    let focusedWindow = attrElement(app, kAXFocusedWindowAttribute)
+    snap.focusedWindow = focusedWindow
+    var windows = allWindows
+    let mem = memory(pid)
+    // This agent's own window if it has one and it still exists; else the one the app has focused.
+    var working = topWindow(focusedWindow) ?? main ?? allWindows.first
+    if !options.followFocus, let own = mem.window, allWindows.contains(where: { same($0, own) }) { working = own }
+    mem.window = working
+    if !options.allWindows, allWindows.count > 1 {
+        let keep = allWindows.filter { w in
+            same(working, w) || attrBool(w, kAXModalAttribute)
+                || ["AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(attrString(w, kAXSubroleAttribute) ?? "")
+        }
+        if !keep.isEmpty {
+            windows = keep
+            let others = allWindows.filter { w in !keep.contains { same($0, w) } && !isOverlay(w) }.map { "\"" + clip(attrString($0, kAXTitleAttribute) ?? "", 40) + "\"" }
+            if !others.isEmpty { note("# other windows ({window:\"title\"} step switches): " + others.joined(separator: ", ")) }
+        }
+    }
+    for window in windows {
+        snap.windows.append(ElementKey(window))
+        windowTitle = attrString(window, kAXTitleAttribute) ?? ""
+        note("# window \"\(clip(windowTitle, 80))\"" + (attrBool(window, kAXModalAttribute) ? " (modal: answer it first)" : ""))
+        walk(window)
+    }
+    // An open context menu hangs off the app, not a window.
+    for child in attrList(app, kAXChildrenAttribute) where roleOf(child) == "Menu" { note("# open menu"); walk(child) }
+    if let focused, windows.isEmpty { walk(focused) }
+    if windows.isEmpty && snap.entries.isEmpty { note("(no windows)") }
+
+    assignIds(snap, mem)
+    return snap
+}
+
+/// A helper surface rather than a window to work in, such as the little one Finder edits a file name in.
+func isOverlay(_ w: AXUIElement) -> Bool {
+    roleOf(w) != "Sheet" && !["AXStandardWindow", "AXDialog", "AXSystemDialog"].contains(attrString(w, kAXSubroleAttribute) ?? "") && (attrString(w, kAXTitleAttribute) ?? "").isEmpty
+}
+
+/// The window a sheet belongs to (a window is its own).
+func topWindow(_ e: AXUIElement?) -> AXUIElement? {
+    var node = e
+    for _ in 0..<4 { if let n = node, roleOf(n) == "Sheet" { node = attrElement(n, kAXParentAttribute) } }
+    return node
+}
+
+/// Same element, same id. An app that rebuilds its elements on every read (some do) is matched by looks instead.
+private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
+    var claimed = Set<String>()
+    var pending: [Int] = []
+    for i in snap.entries.indices where snap.entries[i].id != nil {
+        guard case .element(let e)? = snap.entries[i].target else { continue }
+        if let id = mem.idOf[ElementKey(e)], claimed.insert(id).inserted { snap.entries[i].id = id } else { pending.append(i) }
+    }
+    if !pending.isEmpty {
+        var byText: [String: [String]] = [:]
+        for old in mem.latest?.entries ?? [] { if let id = old.id, !claimed.contains(id) { byText[old.text, default: []].append(id) } }
+        if mem.targets.count > 20000 { mem.idOf = [:]; mem.targets = [:] }
+        for i in pending {
+            let id: String
+            if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }
+            else { mem.nextId += 1; id = "e\(mem.nextId)" }
+            snap.entries[i].id = id
+            if case .element(let e)? = snap.entries[i].target { mem.idOf[ElementKey(e)] = id }
+        }
+    }
+    for e in snap.entries { if let id = e.id { mem.targets[id] = e } }
+    mem.latest = snap
+}
+
+/// What changed between two reads. Elements are followed by id, so a changed value is one "~" line, not two.
+func diff(_ before: Snapshot, _ after: Snapshot) -> String {
+    let old = Dictionary(before.entries.compactMap { e in e.id.map { ($0, e.text) } }, uniquingKeysWith: { a, _ in a })
+    let ids = Set(after.entries.compactMap(\.id))
+    var oldNotes = Set(before.entries.filter { $0.id == nil }.map(\.text))
+    var out: [String] = []
+    var gone: [String] = []
+    // When another window or sheet took over, everything before it is gone from view: saying so line by line is noise.
+    let sameWindows = before.windows == after.windows
+    for e in before.entries where sameWindows { if let id = e.id, !ids.contains(id) { gone.append("- " + e.line) } }
+    for e in after.entries {
+        guard let id = e.id else { if oldNotes.remove(e.text) == nil && !e.text.hasPrefix("# rows") { out.append(e.text) }; continue }
+        if let was = old[id] { if was != e.text { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
+    }
+    if out.isEmpty && gone.isEmpty { return "" }
+    if out.count > 80 {
+        let shown = after.lines.prefix(120)
+        let rest = after.entries.count > shown.count ? "\n(+\(after.entries.count - shown.count) more lines: state with find to narrow)" : ""
+        return "(large change: new state)\n" + shown.joined(separator: "\n") + rest
+    }
+    // What disappeared matters less than what is there now: name a few, count the rest.
+    if gone.count > 8 { gone = gone.prefix(4) + ["- (and \(gone.count - 4) more gone)"] }
+    return (gone + out).joined(separator: "\n")
+}

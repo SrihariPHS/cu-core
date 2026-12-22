@@ -1,0 +1,242 @@
+//! Turning a tree into what the agent reads: one short line per useful element, stable ids, and what changed.
+use crate::platform::{Check, Node, Point};
+use std::{collections::{HashMap, HashSet}, hash::Hash};
+
+#[derive(Clone, Debug)]
+pub enum Target<E> { El(E), Spot(Point) }
+
+#[derive(Clone, Debug)]
+pub struct Entry<E> {
+    pub id: String, // empty for notes ("# window ...")
+    pub text: String,
+    pub role: &'static str,
+    pub label: String,
+    pub value: String,
+    pub target: Option<Target<E>>,
+    pub cells: Vec<E>,
+    pub enabled: bool,
+}
+impl<E> Entry<E> {
+    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], enabled: true } }
+    pub fn is_note(&self) -> bool { self.role.is_empty() }
+    pub fn line(&self) -> String { if self.is_note() { self.text.clone() } else { format!("{} {}", self.id, self.text) } }
+    /// Its line explains what it is; that is not text on the screen.
+    pub fn is_bare_canvas(&self) -> bool { self.role == "Canvas" && self.label.is_empty() }
+    pub fn is_control(&self) -> bool { is_control(self.role) }
+}
+
+#[derive(Clone, Debug)]
+pub struct Screen<E> { pub entries: Vec<Entry<E>>, pub partial: bool, pub busy: bool, pub windows: Vec<u64> }
+impl<E> Default for Screen<E> { fn default() -> Self { Screen { entries: vec![], partial: false, busy: false, windows: vec![] } } }
+
+pub fn is_control(role: &str) -> bool {
+    matches!(role, "Button" | "TextField" | "TextArea" | "SearchField" | "CheckBox" | "RadioButton" | "Switch" | "PopUpButton" | "MenuButton" | "MenuItem"
+        | "Link" | "Tab" | "Slider" | "ComboBox" | "Row" | "Cell" | "Stepper" | "DisclosureTriangle" | "Heading")
+}
+fn wants_caption(role: &str) -> bool { matches!(role, "PopUpButton" | "MenuButton" | "TextField" | "TextArea" | "SearchField" | "ComboBox" | "Slider" | "Stepper") }
+
+pub fn holds_control<E>(nodes: &[Node<E>]) -> bool { nodes.iter().any(|n| is_control(n.role) || holds_control(&n.children)) }
+
+pub fn clip(s: &str, n: usize) -> String {
+    let flat = s.replace('\n', "⏎");
+    if flat.chars().count() > n { flat.chars().take(n).collect::<String>() + "…" } else { flat }
+}
+
+/// Prints trees into a screen. Ids are filled in afterwards by `Ids::assign`.
+pub struct Printer<E> { pub screen: Screen<E>, last: String, pub title: String }
+
+impl<E: Clone> Printer<E> {
+    pub fn new() -> Self { Printer { screen: Screen::default(), last: String::new(), title: String::new() } }
+    pub fn note(&mut self, s: String) { self.screen.entries.push(Entry::note(s)); }
+
+    pub fn show(&mut self, n: &Node<E>) { self.node(n, "", &mut None); }
+
+    fn node(&mut self, n: &Node<E>, cell: &str, row: &mut Option<Vec<String>>) {
+        let mut label = n.label.trim().to_string();
+        if wants_caption(n.role) { label = label.trim_end_matches([':', ' ']).to_string(); }
+        let mut value = if n.value.trim() == label { String::new() } else { n.value.clone() };
+        if n.role == "Text" && label.is_empty() { label = std::mem::take(&mut value); }
+        if !is_control(n.role) && label == self.title { label.clear(); }
+
+        // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
+        if let Some(columns) = row {
+            if !n.focused && matches!(n.role, "Text" | "Image" | "Cell") {
+                let s = clip(if value.is_empty() { &label } else { &value }, 80);
+                if !s.is_empty() && columns.last() != Some(&s) { columns.push(s); }
+                for c in &n.children { self.node(c, cell, row); }
+                return;
+            }
+        }
+        if n.role == "Table" { return self.table(n); }
+        if n.role == "Row" { return self.row(n, n.row); }
+
+        let control = is_control(n.role) && n.role != "Cell";
+        if control && wants_caption(n.role) && row.is_none() {
+            // A control that has no name of its own is known by the text just before it.
+            if let Some(last) = self.screen.entries.last().filter(|e| e.role == "Text" && e.label.chars().count() <= 40) {
+                let caption = last.label.trim_matches([':', ' ']).to_string();
+                if label.is_empty() { label = caption.clone(); }
+                if label.trim_matches([':', ' ']) == caption { self.screen.entries.pop(); }
+            }
+        }
+        // A named box is worth a line only when it is itself the thing to click, not when it just holds other things.
+        if n.role == "Group" && holds_control(&n.children) { label.clear(); value.clear(); }
+        let shown = if label.is_empty() { &value } else { &label };
+        let drawn = n.role == "Canvas" && label.is_empty();
+        if (drawn || control || !label.is_empty() || !value.is_empty()) && (drawn || control || *shown != self.last) && !matches!(n.role, "Window" | "Cell") {
+            let mut t = format!("{}{cell}", n.role);
+            if !label.is_empty() { t += &format!(" \"{}\"", clip(&label, 160)); }
+            match n.check { Some(Check::On) => t += " on", Some(Check::Off) => t += " off", Some(Check::Mixed) => t += " mixed", None => if !value.is_empty() { t += &format!(" = \"{}\"", clip(&value, 300)) } }
+            if drawn { t += " (a screenshot shows it; words in it can be clicked by name)"; }
+            if let Some((lo, hi)) = n.range { t += &format!(" [{lo}..{hi}]"); }
+            if n.focused { t += " *focused"; if !n.selection.is_empty() { t += &format!(" (selected \"{}\")", clip(&n.selection, 60)); } }
+            if n.selected { t += " *selected"; }
+            match n.expanded { Some(true) => t += " (expanded)", Some(false) if n.role != "MenuItem" && n.role != "PopUpButton" => t += " (collapsed)", _ => {} }
+            if !n.enabled { t += " (disabled)"; }
+            self.last = shown.clone();
+            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], enabled: n.enabled });
+        }
+        for c in &n.children { self.node(c, cell, row); }
+    }
+
+    fn table(&mut self, n: &Node<E>) {
+        if n.columns.iter().any(|c| !c.is_empty()) { self.note(format!("# columns: {}", n.columns.iter().enumerate().map(|(i, c)| format!("c{} {c}", i + 1)).collect::<Vec<_>>().join(" | "))); }
+        let rows: Vec<_> = n.children.iter().filter(|c| c.role == "Row").collect();
+        if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
+            if rows.len() < n.total_rows { self.note(format!("# rows {}-{} of {} (state with find searches all)", a.row, b.row, n.total_rows)); }
+        }
+        for c in &n.children { if c.role == "Row" { self.row(c, c.row) } else { self.node(c, "", &mut None) } }
+    }
+
+    fn row(&mut self, r: &Node<E>, number: usize) {
+        let slot = self.screen.entries.len();
+        self.screen.entries.push(Entry { id: "?".into(), text: String::new(), role: "Row", label: String::new(), value: String::new(),
+            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), enabled: r.enabled });
+        let mut columns = Some(vec![]);
+        for (i, c) in r.children.iter().enumerate() { self.node(c, &format!("[r{number},c{}]", i + 1), &mut columns); }
+        let mut joined = columns.unwrap_or_default().join(" | ");
+        if joined.is_empty() { joined = clip(&r.label, 160); }
+        let mut t = format!("Row[r{number}]");
+        if !joined.is_empty() { t += &format!(" \"{joined}\""); }
+        if r.selected { t += " *selected"; }
+        match r.expanded { Some(true) => t += " (expanded)", Some(false) => t += " (collapsed)", None => {} }
+        self.last = joined.clone();
+        let e = &mut self.screen.entries[slot]; e.text = t; e.label = joined;
+    }
+}
+
+/// Same element, same id, for as long as the element exists. Elements an app rebuilds are matched by their looks.
+pub struct Ids<E> { of: HashMap<E, String>, next: usize, pub known: HashMap<String, Entry<E>> }
+impl<E> Default for Ids<E> { fn default() -> Self { Ids { of: HashMap::new(), next: 0, known: HashMap::new() } } }
+
+impl<E: Clone + Eq + Hash> Ids<E> {
+    pub fn assign(&mut self, screen: &mut Screen<E>, before: Option<&Screen<E>>) {
+        let mut claimed = HashSet::new();
+        let mut pending = vec![];
+        for (i, e) in screen.entries.iter_mut().enumerate().filter(|(_, e)| !e.is_note()) {
+            let Some(Target::El(el)) = &e.target else { continue };
+            match self.of.get(el) { Some(id) if claimed.insert(id.clone()) => e.id = id.clone(), _ => pending.push(i) }
+        }
+        let mut by_text: HashMap<&str, Vec<&str>> = HashMap::new();
+        for e in before.iter().flat_map(|b| b.entries.iter()).filter(|e| !e.is_note() && !claimed.contains(&e.id)).rev() { by_text.entry(&e.text).or_default().push(&e.id); }
+        if self.known.len() > 20000 { self.of.clear(); self.known.clear(); }
+        for i in pending {
+            let e = &mut screen.entries[i];
+            e.id = match by_text.get_mut(e.text.as_str()).and_then(|v| v.pop()) { Some(id) => id.to_string(), None => { self.next += 1; format!("e{}", self.next) } };
+            if let Some(Target::El(el)) = &e.target { self.of.insert(el.clone(), e.id.clone()); }
+        }
+        for e in screen.entries.iter().filter(|e| !e.is_note()) { self.known.insert(e.id.clone(), e.clone()); }
+    }
+}
+
+/// What changed: ~ same element, new content; + new; - gone. Empty when nothing did.
+pub fn diff<E>(before: &Screen<E>, after: &Screen<E>) -> String {
+    let old: HashMap<&str, &str> = before.entries.iter().filter(|e| !e.is_note()).map(|e| (e.id.as_str(), e.text.as_str())).collect();
+    let now: HashSet<&str> = after.entries.iter().map(|e| e.id.as_str()).collect();
+    let notes: HashSet<&str> = before.entries.iter().filter(|e| e.is_note()).map(|e| e.text.as_str()).collect();
+    let mut gone: Vec<String> = vec![];
+    // When another window took over, everything before it is gone from view: saying so line by line is noise.
+    if before.windows == after.windows { gone = before.entries.iter().filter(|e| !e.is_note() && !now.contains(e.id.as_str())).map(|e| format!("- {}", e.line())).collect(); }
+    let mut out: Vec<String> = vec![];
+    for e in &after.entries {
+        if e.is_note() { if !notes.contains(e.text.as_str()) && !e.text.starts_with("# rows") { out.push(e.text.clone()); } continue; }
+        match old.get(e.id.as_str()) { Some(t) if *t == e.text => {} Some(_) => out.push(format!("~ {}", e.line())), None => out.push(format!("+ {}", e.line())) }
+    }
+    if out.len() > 80 {
+        let mut t = format!("(large change: new state)\n{}", after.entries.iter().take(120).map(|e| e.line()).collect::<Vec<_>>().join("\n"));
+        if after.entries.len() > 120 { t += &format!("\n(+{} more lines: state with find to narrow)", after.entries.len() - 120); }
+        return t;
+    }
+    if gone.len() > 8 { let n = gone.len() - 4; gone.truncate(4); gone.push(format!("- (and {n} more gone)")); }
+    gone.extend(out);
+    gone.join("\n")
+}
+
+pub enum Match<'a, E> { None, One(&'a Entry<E>), Many(Vec<&'a Entry<E>>) }
+
+/// Exact label first (controls before plain text), then a unique partial match. Two different partial matches are
+/// left to the agent: pressing the wrong button is worse than asking.
+pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>]) -> Match<'a, E> {
+    let q = name.to_lowercase();
+    let trim = |s: &str| s.to_lowercase().trim_end_matches([':', '…', ' ']).trim_end_matches("...").to_string();
+    let named: Vec<&Entry<E>> = entries.iter().filter(|e| !e.is_note()).collect();
+    let best = |list: Vec<&'a Entry<E>>| -> Vec<&'a Entry<E>> {
+        let controls: Vec<_> = list.iter().copied().filter(|e| e.is_control() && e.role != "Row" && e.role != "Heading").collect();
+        let usable: Vec<_> = controls.iter().copied().filter(|e| e.enabled).collect();
+        if !usable.is_empty() { usable } else if !controls.is_empty() { controls } else { list }
+    };
+    let exact = best(named.iter().copied().filter(|e| e.label.to_lowercase() == q || e.text.to_lowercase() == q || (!e.label.is_empty() && trim(&e.label) == trim(name))).collect());
+    match exact.len() { 0 => {} 1 => return Match::One(exact[0]), _ => return Match::Many(exact) }
+    // A row is known by any of its columns.
+    let rows: Vec<_> = named.iter().copied().filter(|e| e.role == "Row" && e.label.to_lowercase().split(" | ").any(|c| c == q)).collect();
+    if rows.len() == 1 { return Match::One(rows[0]); }
+    let partial = best(named.into_iter().filter(|e| e.label.to_lowercase().contains(&q)).collect());
+    match partial.len() { 0 => rows.first().map_or(Match::None, |r| Match::One(r)), 1 => Match::One(partial[0]), _ => Match::Many(partial) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(el: u32, role: &'static str, label: &str, value: &str) -> Node<u32> { let mut n = Node::new(el, role); n.label = label.into(); n.value = value.into(); n }
+    fn screen(ids: &mut Ids<u32>, before: Option<&Screen<u32>>, nodes: Vec<Node<u32>>) -> Screen<u32> {
+        let mut p = Printer::new(); for n in &nodes { p.show(n); }
+        ids.assign(&mut p.screen, before); p.screen
+    }
+    fn lines(s: &Screen<u32>) -> Vec<String> { s.entries.iter().map(|e| e.line()).collect() }
+
+    #[test]
+    fn a_caption_becomes_the_name_of_the_control_after_it() {
+        let s = screen(&mut Ids::default(), None, vec![node(1, "Text", "Size:", ""), node(2, "PopUpButton", "", "Small"), node(3, "Text", "Idle", "")]);
+        assert_eq!(lines(&s), ["e1 PopUpButton \"Size\" = \"Small\"", "e2 Text \"Idle\""]);
+    }
+
+    #[test]
+    fn ids_follow_the_element_and_survive_a_rebuild() {
+        let mut ids = Ids::default();
+        let a = screen(&mut ids, None, vec![node(1, "TextField", "Name", ""), node(2, "Button", "Go", "")]);
+        let b = screen(&mut ids, Some(&a), vec![node(1, "TextField", "Name", "Ada"), node(9, "Button", "Go", "")]);
+        assert_eq!(lines(&b), ["e1 TextField \"Name\" = \"Ada\"", "e2 Button \"Go\""]);
+        assert_eq!(diff(&a, &b), "~ e1 TextField \"Name\" = \"Ada\"");
+        assert_eq!(diff(&b, &b), "");
+    }
+
+    #[test]
+    fn rows_print_on_one_line_and_match_by_column() {
+        let mut row = node(5, "Row", "", ""); row.row = 3; row.children = vec![node(6, "Cell", "", ""), node(7, "Cell", "", "")];
+        row.children[0].children = vec![node(8, "Text", "Item 3", "")]; row.children[1].children = vec![node(9, "Text", "14", ""), node(10, "Button", "Delete", "")];
+        let mut t = node(4, "Table", "", ""); t.total_rows = 90; t.children = vec![row];
+        let s = screen(&mut Ids::default(), None, vec![t]);
+        assert_eq!(lines(&s), ["# rows 3-3 of 90 (state with find searches all)", "e1 Row[r3] \"Item 3 | 14\"", "e2 Button[r3,c2] \"Delete\""]);
+        assert!(matches!(find("item 3", &s.entries), Match::One(e) if e.id == "e1"));
+    }
+
+    #[test]
+    fn matching_prefers_controls_and_never_guesses_between_different_names() {
+        let s = screen(&mut Ids::default(), None, vec![node(1, "Text", "Save", ""), node(2, "Button", "Save", ""), node(3, "Button", "Open file", ""), node(4, "Button", "Open folder", ""), node(5, "Button", "Export…", "")]);
+        assert!(matches!(find("save", &s.entries), Match::One(e) if e.role == "Button"));
+        assert!(matches!(find("open", &s.entries), Match::Many(v) if v.len() == 2));
+        assert!(matches!(find("Export", &s.entries), Match::One(_)));
+        assert!(matches!(find("nothing", &s.entries), Match::None));
+    }
+}

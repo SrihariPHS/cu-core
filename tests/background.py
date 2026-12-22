@@ -1,63 +1,64 @@
 #!/usr/bin/env python3
-"""Background check: drive apps that are NOT in front and confirm they stay behind.
+"""Real apps in the background: Save panels, Finder renames, menus. Works in its own temporary folder.
 
-    CU_SOCK=/tmp/cu-dev.sock python3 tests/background.py
+    sh tests/textedit.sh && CU_SOCK=~/.cu/dev.sock python3 tests/background.py
 
-Puts Finder in front, then works in Calculator and TextEdit behind it. Fails if any
-step needed the app in front, or if the front app changed.
+Documents are tested in a private copy of TextEdit, never next to real ones.
 """
-import json, os, re, socket, subprocess, sys, time
+import json, os, re, shutil, socket, subprocess, sys, time
 
-SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/core.sock"))
-s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0
+SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
+s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
+DIR = os.path.expanduser("~/cu-background-test"); shutil.rmtree(DIR, ignore_errors=True); os.makedirs(DIR + "/inner")
 
 def tool(name, **args):
     global n; n += 1
     f.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n"); f.flush()
     t = time.perf_counter(); r = json.loads(f.readline())["result"]
     return r["content"][0]["text"], r["isError"], (time.perf_counter() - t) * 1000
+def act(app, *steps): return tool("act", app=app, steps=list(steps))
+def front(): return next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
+def read(p): return subprocess.run(["textutil", "-convert", "txt", "-stdout", p], capture_output=True, text=True).stdout if os.path.exists(p) else None
+def check(ok, what, detail=""):
+    global failed
+    print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:900])); failed += not ok
 
-def front():
-    return tool("apps")[0].split(" [")[0] if False else next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
+subprocess.run(["pkill", "-f", "CuTextEdit.app"]); time.sleep(0.4)
+subprocess.run(["open", "-g", "-F", "-a", os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/build/CuTextEdit.app"], check=True); time.sleep(1)
+open(DIR + "/doc.txt", "w").write("alpha beta gamma\n"); open(DIR + "/a.txt", "w").write("a")
+subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8); check(front() == "Finder", "Finder is in front")
 
-def check(cond, what):
-    print(("ok   " if cond else "FAIL ") + what)
-    if not cond: sys.exit(1)
+sums = [act("Calculator", {"key": "escape"}, *[{"click": d} for d in "73"], {"click": "Multiply"}, {"click": "8"}, {"click": "Equals"}) for _ in range(2)]
+check(all("584" in o[0] for o in sums), f"Calculator, started if needed ({sums[0][2]:.0f} ms, then {sums[1][2]:.0f}); the answer shows even when it is the same again", sums)
+o = tool("open", app="CuTextEdit", file=DIR + "/doc.txt"); check("alpha beta gamma" in o[0], "open a file in an app", o)
+o = act("CuTextEdit", {"replace": "First Text View", "find": "beta", "with": "BETA"}, {"key": "cmd+down"}, {"type": "the end"}, {"key": "cmd+s"}); time.sleep(0.5)
+check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "edit and save with cmd+s, exactly as typed (no autocorrect)", (o, open(DIR + "/doc.txt").read()))
+o = act("CuTextEdit", {"key": "cmd+a"}); check("selected" in o[0], "cmd+a selects in a background window", o)
+act("CuTextEdit", {"key": "cmd+w"})
+# Twice: the panel opens collapsed or expanded, and remembers which.
+for i, name in enumerate(("one", "two")):
+    o = act("CuTextEdit", {"key": "cmd+n"}, {"type": f"saved {name}"}, {"key": "cmd+s"}, {"set": "Save As:", "value": f"{DIR}/inner/{name}"}, {"click": "Save"}, {"wait_gone": "Save As"}); time.sleep(0.4)
+    check(read(f"{DIR}/inner/{name}.rtf") in (f"saved {name}", f"saved {name}\n"), f"save a new document to a folder in one batch ({o[2]:.0f} ms)", o)
+    act("CuTextEdit", {"key": "cmd+w"})
+o = act("CuTextEdit", {"key": "cmd+n"}, {"type": "x"}, {"key": "cmd+s"}, {"set": "Where:", "value": DIR + "/nowhere"}); check(o[1] and "no folder" in o[0], "a folder that does not exist is refused", o)
+act("CuTextEdit", {"click": "Cancel"}, {"key": "cmd+w"}, {"wait": 300}); act("CuTextEdit", {"click": "Delete"})
+# A document that is already open must survive work on a new one, even when the new window opens during a wait.
+tool("open", app="CuTextEdit", file=DIR + "/doc.txt")
+o = act("CuTextEdit", {"key": "cmd+n"}, {"wait": 400}, {"set": "First Text View", "value": "in the new one"}, {"expect": "in the new one"})
+doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check("the end" in doc and "in the new one" not in doc, "text goes to the window that opened during a wait, not to the old one", (o, doc[:300]))
+open(DIR + "/inner/other.txt", "w").write("opened through the panel")
+o = act("CuTextEdit", {"window": "doc.txt"}, {"key": "cmd+o"}, {"wait": 800}, {"key": "cmd+shift+g"}, {"type": DIR + "/inner/other.txt"}, {"key": "return"}, {"wait": 500}, {"click": "Open"}, {"wait_for": "opened through the panel"})
+doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check(not o[1] and DIR not in doc.split("TextArea", 1)[-1][:200], f"open a file through the Open panel ({o[2]:.0f} ms)", (o, doc[:300]))
+for w in ("other.txt", "doc.txt"): act("CuTextEdit", {"window": w}, {"key": "cmd+w"})
+check(front() == "Finder", "Finder stayed in front")
 
-path = "/tmp/cu-bg.txt"; open(path, "w").write("alpha beta gamma\n")
-subprocess.run(["pkill", "-x", "TextEdit"]); time.sleep(0.5)
-tool("open", app="Calculator"); subprocess.run(["open", "-a", "TextEdit", path]); time.sleep(1.5)
-subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8)
-check(front() == "Finder", "Finder is in front before the test")
-
-st = tool("state", app="Calculator")[0]
-import random
-a, b = random.randint(11, 99), random.randint(2, 9)
-steps = [{"key": "escape"}] + [{"click": d} for d in str(a)] + [{"click": "Multiply"}, {"click": str(b)}, {"click": "Equals"}]
-out, err, ms = tool("act", app="Calculator", steps=steps)
-check(not err and f'= "{a * b:,}"' in out, f"Calculator in background: {a}x{b} -> {a * b} ({ms:.0f} ms)")
-check(front() == "Finder", "Finder still in front")
-
-st = tool("state", app="TextEdit")[0]
-area = re.search(r"^(e\d+) TextArea", st, re.M).group(1)
-out, err, ms = tool("act", app="TextEdit", steps=[{"click": area}, {"key": "cmd+a"}, {"type": "typed in the background"}])
-check(not err and "typed in the background" in out and "alpha" not in out.split("+ ")[-1] and "brought" not in out, f"TextEdit: select all + type replaces the text, no focus borrowed ({ms:.0f} ms)")
-print("     " + out.splitlines()[-1][:160])
-out, err, ms = tool("act", app="TextEdit", steps=[{"key": "cmd+s"}])
-time.sleep(0.5)
-check(open(path).read().startswith("typed in the background") and "brought" not in out, f"cmd+s saved the file, no focus borrowed ({ms:.0f} ms)")
-print("     " + out.splitlines()[-1][:160])
-check(front() == "Finder", "Finder still in front after typing and saving")
-
-out, err, ms = tool("act", app="TextEdit", steps=[{"menu": "Edit > Select All"}])
-check(not err and "selected" in out, f"menu Edit > Select All in background selects the text ({ms:.0f} ms)")
-check(front() == "Finder", "Finder still in front after menus")
-
-tool("quit", app="Calculator"); tool("act", app="TextEdit", steps=[{"key": "cmd+w"}], return_state=False)
-time.sleep(0.5)
-st = tool("state", app="TextEdit")[0]
-if "Don't Save" in st or "Don’t Save" in st:
-    tool("act", app="TextEdit", steps=[{"click": "Don't Save"}], return_state=False)
-tool("quit", app="TextEdit")
-os.remove(path)
-print("all background checks passed")
+for other in ("Finder", "Calculator"):  # with Finder in front, then behind
+    if other != "Finder": act(other, {"focus": True})
+    tool("open", app="Finder", file=DIR); src, dst = ("a", "b") if other == "Finder" else ("b", "c")
+    o = act("Finder", {"click": f"{src}.txt"}, {"key": "return"}, {"key": "cmd+a"}, {"type": f"{dst}.txt"}, {"key": "return"}); time.sleep(0.5)
+    check(os.path.exists(f"{DIR}/{dst}.txt"), f"rename a file, {other} in front", (o, os.listdir(DIR)))
+o = act("Finder", {"set": "c.txt", "value": "renamed.txt"}, {"key": "cmd+shift+n"}, {"set": "untitled folder", "value": "Archive"}); time.sleep(0.4)
+check(os.path.exists(DIR + "/renamed.txt") and os.path.isdir(DIR + "/Archive"), f"set renames a file and a new folder in one batch ({o[2]:.0f} ms)", (o, os.listdir(DIR)))
+check(front() == "Calculator", "Calculator stayed in front")
+act("Finder", {"key": "cmd+w"}); tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
+print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)
