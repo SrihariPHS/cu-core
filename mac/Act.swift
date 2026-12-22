@@ -6,6 +6,16 @@ import Foundation
 
 let actBudget = 26.0  // seconds; the caller gives up at 30
 
+/// Symbols on keys and buttons, and the names accessibility gives them.
+private let sameName: [Set<String>] = [
+    ["×", "✕", "*", "x", "multiply", "multiply by", "times"], ["÷", "/", "divide", "divide by"],
+    ["−", "–", "-", "subtract", "minus"], ["+", "add", "plus"], ["=", "equals", "equal"],
+    ["%", "per cent", "percent", "percentage"], ["±", "+/-", "+/−", "⁺⁄₋", "change sign", "plus minus", "positive negative", "negate"],
+    ["(", "open bracket", "open parenthesis", "left parenthesis"], [")", "close bracket", "close parenthesis", "right parenthesis"],
+    [".", "decimal", "point", "decimal point", "decimal separator"], ["√", "square root"], ["c", "ac", "clear", "all clear"],
+    ["×", "✕", "x", "close"], ["…", "⋯", "•••", "more", "more options"], ["←", "‹", "back"], ["→", "›", "forward"],
+]
+
 final class Act {
     private(set) var app: NSRunningApplication
     private var pid: pid_t { app.processIdentifier }
@@ -146,6 +156,11 @@ final class Act {
         let exact = best(named.filter { $0.label.lowercased() == q || $0.text.lowercased() == q })
         if exact.count == 1 { return .one(exact[0]) }
         if exact.count > 1 { return .many(exact) }
+        // A key drawn as "×" is often called "Multiply", and the other way round.
+        for names in sameName where names.contains(q) {
+            let renamed = best(named.filter { $0.isControl && names.contains($0.label.lowercased()) })
+            if renamed.count == 1 { return .one(renamed[0]) }
+        }
         // A row is known by any of its columns.
         let rows = named.filter { $0.role == "Row" && $0.label.lowercased().components(separatedBy: " | ").contains(q) }
         if rows.count == 1 { return .one(rows[0]) }
@@ -214,8 +229,8 @@ final class Act {
                 return t
             }
         } catch { hint = " (\(error))" }
-        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, budget: 7)).entries), let t = hit.target { return t }
-        let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(12).map { "\($0.id!) \($0.label.prefix(30))" }
+        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, first: true, budget: 7)).entries), let t = hit.target { return t }
+        let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(40).map { "\($0.id!) \($0.label.prefix(30))" }
         throw CUError("nothing labelled \"\(name)\" on screen. Controls here: " + near.joined(separator: ", ") + hint)
     }
 
@@ -694,11 +709,18 @@ final class Act {
         throw CUError(found ? "expected \(name) to be \"\(want[0])\" but it is \"\(clip(was, 120))\"" : "expected \(name) to be \"\(want[0])\" but it is not on screen")
     }
 
+    /// Is this in a row that a long table or list has scrolled out of view?
+    private func inTable(_ q: String, within limit: Double) -> Bool {
+        guard mem.latest?.entries.contains(where: { $0.text.hasPrefix("# rows ") || $0.text.hasPrefix("# showing ") }) == true else { return false }
+        return read(ReadOptions(search: q, first: true, searchLimit: limit, budget: limit + 1)).entries.contains { $0.id != nil && $0.text.lowercased().contains(q) }
+    }
+
     /// `new`: something was just pressed, so text that was there all along ("Open Sheet" while waiting for "Sheet")
     /// is most likely not what it should bring. Look a little longer for something new, then settle for it and say so.
     private func waitFor(_ wanted: String, gone: Bool, timeout: Double, new: Bool = false) throws {
         let q = wanted.lowercased(), began = CACurrentMediaTime()
         let stop = min(deadline, began + timeout)
+        var searched = CFTimeInterval(0)
         repeat {
             let hits = read().entries.filter { $0.text.lowercased().contains(q) }
             if gone != hits.isEmpty { /* not yet */ } else if gone || !new { return } else {
@@ -706,9 +728,12 @@ final class Act {
                 if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
             }
             let seen = CACurrentMediaTime()
+            // In a long table it may have arrived out of view: look at the likeliest rows now, at all of them before giving up.
+            if hits.isEmpty, !gone, seen - began > 0.4, lastChange(pid) > searched || searched == 0 { searched = seen; if inTable(q, within: 0) { return } }
             while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.015) }
         } while CACurrentMediaTime() < stop && !session.isCancelled
         guard !session.isCancelled else { throw CUError("stopped") }
+        if !gone, inTable(q, within: min(4, timeout * 0.4)) { return }
         throw CUError("\"\(wanted)\" \(gone ? "is still" : "did not appear") on screen after \(Int(timeout)) s")
     }
 
@@ -724,6 +749,8 @@ final class Act {
         let title = { let d = diff(before, snap); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
         while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         while snap.busy && CACurrentMediaTime() - start < 4 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.15); snap = read() }
+        // A new file or folder is listed a moment before its name is.
+        while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // A menu that was just used takes a moment to fade out.
         while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         while diff(before, snap).isEmpty && CACurrentMediaTime() - start < 0.5 {

@@ -19,9 +19,9 @@ let tools: [[String: Any]] = [
         "app": ["type": "string", "description": "name, bundle id or pid"], "find": ["type": "string"], "read": ["type": "string"],
         "window": ["type": "string", "description": "work in the window with this title from now on"],
         "menu": ["type": "string"], "ocr": ["type": "boolean", "description": "also read text from the picture"], "all": ["type": "boolean"],
-        "frames": ["type": "boolean", "description": "add @x,y,WxH screen position to each line"]]]],
+        "frames": ["type": "boolean", "description": "add @x,y,WxH to each line: its place in the window's picture, the same [x,y] that act takes"]]]],
     ["name": "act", "description": """
-        Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the last screenshot. Steps:
+        Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the window's picture (screenshot). Steps:
         {click:T} (+times:n, mods:"cmd") {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
         {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), file or table row (renames it)
         Save panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too

@@ -66,6 +66,12 @@ act({"scroll": [450, 150], "dy": -5}); check(log()["wheel"] < 0, "scroll", log()
 
 o = act({"click": "Open Sheet"}, {"wait_for": "Sheet"}); check("Confirm Sheet" in o[0], "wait_for waits for something new, not for the button just pressed", o)
 o = act({"set": "Sheet field", "value": "x"}, {"click": "Confirm Sheet"}, {"wait_for": "Load Data"}); check(not o[1] and o[2] < 2000, f"and still accepts what was there all along ({o[2]:.0f} ms)", o)
+o = act({"click": "Item 1"}, {"wait_for": "Item 640", "timeout": 8}, {"click": "Item 640"}); check(not o[1] and log()["row"] == 640 and o[2] < 3500, f"wait_for finds a row far down a long table ({o[2]:.0f} ms)", o)
+o = act({"wait_for": "Item 1777", "timeout": 1}); check(not o[1] and o[2] < 1500, f"even with little time ({o[2]:.0f} ms)", o)
+o = tool("state", app="CuFixture", frames=True, ocr=True); mark = re.search(r'"CANVAS TARGET" @(\d+),(\d+),(\d+)x(\d+)', o[0])
+check(mark and re.search(r'Slider "Volume".* @\d+,\d+,\d+x\d+', o[0]), "places are given for controls and for words in the picture", o)
+before = len(log()["canvas"]); x, y, w, h = map(int, mark.groups()); o = act({"click": [x + w // 2, y + h // 2]}); d = log()["canvas"][before:]
+check(any(e["kind"] == "down" for e in d), "and a place read there can be clicked", (o, d)); check(o[0].count("~ ") <= 2, "reading places does not count as a change", o)
 o = tool("state", app="CuFixture", find="canvas target"); check("CANVAS TARGET" in o[0] and o[2] < 1500, f"words in a picture are found before the end of a long table ({o[2]:.0f} ms)", o)
 o = act({"double_click": "CANVAS TARGET"}); check("Row[" not in o[0] and o[2] < 2500, f"and pressed ({o[2]:.0f} ms), with no made-up changes", o)
 o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0] and "Loaded" not in o[0], "a misspelt step is refused before anything runs", o)

@@ -174,6 +174,17 @@ pub fn diff<E>(before: &Screen<E>, after: &Screen<E>) -> String {
 
 pub enum Match<'a, E> { None, One(&'a Entry<E>), Many(Vec<&'a Entry<E>>) }
 
+/// Symbols on keys and buttons, and the names accessibility gives them. Windows also spells out the digits.
+const SAME_NAME: &[&[&str]] = &[
+    &["×", "✕", "*", "x", "multiply", "multiply by", "times"], &["÷", "/", "divide", "divide by"],
+    &["−", "–", "-", "subtract", "minus"], &["+", "add", "plus"], &["=", "equals", "equal"],
+    &["%", "per cent", "percent", "percentage"], &["±", "+/-", "+/−", "⁺⁄₋", "change sign", "plus minus", "positive negative", "negate"],
+    &["(", "open bracket", "open parenthesis", "left parenthesis"], &[")", "close bracket", "close parenthesis", "right parenthesis"],
+    &[".", "decimal", "point", "decimal point", "decimal separator"], &["√", "square root"], &["c", "ac", "clear", "all clear"],
+    &["×", "✕", "x", "close"], &["…", "⋯", "•••", "more", "more options"], &["←", "‹", "back"], &["→", "›", "forward"],
+    &["0", "zero"], &["1", "one"], &["2", "two"], &["3", "three"], &["4", "four"], &["5", "five"], &["6", "six"], &["7", "seven"], &["8", "eight"], &["9", "nine"],
+];
+
 /// Exact label first (controls before plain text), then a unique partial match. Two different partial matches are
 /// left to the agent: pressing the wrong button is worse than asking.
 pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>]) -> Match<'a, E> {
@@ -187,6 +198,11 @@ pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>]) -> Match<'a, E> {
     };
     let exact = best(named.iter().copied().filter(|e| e.label.to_lowercase() == q || e.text.to_lowercase() == q || (!e.label.is_empty() && trim(&e.label) == trim(name))).collect());
     match exact.len() { 0 => {} 1 => return Match::One(exact[0]), _ => return Match::Many(exact) }
+    // A key drawn as "×" is often called "Multiply by", and the other way round.
+    for names in SAME_NAME.iter().filter(|names| names.contains(&q.as_str())) {
+        let renamed = best(named.iter().copied().filter(|e| e.is_control() && names.contains(&e.label.to_lowercase().as_str())).collect());
+        if renamed.len() == 1 { return Match::One(renamed[0]); }
+    }
     // A row is known by any of its columns.
     let rows: Vec<_> = named.iter().copied().filter(|e| e.role == "Row" && e.label.to_lowercase().split(" | ").any(|c| c == q)).collect();
     if rows.len() == 1 { return Match::One(rows[0]); }

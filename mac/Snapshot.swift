@@ -16,6 +16,7 @@ struct Entry {
     var target: Target?
     var cells: [AXUIElement] = []  // rows only: e12c2 is column 2 of row e12
     var enabled = true
+    var place: CGRect?  // on screen, when asked for: never part of `text`, or a mere read would look like a change
     var line: String { id.map { "\($0) \(text)" } ?? text }
     var isControl: Bool { actionable.contains(role) }
 }
@@ -140,7 +141,7 @@ private final class Node {
             var rows = attrList(element, kAXVisibleRowsAttribute)
             if rows.isEmpty { rows = Array(attrList(element, kAXRowsAttribute).prefix(200)) }
             if rows.isEmpty { rows = Array(kids.filter { roleOf($0) == "Row" }.prefix(200)) }
-            if let q = options.search, rows.count < total { (rows, searched) = matching(attrList(element, kAXRowsAttribute), q) }
+            if let q = options.search, rows.count < total { (rows, searched) = matching(attrList(element, kAXRowsAttribute), q, first: options.first, limit: options.searchLimit) }
             // A selected row matters even when it is scrolled away: it is what the next command acts on.
             for r in attrList(element, kAXSelectedRowsAttribute).prefix(5) where !rows.contains(where: { same($0, r) }) { rows.append(r) }
             let header = attrElement(element, "AXHeader")
@@ -152,7 +153,7 @@ private final class Node {
             let visible = attrList(element, kAXVisibleChildrenAttribute)
             if !visible.isEmpty, visible.count < kids.count {
                 let all = kids
-                if let q = options.search { (kids, searched) = matching(all, q) } else { kids = visible }
+                if let q = options.search { (kids, searched) = matching(all, q, first: options.first, limit: options.searchLimit) } else { kids = visible }
                 hiddenChildren = all.count - kids.count
             }
         case "WebArea": loading = (attr(element, "AXLoaded") as? Bool) == false
@@ -163,19 +164,25 @@ private final class Node {
 }
 
 /// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after 5 s.
-private func matching(_ items: [AXUIElement], _ query: String) -> (hits: [AXUIElement], searched: Int) {
+/// `first`: one row is wanted, so one that says exactly `query` ends the search. "Item 640" is most often row 640: look there first.
+private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limit: Double) -> (hits: [AXUIElement], searched: Int) {
     // A row is printed as "first | second": look for its first column.
-    let stop = CACurrentMediaTime() + 5, q = query.lowercased().components(separatedBy: " | ")[0]
+    let stop = CACurrentMediaTime() + limit, q = query.lowercased().components(separatedBy: " | ")[0]
     let wanted = [kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
+    nonisolated(unsafe) var exact = false  // only ever set to true while rows are read side by side
     func contains(_ e: AXUIElement, _ depth: Int) -> Bool {
         var raw: CFArray?  // all three in one request: most of the time goes into the number of requests
         guard AXUIElementCopyMultipleAttributeValues(e, wanted, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return false }
-        if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { return s.lowercased().contains(q) }
+        if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { let s = s.lowercased(); if s == q { exact = true }; return s.contains(q) }
         return depth < 5 && ((v[2] as? [AXUIElement]) ?? []).contains { contains($0, depth + 1) }
     }
+    if first, let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }) {
+        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { return ([items[i]], items.count) } }
+    }
+    exact = false
     var hits: [AXUIElement] = [], searched = 0
     for start in stride(from: 0, to: items.count, by: 60) {
-        if hits.count >= 20 || CACurrentMediaTime() > stop || (!hits.isEmpty && CACurrentMediaTime() > stop - 4) { break }
+        if hits.count >= 20 || CACurrentMediaTime() > stop || (!hits.isEmpty && CACurrentMediaTime() > stop - limit * 0.8) { break }
         let batch = Array(items[start..<min(items.count, start + 60)])
         var found = [Bool](repeating: false, count: batch.count)
         found.withUnsafeMutableBufferPointer { out in
@@ -184,6 +191,7 @@ private func matching(_ items: [AXUIElement], _ query: String) -> (hits: [AXUIEl
         }
         hits += zip(batch, found).filter(\.1).map(\.0)
         searched += batch.count
+        if first, exact, !hits.isEmpty { return (hits, searched) }
     }
     return (hits, searched)
 }
@@ -219,6 +227,8 @@ struct ReadOptions {
     var allWindows = false
     var followFocus = false   // move to the window the app has focused now
     var search: String?       // also find table rows and list items containing this, scrolled out of view or not
+    var first = false         // with search: stop at the first row that says exactly this
+    var searchLimit = 5.0     // seconds; 0 looks only at the likeliest rows
     var frames = false        // add each element's place on screen
     var budget = 2.0          // seconds
 }
@@ -307,7 +317,6 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 let lo = text(node[.min]), hi = text(node[.max])
                 if !lo.isEmpty || !hi.isEmpty { key += " [\(lo)..\(hi)]" }
             }
-            if options.frames, let f = frame(element) { key += " @\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width))x\(Int(f.height))" }
             if isFocused {
                 key += " *focused"
                 // Show a text selection: it is otherwise invisible, and agents need it to verify select/replace.
@@ -317,7 +326,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if node.submenu { key += " (submenu)" }
             let enabled = (node[.enabled] as? Bool) != false
             if !enabled { key += " (disabled)" }
-            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled))
+            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled, place: options.frames ? frame(element) : nil))
             lastLabel = label.isEmpty ? value : label
         }
 
@@ -332,7 +341,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
-                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element)))
+                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
                 for (c, cell) in r.children.enumerated() { show(cell, cell: "[r\(number),c\(c + 1)]", row: collected) }
                 let joined = collected.columns.joined(separator: " | ")

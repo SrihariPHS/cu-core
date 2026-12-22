@@ -34,15 +34,21 @@ func state(_ args: [String: Any]) throws -> Reply {
     // Text typed into a search field is not what was asked for.
     if !drawn, !find.isEmpty && hits().allSatisfy({ ["TextField", "SearchField"].contains($0.role) }) { options.search = find; options.budget = 7; snap = snapshot(pid, options) }
 
-    var lines = find.isEmpty ? snap.lines : snap.entries.filter { $0.text.hasPrefix("# window") }.map(\.line) + hits().map(\.line)
+    let place = options.frames ? pixels(pid) : nil
+    func line(_ e: Entry) -> String {
+        guard let r = e.place.flatMap({ f in place.map { $0(f) } }) else { return e.line }
+        return e.line + " @\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width))x\(Int(r.height))"
+    }
+    var lines = (find.isEmpty ? snap.entries : snap.entries.filter { $0.text.hasPrefix("# window") } + hits()).map(line)
     if (args["ocr"] as? Bool) == true || (find.isEmpty && snap.elementCount < 3) || (!find.isEmpty && hits().isEmpty) {
         if let spots = try? spots ?? withTurn(pid, { try ocr(pid) }) {
             let shown = find.isEmpty ? spots : spots.filter { $0.label.lowercased().contains(find) }
-            if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(\.line) }
+            if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(line) }
         }
     }
-    if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, drawnArea(pid, snap) {
-        lines.append("# part of this window has no elements (a canvas or picture?): a screenshot shows it; words in it can be clicked by name")
+    if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, let area = drawnArea(pid, snap) {
+        let at = pixels(pid).map { $0(area) }.map { " within [\(Int($0.minX)),\(Int($0.minY))] to [\(Int($0.maxX)),\(Int($0.maxY))]" } ?? ""
+        lines.append("# part of this window has no elements (a canvas or picture?)\(at): a screenshot shows it; words in it can be clicked by name")
     }
     var more = snap.partial ? "\n(app answered slowly: list may be partial; a dialog or busy app can cause this)" : ""
     if lines.count > maxLines {

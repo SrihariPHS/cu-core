@@ -308,7 +308,7 @@ impl<P: Platform> Engine<P> {
         if let Ok(spots) = self.spots(&act.app.clone()) {
             if let Match::One(hit) = find(name, &spots) { act.notes.push(format!("\"{name}\" found by reading the picture")); return Ok(hit.target.clone().unwrap()); }
         }
-        let near: Vec<String> = screen.entries.iter().filter(|e| e.is_control() && !e.label.is_empty()).take(12).map(|e| format!("{} {}", e.id, clip(&e.label, 30))).collect();
+        let near: Vec<String> = screen.entries.iter().filter(|e| e.is_control() && !e.label.is_empty()).take(40).map(|e| format!("{} {}", e.id, clip(&e.label, 30))).collect();
         Err(format!("nothing labelled \"{name}\" on screen. Controls here: {}", near.join(", ")))
     }
 

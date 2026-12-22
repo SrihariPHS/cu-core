@@ -30,6 +30,8 @@ subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8); check(front() == "Fin
 
 sums = [act("Calculator", {"key": "escape"}, *[{"click": d} for d in "73"], {"click": "Multiply"}, {"click": "8"}, {"click": "Equals"}) for _ in range(2)]
 check(all("584" in o[0] for o in sums), f"Calculator, started if needed ({sums[0][2]:.0f} ms, then {sums[1][2]:.0f}); the answer shows even when it is the same again", sums)
+out = act("Calculator", {"key": "escape"}, {"click": "9"}, {"click": "×"}, {"click": "8"}, {"click": "="})
+check("72" in out[0], "keys can be named by the symbol drawn on them (× is Multiply)", out)
 o = tool("open", app="CuTextEdit", file=DIR + "/doc.txt"); check("alpha beta gamma" in o[0], "open a file in an app", o)
 o = act("CuTextEdit", {"replace": "First Text View", "find": "beta", "with": "BETA"}, {"key": "cmd+down"}, {"type": "the end"}, {"key": "cmd+s"}); time.sleep(0.5)
 check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "edit and save with cmd+s, exactly as typed (no autocorrect)", (o, open(DIR + "/doc.txt").read()))
