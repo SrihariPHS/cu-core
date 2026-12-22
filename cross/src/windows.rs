@@ -272,7 +272,10 @@ fn to_front(h: HWND) -> bool {
         let mut done = SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h;
         if joined { let _ = AttachThreadInput(me, there, false); }
         if !done { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32); let _ = SetForegroundWindow(h); }
-        for _ in 0..40 { done = GetForegroundWindow() == h; if done { break; } std::thread::sleep(Duration::from_millis(5)); }
+        let there = || (0..40).any(|_| GetForegroundWindow() == h || { std::thread::sleep(Duration::from_millis(5)); false });
+        done = there();
+        // Giving the front back can be refused where taking it was not. A tap of Alt is the way Windows accepts from anyone.
+        if !done { strike(VK_MENU.0, false, true); let _ = SetForegroundWindow(h); strike(VK_MENU.0, false, false); done = there(); }
         done
     }
 }

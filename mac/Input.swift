@@ -176,14 +176,25 @@ private func mouse(_ type: CGEventType, _ p: CGPoint, _ pid: pid_t, _ window: Ap
     postMouse(e, p, pid, window)
 }
 
+/// Wait for a pause in the person's typing. macOS brings its record of the last key press up to date only now and then,
+/// so one look can call someone who is mid-word quiet for a second: the pause has to hold while we watch.
+/// False if there was none in time. `sure`: quiet for this long needs no watching.
+func typingPause(within limit: Double, sure: Double) -> Bool {
+    let stop = CACurrentMediaTime() + limit
+    var calm: CFTimeInterval?
+    while true {
+        let quiet = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown), now = CACurrentMediaTime()
+        if quiet > sure { return true }
+        if quiet < 0.6 { calm = nil } else if let since = calm { if now - since > 0.7 { return true } } else { calm = now }
+        if now > stop { return false }
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+}
+
 /// Work behind leaves a person's typing alone, with one exception: an open menu takes the whole keyboard, whoever
 /// opened it, and what they type meanwhile goes to its app. So open one only in a pause.
 func beforeMenu() throws {
-    let stop = CACurrentMediaTime() + 8
-    while CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 0.9 {  // macOS updates this record only about twice a second
-        if CACurrentMediaTime() > stop { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
-        Thread.sleep(forTimeInterval: 0.05)
-    }
+    if !typingPause(within: 8, sure: 3) { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
 }
 
 func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) {

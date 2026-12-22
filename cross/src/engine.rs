@@ -152,10 +152,12 @@ impl<P: Platform> Engine<P> {
             return Ok(if t.is_empty() { format!("(no text in {id})") } else { let n = t.chars().count(); if n > 40000 { t.chars().take(40000).collect::<String>() + &format!("\n(cut at 40000 of {n} characters)") } else { t } }.into());
         }
         let everything = flag(a, "all");
+        let count = |s: &Screen<P::El>| s.entries.iter().filter(|e| !e.is_note()).count();
+        let first = self.apps.get(&app.pid).is_none_or(|m| m.screen.is_none());
         let mut screen = self.read(&app, None, everything)?;
         let loading = Instant::now();
-        while screen.busy && loading.elapsed() < Duration::from_secs(4) && !stopped() { sleep(120); screen = self.read(&app, None, everything)?; }
-        let count = |s: &Screen<P::El>| s.entries.iter().filter(|e| !e.is_note()).count();
+        // Some apps (GTK 4) start describing themselves only once they have been asked, and are empty until then.
+        while (screen.busy && loading.elapsed() < Duration::from_secs(4) || first && count(&screen) == 0 && loading.elapsed() < Duration::from_millis(2500)) && !stopped() { sleep(120); screen = self.read(&app, None, everything)?; }
         let mut lines: Vec<String>;
         if let Some(find) = arg(a, "find").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty()) {
             let hits = |s: &Screen<P::El>| s.entries.iter().filter(|e| if e.is_note() { e.text.starts_with("# window") } else { !e.is_bare_canvas() && e.text.to_lowercase().contains(&find) }).map(|e| e.line()).collect::<Vec<_>>();
