@@ -24,6 +24,9 @@ func state(_ args: [String: Any]) throws -> Reply {
     var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
     var snap = snapshot(pid, options)
     _ = watch(pid)
+    // An app that is only just starting has no window yet.
+    let starting = (app.launchDate ?? .distantPast).addingTimeInterval(3)
+    while Date() < starting, snap.elementCount == 0 { Thread.sleep(forTimeInterval: 0.08); snap = snapshot(pid, options) }
     let loading = Date().addingTimeInterval(4)
     while snap.busy && Date() < loading { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid, options) }
     func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.text.lowercased().contains(find) } }
