@@ -26,6 +26,25 @@ The three misses: Luna twice typed `renamed.txt` over the part before the extens
 reported. `set` on a file now renames it properly in one step, but in three more runs Luna kept to its habit and missed each time.
 Haiku once got no definition out of Dictionary. After these runs only that rename step was added.
 
+**Against Codex's own computer use, macOS** (the same 13 tasks, one run each, later the same day, in one session; every model
+worked through its tasks in a single conversation, so the times cannot be compared with the tables above):
+
+| | passed | time | calls |
+|---|---|---|---|
+| Luna, Codex computer use | 12/13 | 24.9 s | |
+| Luna, cu-core 3 | 11/13 | 15.2 s | 3.1 |
+| **Luna, cu-core 3.1** | **12/13** | **13.5 s** | **2.4** |
+| Haiku, cu-core 2 | 3/13 | 28.2 s | 9.0 |
+| Haiku, cu-core 3 | 13/13 | 8.3 s | 2.9 |
+| **Haiku, cu-core 3.1** | **13/13** | **7.6 s** | **2.7** |
+
+What went wrong: with Codex computer use, Luna sent the web form without its gift wrap tick and called it done. With cu-core 3 it
+missed a rename in Finder, and its web task did not count for the tool (the test browser had been closed). With 3.1 it gave up on
+System Settings, which was not running, because the error did not say to open it; the error now does. An earlier 3.1 build scored
+11/13 with Luna: "×" was not found on a Calculator button called Multiply, which was then fixed, and a wrong spot on the canvas.
+Haiku's row is the first 3.1 build. The web task of Codex computer use was run again on its own, after two attempts that failed
+because of the test setup and not the tool.
+
 **Linux** (6 tasks, one run each: Mousepad, Galculator, Firefox, Chromium, and one across three apps):
 
 | | passed | time | calls | tokens read |
@@ -33,7 +52,7 @@ Haiku once got no definition out of Dictionary. After these runs only that renam
 | Haiku | 6/6 | 6.5 s | 4.2 | 34k |
 | Luna | 6/6 | 12.2 s | 2.8 | 85k |
 
-Not compared: Codex's own computer use (it was not allowed to run on this Mac), Cua Driver and Browse in their current versions.
+Not compared: Cua Driver and Browse in their current versions.
 One run per task is little: the first table shows a large difference, not an exact one. Raw results:
 [`bench/models/results/`](bench/models/results/). Again: `bench/models/run.py` (macOS), `bench/models/linux.py`.
 

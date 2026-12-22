@@ -35,7 +35,8 @@ Whole tasks done by small models on a Mac mini, scored by what ended up on disk 
 | Claude Haiku 5.5 | 6 passed, 79 s and 29 calls each | **13 passed, 17 s and 6 calls each** |
 | GPT-6 Luna | 4 passed, 29 s and 8 calls each | **12 passed, 15 s and 3 calls each** |
 
-Three more runs of the last build: 75 of 78. Linux: 12 of 12. Details and limits: [BENCHMARKS.md](BENCHMARKS.md).
+Three more runs of the last build: 75 of 78. Linux: 12 of 12. Next to Codex's own computer use, with GPT-6 Luna: both 12 of 13,
+at 13.5 s a task against 24.9 s (one run). Details and limits: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Install
 
@@ -120,7 +121,7 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 |---|---|
 | macOS | every kind of step against a test app, TextEdit, Finder, Calculator and Chrome, all behind another app; four agents at once; real models |
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
-| Windows | builds, and standard Windows controls pass under Wine: typing, shortcuts, dialogs, pictures, two agents, foreground. Reading apps through UI Automation (WPF, WinUI, browsers) **has not been run on a real Windows yet**, because Wine lacks it; `.github/workflows/test.yml` runs the tests there |
+| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window never loses the front. WPF, WinUI and browsers have not been tried yet |
 
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. Known fault on Linux: in 1 of 24
 runs of the GTK 3 test the user's window lost the keyboard when an app's dialog closed and did not get it back by itself, and in
