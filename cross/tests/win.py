@@ -34,6 +34,9 @@ o = act({"set": "Name", "value": "Grace Höpper"}, {"click": "Notes"}, {"type": 
 o = act({"replace": "Notes", "find": "second", "with": "last"}); check(log()["notes"] == "first line\nlast line", "edit part of a text", (o, log()))
 o = act({"set": "Gift wrap", "value": True}, {"click": "Fast"}); l = log(); check(l["gift"] and l["speed"] == "fast", f"checkbox and radio button ({o[2]:.0f} ms)", (o, l))
 o = act({"set": "Country", "value": "Brazil"}); check(log()["country"] == "Brazil", f"drop-down ({o[2]:.0f} ms)", (o, log()))
+o = act({"set": "Colour", "value": "red"}); check(log()["colour"] == "red", "a drop-down that can be typed in takes any text", (o, log()))
+o = act({"set": "Colour", "value": "Blue"}); check(log()["colour"] == "Blue", "and its own choices", (o, log()))
+o = act({"set": "Gift wrap", "value": "maybe"}); check(o[1] and log()["gift"], "on or off takes nothing else", (o, log()))
 o = act({"set": "Quantity", "value": 7}); check(log()["qty"] == 7, "slider", (o, log()))
 if not wine: # Wine keeps menus to the process that made them
     o = act({"menu": "Format > Bold"}); l = log(); check(l["menus"] == 2 and "Marked bold" in o[0], f"menu command ({o[2]:.0f} ms)", (o, l))
@@ -42,6 +45,16 @@ o = act({"click": "Name"}, {"key": "end"}, {"type": "!"}, {"key": "backspace"}, 
 o = act({"click": "Load price"}, {"wait_for": "Price is"}); check("Price is $37" in o[0], f"wait for a slow result ({o[2]:.0f} ms)", o)
 r = a.tool("screenshot", app="shop"); o = act({"click": [150, 385], "mods": "shift"}); l = log(); check(l["x"] > 0 and l["shift"] == 1, f"click a spot of the picture with Shift held ({l['x']}, {l['y']})", (r[0], o, l))
 o = act({"click": "Save order"}, {"wait_for": "Order saved"}, {"click": "OK"}, {"wait_gone": "Order saved"}); check(log()["saved"] == 1 and not o[1], f"dialog opened, read and answered ({o[2]:.0f} ms)", o)
+if not wine: # Windows' own Save dialog, and File Explorer
+    where = os.path.join(d, "letter to Ann.txt"); before = log(USER)["lost"]
+    o = act({"menu": "File > Save as..."}, {"wait_for": "File name"}, {"set": "File name", "value": where}, {"click": "Save"}, {"wait_gone": "File name"}); time.sleep(0.5); check(log()["file"].lower() == where.lower(), f"saved under the name given ({o[2]:.0f} ms)", (o, log()["file"], a.tool("state", app="shop")[0]))
+    if log()["file"] == "": act({"key": "escape"})
+    if log(USER)["lost"] != before: print(f"     the Save dialog took the front {log(USER)['lost'] - before}x", flush=True); seen = log(USER)["lost"]
+    folder = os.path.join(d, "Papers"); os.mkdir(folder); [open(os.path.join(folder, n), "w").close() for n in ("draft.txt", "notes.md", "taken.txt")]
+    o = a.tool("open", app="explorer", file=folder); print("     " + o[0][:1500].replace("\n", "\n     "), flush=True)
+    o = a.act("explorer", {"set": "draft", "value": "final.txt"}); check(sorted(os.listdir(folder)) == ["final.txt", "notes.md", "taken.txt"], f"a file renamed in File Explorer ({o[2]:.0f} ms)", (o, os.listdir(folder)))
+    o = a.act("explorer", {"set": "notes", "value": "taken.txt"}); check(o[1] and len(os.listdir(folder)) == 3, "never over another file", (o, os.listdir(folder)))
+    a.act("explorer", {"key": "alt+f4"}); seen = log(USER)["lost"]
 b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act("shop", *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
 [t.start() for t in ts]; [t.join() for t in ts]; l = log(); check(l["name"] == "a4" and l["notes"] == "b4", "two agents in one app take turns", (two, l))
 check(not steals or wine, "the user's window stayed in front throughout", steals)

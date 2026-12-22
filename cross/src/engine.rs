@@ -516,7 +516,7 @@ impl<P: Platform> Engine<P> {
         let role = self.entry(act, e).map(|x| x.role).unwrap_or("");
         let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         if let (true, Some(now)) = (matches!(role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem"), self.p.checked(e)) {
-            let on = matches!(s.to_lowercase().as_str(), "1" | "true" | "on" | "yes" | "checked");
+            let on = match s.trim().to_lowercase().as_str() { "1" | "true" | "on" | "yes" | "checked" => true, "0" | "false" | "off" | "no" | "unchecked" => false, _ => return Err(format!("this is on or off: give true or false, not \"{}\"", clip(&s, 40))) };
             if now == on { return Ok(()); }
             if !self.p.press(e)? { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
             return if self.until(400, |x| x.p.checked(e) == Some(on)) { Ok(()) } else { Err(format!("pressed, but it is still {}", if on { "off" } else { "on" })) };
@@ -544,6 +544,13 @@ impl<P: Platform> Engine<P> {
                 act.notes.push(format!("closest reachable value is {}", self.p.number(e).map_or(lo, |n| n.0)));
             }
             return Ok(());
+        }
+        if matches!(role, "Row" | "Cell") {
+            let w = self.enter(act)?;
+            if let Some(done) = self.p.rename(&w, e, &s) { act.notes.push(format!("the file is now \"{}\"", done?)); return Ok(()); }
+            if self.p.set_text(e, &s) && self.until(300, |x| x.p.text(e) == s) { return Ok(()); }
+            // Selecting everything here would select the whole list, and the text would go to its search.
+            return Err("this item does not take a value: double_click it, or select it and press f2, then type".into());
         }
         if self.p.set_text(e, &s) && self.until(300, |x| x.p.text(e) == s) {
             // The next key belongs in this field.
