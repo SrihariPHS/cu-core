@@ -49,7 +49,7 @@ func mcp(_ msg: [String: Any]) -> String? {
     case "initialize":
         let version = (msg["params"] as? [String: Any])?["protocolVersion"] as? String ?? "2025-06-18"
         result = ["protocolVersion": version, "capabilities": ["tools": [:] as [String: Any]],
-                  "serverInfo": ["name": "cu-core", "version": "3.1.0"], "instructions": guide]
+                  "serverInfo": ["name": "cu-core", "version": "3.2.0"], "instructions": guide]
     case "tools/list":
         result = ["tools": tools]
     case "tools/call":
