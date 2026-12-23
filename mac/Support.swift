@@ -1,0 +1,143 @@
+// Small helpers shared by every part of the daemon: errors, AX attribute access, app lookup.
+import AppKit
+import ApplicationServices
+import Foundation
+
+struct CUError: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String) { description = message }
+}
+
+func json(_ object: Any) -> String {
+    let data = (try? JSONSerialization.data(withJSONObject: object, options: .withoutEscapingSlashes)) ?? Data("{}".utf8)
+    return String(decoding: data, as: UTF8.self)
+}
+
+/// An AXUIElement as a dictionary key. Equality is macOS's own notion of "the same element" and costs no IPC.
+struct ElementKey: Hashable {
+    let element: AXUIElement
+    init(_ e: AXUIElement) { element = e }
+    static func == (a: ElementKey, b: ElementKey) -> Bool { CFEqual(a.element, b.element) }
+    func hash(into h: inout Hasher) { h.combine(CFHash(element)) }
+}
+
+func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool {
+    guard let a, let b else { return false }
+    return CFEqual(a, b)
+}
+
+func attr(_ element: AXUIElement, _ name: String) -> AnyObject? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+
+/// Fresh list of GUI apps. NSWorkspace.runningApplications is a cache that a
+/// daemon never sees refreshed, so ask the kernel for pids instead.
+func liveApps() -> [NSRunningApplication] {
+    var pids = [pid_t](repeating: 0, count: 4096)
+    let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+    return pids.prefix(max(0, Int(n))).compactMap { pid in
+        guard pid > 0, let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier != nil else { return nil }
+        return app
+    }
+}
+
+var appCache: [String: NSRunningApplication] = [:]
+
+func runningApp(_ query: String) -> NSRunningApplication? {
+    if let pid = Int32(query) { return NSRunningApplication(processIdentifier: pid) }
+    sharedLock.lock(); defer { sharedLock.unlock() }
+    // Same name again (the common case): ~0 ms instead of a ~15 ms pid scan.
+    if let cached = appCache[query], !cached.isTerminated { return cached }
+    let apps = liveApps()
+    let q = query.lowercased()
+    let path = query.hasPrefix("/") ? URL(fileURLWithPath: query).resolvingSymlinksInPath().path : nil
+    let ways: [(NSRunningApplication) -> Bool] = path != nil ? [{ $0.bundleURL?.resolvingSymlinksInPath().path == path }] : [
+        { $0.bundleIdentifier?.lowercased() == q }, { ($0.localizedName ?? "").lowercased() == q },
+        { $0.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() == q },  // "Visual Studio Code" -> Code
+        { $0.activationPolicy == .regular && ($0.localizedName ?? "").lowercased().contains(q) }]
+    guard let found = ways.lazy.map({ apps.filter($0) }).first(where: { !$0.isEmpty }) else { return nil }
+    let best = found.count == 1 ? found[0] : withWindows(found)
+    if let best { appCache[query] = best }  // without a window yet, look again next time
+    return best ?? found[0]
+}
+
+/// The same app can be running more than once, and a copy that some tool started may have no window at all.
+private func withWindows(_ apps: [NSRunningApplication]) -> NSRunningApplication? {
+    func owners(_ which: CGWindowListOption) -> Set<pid_t> {
+        let list = CGWindowListCopyWindowInfo([which, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(list.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+    }
+    let seen = owners(.optionOnScreenOnly)
+    if let app = apps.first(where: { seen.contains($0.processIdentifier) }) { return app }
+    let any = owners(.optionAll)
+    return apps.first { any.contains($0.processIdentifier) }
+}
+
+func appFor(_ args: [String: Any]) throws -> NSRunningApplication {
+    let name = args["app"] as? String ?? ""
+    guard !name.isEmpty, let app = runningApp(name) else {
+        throw CUError(!name.isEmpty && findApp(name) != nil ? "\"\(name)\" is not running: call open to start it behind the user's windows" : "no app matching \"\(name)\" (see apps)")
+    }
+    return app
+}
+
+func frame(_ element: AXUIElement) -> CGRect? {
+    guard let p = attr(element, kAXPositionAttribute), let s = attr(element, kAXSizeAttribute) else { return nil }
+    var point = CGPoint.zero, size = CGSize.zero
+    AXValueGetValue(p as! AXValue, .cgPoint, &point)
+    AXValueGetValue(s as! AXValue, .cgSize, &size)
+    guard [point.x, point.y, size.width, size.height].allSatisfy({ abs($0) < 1e7 }) else { return nil }  // also false for what is no number
+    return CGRect(origin: point, size: size)
+}
+
+func attrElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+    guard let v = attr(element, name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+    return (v as! AXUIElement)
+}
+
+func attrList(_ element: AXUIElement, _ name: String) -> [AXUIElement] { (attr(element, name) as? [AXUIElement]) ?? [] }
+
+/// The app's windows. While they are all on another desktop, as they are when the user has a full-screen app in front, an app
+/// lists none, but still says which one is its main one.
+func windowList(_ app: AXUIElement) -> [AXUIElement] { orMain(attrList(app, kAXWindowsAttribute), app) }
+func orMain(_ listed: [AXUIElement], _ app: AXUIElement) -> [AXUIElement] {
+    guard listed.isEmpty else { return listed }
+    var out: [AXUIElement] = []
+    for name in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+        if let w = topWindow(attrElement(app, name)), roleOf(w) == "Window", !out.contains(where: { same($0, w) }) { out.append(w) }
+    }
+    return out
+}
+
+func attrString(_ element: AXUIElement, _ name: String) -> String? { attr(element, name) as? String }
+func attrBool(_ element: AXUIElement, _ name: String) -> Bool { (attr(element, name) as? Bool) == true }
+func roleOf(_ element: AXUIElement) -> String { (attrString(element, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "") }
+func canSet(_ e: AXUIElement, _ name: String) -> Bool {
+    var settable = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(e, name as CFString, &settable) == .success && settable.boolValue
+}
+func setAttr(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
+    AXUIElementSetAttributeValue(element, name as CFString, value) == .success
+}
+func actions(_ element: AXUIElement) -> [String] {
+    var names: CFArray?
+    AXUIElementCopyActionNames(element, &names)
+    return (names as? [String]) ?? []
+}
+
+/// Perform an action. "Cannot complete" means the app took the message but is now busy inside it (a modal
+/// dialog or an open menu does exactly this), so it counts as done: repeating it would press twice.
+func perform(_ element: AXUIElement, _ action: String) -> Bool {
+    let r = AXUIElementPerformAction(element, action as CFString)
+    return r == .success || r == .cannotComplete
+}
+
+func appElement(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }
+func focusedElement(_ pid: pid_t) -> AXUIElement? { attrElement(appElement(pid), kAXFocusedUIElementAttribute) }
+
+/// What a person would call the element.
+func nameOf(_ e: AXUIElement) -> String {
+    for a in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let s = attrString(e, a), !s.isEmpty { return s } }
+    return ""
+}

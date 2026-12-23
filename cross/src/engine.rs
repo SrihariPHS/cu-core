@@ -1,0 +1,953 @@
+//! The tools and the running of steps, the same on every system. Labels are looked up when their step runs, so one
+//! batch can open a dialog and fill it in. A step that turns out to have done nothing is reported.
+use crate::platform::*;
+use crate::screen::*;
+use crate::steps::*;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const BUDGET: f64 = 26.0; // seconds one act may take
+const MAX_LINES: usize = 300;
+
+/// Set by the reader thread when the client cancels a call or goes away; every wait looks at it.
+pub static STOP: AtomicBool = AtomicBool::new(false);
+fn stopped() -> bool { STOP.load(Ordering::Relaxed) }
+fn sleep(ms: u64) { std::thread::sleep(Duration::from_millis(ms)) }
+
+pub struct Reply { pub text: String, pub jpeg: Option<Vec<u8>> }
+impl From<String> for Reply { fn from(text: String) -> Self { Reply { text, jpeg: None } } }
+
+struct Memory<E> { screen: Option<Screen<E>>, ids: Ids<E>, window: Option<u64>, shot: Option<Shot> }
+/// How the pixels of the last picture map to the screen: its window, its size and the screen's pixels in one of its own.
+#[derive(Clone, Copy)]
+struct Shot { window: u64, w: f64, h: f64, scale: f64 }
+impl<E> Default for Memory<E> { fn default() -> Self { Memory { screen: None, ids: Ids::default(), window: None, shot: None } } }
+
+pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>> }
+
+/// The state of one running act.
+struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64> }
+
+fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) }
+fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
+
+impl<P: Platform> Engine<P> {
+    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new() } }
+
+    pub fn call(&mut self, tool: &str, a: &Value) -> Res<Reply> {
+        match tool {
+            "ping" => Ok("pong".to_string().into()),
+            "apps" => Ok(self.p.apps()?.iter().map(|a| format!("{} [{}]{}", a.name, a.id, if a.front { " front" } else { "" })).collect::<Vec<_>>().join("\n").into()),
+            "state" => self.state(a),
+            "act" => self.act(a),
+            "open" => self.open(a),
+            "screenshot" => self.screenshot(a),
+            "quit" => self.act(&serde_json::json!({"app": a["app"], "steps": [{"quit": true}]})),
+            "test" => self.test(arg(a, "file").unwrap_or("")),
+            t => Err(format!("unknown tool {t}")),
+        }
+    }
+
+    // ---- apps and windows
+
+    fn find_app(&mut self, q: &str) -> Res<Option<AppInfo>> {
+        let apps = self.p.apps()?;
+        if let Ok(pid) = q.parse::<u32>() { return Ok(apps.into_iter().find(|a| a.pid == pid)); }
+        let q = q.to_lowercase();
+        let hit = |f: &dyn Fn(&AppInfo) -> bool| apps.iter().find(|a| f(a)).cloned();
+        Ok(hit(&|a| a.name.to_lowercase() == q || a.id.to_lowercase() == q)
+            .or_else(|| hit(&|a| a.id.to_lowercase().trim_end_matches(".exe") == q))
+            .or_else(|| hit(&|a| a.name.to_lowercase().contains(&q) || a.id.to_lowercase().contains(&q))))
+    }
+
+    fn running(&mut self, a: &Value) -> Res<AppInfo> {
+        let q = arg(a, "app").ok_or("which app? pass app (name or pid)")?;
+        self.find_app(q)?.ok_or_else(|| format!("no running app matching \"{q}\": call open to start it behind the user's windows (apps lists the running ones)"))
+    }
+
+    fn launch(&mut self, q: &str, document: Option<&str>) -> Res<AppInfo> {
+        if q.is_empty() { return Err("which app? pass app (name or pid)".into()); }
+        if document.is_none() {
+            if let Some(app) = self.find_app(q)? { if !self.p.windows(&app)?.is_empty() { return Ok(app); } }
+        }
+        let before: Vec<u64> = match self.find_app(q)? { Some(a) => self.p.windows(&a)?.iter().map(|w| w.key).collect(), None => vec![] };
+        self.p.launch(q, document)?;
+        let end = Instant::now() + Duration::from_secs(12);
+        let mut fallback = None;
+        while Instant::now() < end && !stopped() {
+            if let Some(app) = self.find_app(q)? {
+                let windows = self.p.windows(&app).unwrap_or_default();
+                if let Some(w) = windows.iter().find(|w| !before.contains(&w.key)) {
+                    self.apps.entry(app.pid).or_default().window = Some(w.key);
+                    self.p.quiet(&app, 600);
+                    return Ok(app);
+                }
+                // A running app may open a document in a window it already has: give it a moment, then take that.
+                if !windows.is_empty() && fallback.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1500) { return Ok(app); }
+            }
+            sleep(40);
+        }
+        Err(format!("\"{q}\" did not open a window"))
+    }
+
+    /// This agent's window in the app: the one it used last if it still exists, else the one the app is working in.
+    fn window(&mut self, app: &AppInfo) -> Res<(Window<P::El>, Vec<Window<P::El>>)> {
+        let all = self.p.windows(app)?;
+        let own = self.apps.get(&app.pid).and_then(|m| m.window);
+        let modal = all.iter().find(|w| w.modal);
+        let w = modal.or_else(|| all.iter().find(|w| Some(w.key) == own && !w.popup)).or_else(|| all.iter().find(|w| w.focused && !w.popup))
+            .or_else(|| all.iter().find(|w| !w.popup)).or_else(|| all.first()).cloned().ok_or_else(|| format!("{} has no window", app.name))?;
+        if !w.modal && !w.popup { self.apps.entry(app.pid).or_default().window = Some(w.key); }
+        Ok((w, all))
+    }
+
+    fn read(&mut self, app: &AppInfo, search: Option<&str>, everything: bool) -> Res<Screen<P::El>> {
+        let options = ReadOptions { search: search.map(|s| s.to_lowercase()) };
+        let (window, all) = self.window(app)?;
+        let mut printer = Printer::new();
+        let others: Vec<String> = all.iter().filter(|w| w.key != window.key && !w.popup && !w.title.is_empty()).map(|w| format!("\"{}\"", clip(&w.title, 40))).collect();
+        if !others.is_empty() && !everything { printer.note(format!("# other windows ({{window:\"title\"}} step switches): {}", tally(&others))); }
+        // The working window, then any open menu on top of it.
+        for w in std::iter::once(&window).chain(all.iter().filter(|w| w.key != window.key && (w.popup || everything))) {
+            printer.title = w.title.clone();
+            printer.note(if w.popup { "# open menu".into() } else { format!("# window \"{}\"{}", clip(&w.title, 80), if w.modal { " (dialog: answer it first)" } else { "" }) });
+            let tree = match self.p.tree(w, &options) { Ok(t) => t, Err(_) if w.key != window.key => continue, Err(e) => return Err(e) };
+            printer.screen.busy |= tree.busy;
+            printer.screen.partial |= tree.partial;
+            printer.screen.windows.push(w.key);
+            printer.show(&tree.root);
+        }
+        let mut screen = printer.screen;
+        let m = self.apps.entry(app.pid).or_default();
+        m.ids.assign(&mut screen, m.screen.as_ref());
+        m.screen = Some(screen.clone());
+        Ok(screen)
+    }
+
+    fn spots(&mut self, app: &AppInfo) -> Res<Vec<Entry<P::El>>> {
+        let (w, _) = self.window(app)?;
+        let picture = self.p.capture(Some(&w))?;
+        let found = self.p.read_picture(&picture)?;
+        let mut out = vec![];
+        for (i, (s, r)) in found.into_iter().enumerate() {
+            let c = r.center();
+            out.push(Entry { id: format!("t{}", i + 1), text: format!("Text \"{}\"", clip(&s, 160)), role: "Text", label: s, value: String::new(),
+                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], enabled: true, focused: false });
+        }
+        let known = &mut self.apps.entry(app.pid).or_default().ids.known;
+        known.retain(|k, _| !k.starts_with('t'));
+        for e in &out { known.insert(e.id.clone(), e.clone()); }
+        Ok(out)
+    }
+
+    // ---- state, open, screenshot
+
+    fn state(&mut self, a: &Value) -> Res<Reply> {
+        let app = self.running(a)?;
+        if let Some(t) = arg(a, "window") { self.switch(&app, t)?; }
+        if let Some(id) = arg(a, "read") {
+            if self.apps.get(&app.pid).is_none_or(|m| m.screen.is_none()) { self.read(&app, None, false)?; }
+            let mut act = self.begin(app);
+            let Target::El(e) = self.resolve(&mut act, &Ref::Name(id.into()))? else { return Err(format!("{id} is a spot on screen")) };
+            let t = self.p.text(&e);
+            return Ok(if t.is_empty() { format!("(no text in {id})") } else { let n = t.chars().count(); if n > 40000 { t.chars().take(40000).collect::<String>() + &format!("\n(cut at 40000 of {n} characters)") } else { t } }.into());
+        }
+        let everything = flag(a, "all");
+        let count = |s: &Screen<P::El>| s.entries.iter().filter(|e| !e.is_note()).count();
+        let first = self.apps.get(&app.pid).is_none_or(|m| m.screen.is_none());
+        let mut screen = self.read(&app, None, everything)?;
+        let loading = Instant::now();
+        // Some apps (GTK 4) start describing themselves only once they have been asked, and are empty until then.
+        while (screen.busy && loading.elapsed() < Duration::from_secs(4) || first && count(&screen) == 0 && loading.elapsed() < Duration::from_millis(2500)) && !stopped() { sleep(120); screen = self.read(&app, None, everything)?; }
+        let mut lines: Vec<String>;
+        if let Some(find) = arg(a, "find").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty()) {
+            let hits = |s: &Screen<P::El>| s.entries.iter().filter(|e| if e.is_note() { e.text.starts_with("# window") } else { !e.is_bare_canvas() && e.text.to_lowercase().contains(&find) }).map(|e| e.line()).collect::<Vec<_>>();
+            lines = hits(&screen);
+            // Text typed into a search field is not what was asked for.
+            if screen.entries.iter().filter(|e| !e.is_note() && !e.is_bare_canvas() && e.text.to_lowercase().contains(&find)).all(|e| e.role == "TextField") { screen = self.read(&app, Some(&find), everything)?; lines = hits(&screen); }
+            if lines.iter().all(|l| l.starts_with('#')) {
+                if let Ok(s) = self.spots(&app) { lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())); }
+            }
+        } else {
+            lines = screen.entries.iter().map(|e| e.line()).collect();
+            if count(&screen) < 3 { lines.extend(self.p.hint(&app).map(|h| format!("# {h}"))); }
+            if flag(a, "ocr") || count(&screen) < 3 {
+                if let Ok(s) = self.spots(&app) { if !s.is_empty() { lines.push("# text read from the picture (click an id to press at that spot)".into()); lines.extend(s.iter().map(|e| e.line())); } }
+            }
+        }
+        let mut more = if screen.partial { "\n(app answered slowly: list may be partial)".to_string() } else { String::new() };
+        if lines.len() > MAX_LINES { more = format!("\n(+{} more lines: pass find to narrow)", lines.len() - MAX_LINES); lines.truncate(MAX_LINES); }
+        Ok(format!("{} pid={}{}\n{}{more}", app.name, app.pid, if app.front { " front" } else { "" }, lines.join("\n")).into())
+    }
+
+    fn open(&mut self, a: &Value) -> Res<Reply> {
+        let app = self.launch(arg(a, "app").unwrap_or(""), arg(a, "file").or(arg(a, "url")))?;
+        let shown = arg(a, "file").filter(|f| !f.contains("://")).and_then(|f| self.show_document(&app, f));
+        // A window can be there before anything in it is.
+        let end = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < end && !stopped() && self.read(&app, None, false)?.entries.iter().filter(|e| !e.is_note()).count() < 3 { sleep(60); }
+        let mut r = self.state(&serde_json::json!({"app": app.pid.to_string()}))?;
+        if let Some(note) = shown { r.text = format!("note: {note}\n{}", r.text); }
+        Ok(r)
+    }
+
+    /// Work in the window that shows this file. Windows give only a title, so a window that was there before may show
+    /// another file of the same name: then it says so.
+    fn show_document(&mut self, app: &AppInfo, file: &str) -> Option<String> {
+        let name = file.rsplit(['/', '\\']).next()?.to_lowercase();
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0).to_string();
+        let folder = file.rsplit(['/', '\\']).nth(1).unwrap_or("").to_lowercase();
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let all = self.p.windows(app).ok()?;
+            let own = self.apps.get(&app.pid).and_then(|m| m.window);
+            let fit: Vec<_> = all.iter().filter(|w| !w.popup && !stem.is_empty() && w.title.to_lowercase().contains(&stem)).collect();
+            let best = fit.iter().find(|w| Some(w.key) == own).or_else(|| fit.iter().find(|w| !folder.is_empty() && w.title.to_lowercase().contains(&folder))).or(if fit.len() == 1 { fit.first() } else { None });
+            if let Some(w) = best {
+                let (key, opened) = (w.key, Some(w.key) == own);
+                self.apps.entry(app.pid).or_default().window = Some(key);
+                return if opened { None } else { Some(format!("\"{}\" was open already and is taken for this file by its title: check that it is", w.title)) };
+            }
+            if Instant::now() >= end || stopped() { return Some(format!("no window is called {name}: check that what follows is that file")); }
+            sleep(60);
+        }
+    }
+
+    /// At most `longest` pixels on its long side. Remembers how its pixels map to the screen, so {click:[x,y]} can
+    /// take coordinates read straight off the picture.
+    fn picture(&mut self, app: Option<&AppInfo>, longest: f64) -> Res<(Vec<u8>, usize, usize)> {
+        let mut window = 0;
+        let p = match app { Some(app) => { let (w, _) = self.window(app)?; window = w.key; self.p.capture(Some(&w))? } None => self.p.capture(None)? };
+        if p.w == 0 || p.h == 0 { return Err("nothing to take a picture of".into()); }
+        let scale = (longest / p.w.max(p.h) as f64).min(1.0);
+        let (w, h, rgb) = shrink(&p, scale);
+        if let Some(app) = app { self.apps.entry(app.pid).or_default().shot = Some(Shot { window, w: w as f64, h: h as f64, scale: 1.0 / scale }); }
+        let mut out = vec![];
+        jpeg_encoder::Encoder::new(&mut out, 78).encode(&rgb, w as u16, h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+        Ok((out, w, h))
+    }
+
+    fn screenshot(&mut self, a: &Value) -> Res<Reply> {
+        let app = if arg(a, "app").is_some() { Some(self.running(a)?) } else { None };
+        let (jpeg, w, h) = self.picture(app.as_ref(), 1280.0)?;
+        Ok(Reply { text: format!("{w}x{h}{}", if app.is_some() { "; act on this app with [x,y] = pixels of this picture" } else { " whole screen" }), jpeg: Some(jpeg) })
+    }
+
+    fn switch(&mut self, app: &AppInfo, title: &str) -> Res<()> {
+        let q = title.to_lowercase();
+        let all = self.p.windows(app)?;
+        // Part of a title that fits several windows does not say which one is meant.
+        let mut fit: Vec<&str> = all.iter().map(|w| w.title.as_str()).filter(|t| t.to_lowercase().contains(&q)).collect();
+        fit.sort(); fit.dedup();
+        if fit.len() > 1 && !fit.iter().any(|t| t.to_lowercase() == q) { return Err(format!("\"{title}\" fits several windows, give the whole title: {}", fit.join(", "))); }
+        let w = all.iter().find(|w| w.title.to_lowercase() == q).or_else(|| all.iter().find(|w| w.title.to_lowercase().contains(&q)))
+            .ok_or_else(|| format!("no window \"{title}\"; have: {}", all.iter().map(|w| w.title.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")))?;
+        self.apps.entry(app.pid).or_default().window = Some(w.key);
+        Ok(())
+    }
+
+    // ---- finding things
+
+    fn begin(&mut self, app: AppInfo) -> Act { Act { app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![] } }
+
+    /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
+    /// windows others focus are ignored.
+    fn reread(&mut self, act: &mut Act, search: Option<&str>) -> Res<Screen<P::El>> {
+        act.stale = false;
+        self.follow(act)?;
+        self.read(&act.app.clone(), search, false)
+    }
+
+    fn follow(&mut self, act: &mut Act) -> Res<()> {
+        if !act.inside { return Ok(()); }
+        let all = self.p.windows(&act.app)?;
+        let focused = all.iter().find(|w| w.focused && !w.popup).map(|w| w.key);
+        // A new window need not have the focus: we work in the background, and window managers may refuse it.
+        let new = all.iter().find(|w| !w.popup && !act.seen.contains(&w.key)).map(|w| w.key);
+        if let Some(key) = new.or(focused.filter(|_| focused != act.focused)) { self.apps.entry(act.app.pid).or_default().window = Some(key); }
+        act.focused = focused;
+        act.seen = all.iter().filter(|w| !w.popup).map(|w| w.key).collect();
+        Ok(())
+    }
+
+    /// Note which windows there are, so that later ones can be recognised as new.
+    fn look_around(&mut self, act: &mut Act) -> Res<()> {
+        let all = self.p.windows(&act.app)?;
+        act.focused = all.iter().find(|w| w.focused && !w.popup).map(|w| w.key);
+        act.seen = all.iter().filter(|w| !w.popup).map(|w| w.key).collect();
+        Ok(())
+    }
+
+    fn resolve(&mut self, act: &mut Act, r: &Ref) -> Res<Target<P::El>> {
+        let name = match r {
+            Ref::At(p) => {
+                // Without a screenshot yet, the pixels are those of the one that would be taken now.
+                if self.apps.get(&act.app.pid).is_none_or(|m| m.shot.is_none()) { self.picture(Some(&act.app.clone()), 1280.0)?; }
+                let s = self.apps.get(&act.app.pid).and_then(|m| m.shot).ok_or("take a screenshot first")?;
+                if p.x < 0.0 || p.y < 0.0 || p.x > s.w || p.y > s.h { return Err(format!("[{}, {}] is outside the picture, which is {}x{}", p.x, p.y, s.w, s.h)); }
+                // The window may have moved since the picture, or be gone.
+                let o = self.p.origin(s.window).ok_or("the window in the last picture is gone: take a new screenshot")?;
+                return Ok(Target::Spot(Point { x: o.x + p.x * s.scale, y: o.y + p.y * s.scale }));
+            }
+            Ref::Name(n) => n.as_str(),
+        };
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if let Some(rest) = name.strip_prefix(['e', 't']) {
+            let (n, c) = rest.split_once('c').map_or((rest, None), |(n, c)| (n, Some(c)));
+            if digits(n) && c.is_none_or(digits) { return self.resolve_id(act, &name[..1 + n.len()], c.and_then(|c| c.parse().ok())); }
+        }
+        self.resolve_label(act, name)
+    }
+
+    fn resolve_id(&mut self, act: &mut Act, id: &str, cell: Option<usize>) -> Res<Target<P::El>> {
+        let e = self.apps.get(&act.app.pid).and_then(|m| m.ids.known.get(id)).cloned().ok_or_else(|| format!("unknown id {id}: call state again"))?;
+        if let Some(c) = cell { return e.cells.get(c.wrapping_sub(1)).cloned().map(Target::El).ok_or_else(|| format!("{id} has {} columns", e.cells.len())); }
+        if let Some(Target::El(el)) = &e.target {
+            if !self.p.alive(el) {
+                // The app rebuilt this part of its UI: find the element that took its place. One of several with that name may
+                // be the wrong one, also when it is the only one left.
+                let alike = |n: &&Entry<P::El>| n.role == e.role && !e.label.is_empty() && n.label == e.label;
+                let were = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).map_or(0, |s| s.entries.iter().filter(alike).count());
+                let screen = self.reread(act, None)?;
+                let are = screen.entries.iter().filter(alike).count();
+                return screen.entries.iter().find(|n| n.id == id).or_else(|| if were <= 1 && are == 1 { screen.entries.iter().find(alike) } else { None })
+                    .and_then(|n| n.target.clone()).ok_or_else(|| format!("{id} ({}) is gone from the screen", e.text));
+            }
+        }
+        e.target.ok_or_else(|| format!("{id} is not something to act on"))
+    }
+
+    fn resolve_label(&mut self, act: &mut Act, name: &str) -> Res<Target<P::El>> {
+        if !act.stale {
+            if let Some(Match::One(hit)) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).map(|s| find(name, &s.entries)) {
+                if let Some(t) = hit.target.clone() { if !matches!(&t, Target::El(e) if !self.p.alive(e)) { return Ok(t); } }
+            }
+        }
+        // Not there yet: the previous step may still be opening it.
+        let end = act.end.min(Instant::now() + Duration::from_millis(if act.stale { 2500 } else { 600 }));
+        loop {
+            self.p.quiet(&act.app, 300);
+            let screen = self.reread(act, None)?;
+            match find(name, &screen.entries) {
+                Match::One(hit) => return Ok(hit.target.clone().unwrap()),
+                Match::Many(all) => {
+                    // A link and the words in it, both of the same name: whichever is pressed, it is the same press.
+                    let places: Vec<Option<Rect>> = all.iter().map(|e| if let Some(Target::El(x)) = &e.target { self.p.rect(x) } else { None }).collect();
+                    if let Some(Some(big)) = places.iter().max_by(|a, b| a.map_or(0.0, |r| r.w * r.h).total_cmp(&b.map_or(0.0, |r| r.w * r.h))) {
+                        let same_role = all.iter().all(|e| e.role == all[0].role);
+                        let inside = |r: &Rect| r.w > 0.0 && r.x >= big.x - 2.0 && r.y >= big.y - 2.0 && r.x + r.w <= big.x + big.w + 2.0 && r.y + r.h <= big.y + big.h + 2.0
+                            && (!same_role || (r.center().x - big.center().x).abs() < 3.0 && (r.center().y - big.center().y).abs() < 3.0);
+                        if places.iter().all(|p| p.as_ref().is_some_and(inside)) { return Ok(all[0].target.clone().unwrap()); }
+                    }
+                    return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries)));
+                }
+                Match::None => {}
+            }
+            if Instant::now() >= end || stopped() { break; }
+            sleep(50);
+        }
+        // Scrolled out of view, or drawn without an accessibility element.
+        let screen = self.reread(act, Some(name))?;
+        if let Match::One(hit) = find(name, &screen.entries) { return Ok(hit.target.clone().unwrap()); }
+        if let Ok(spots) = self.spots(&act.app.clone()) {
+            if let Match::One(hit) = find(name, &spots) { act.notes.push(format!("\"{name}\" found by reading the picture")); return Ok(hit.target.clone().unwrap()); }
+        }
+        let near: Vec<String> = screen.entries.iter().filter(|e| e.is_control() && !e.label.is_empty()).take(40).map(|e| format!("{} {}", e.id, clip(&e.label, 30))).collect();
+        Err(format!("nothing labelled \"{name}\" on screen. Controls here: {}", near.join(", ")))
+    }
+
+    fn element(&mut self, act: &mut Act, r: &Ref) -> Res<P::El> {
+        match self.resolve(act, r)? { Target::El(e) => Ok(e), Target::Spot(_) => Err("that is a spot on screen, not an element: click it instead".into()) }
+    }
+
+    /// {replace:"Tuesday", with:"Friday"} names the text itself: the field that has it, if only one does or it has the focus.
+    fn holder(&mut self, act: &mut Act, r: &Ref, find: &str) -> Res<Option<P::El>> {
+        let Ref::Name(name) = r else { return Ok(None) };
+        if !(find.contains(name.as_str()) || name.contains(find)) || self.apps.get(&act.app.pid).is_some_and(|m| m.ids.known.contains_key(name)) { return Ok(None); }
+        let fields: Vec<_> = self.reread(act, None)?.entries.into_iter().filter(|e| matches!(e.role, "TextArea" | "TextField")).filter_map(|e| if let Some(Target::El(x)) = e.target { Some((e.focused, x)) } else { None }).collect();
+        let mut hits: Vec<_> = fields.into_iter().filter(|(_, x)| self.p.text(x).contains(find)).collect();
+        if hits.len() > 1 { hits.retain(|h| h.0); }
+        Ok((hits.len() == 1).then(|| hits.remove(0).1))
+    }
+
+    fn point(&mut self, t: &Target<P::El>) -> Res<Point> {
+        match t {
+            Target::Spot(p) => Ok(*p),
+            Target::El(e) => { self.p.scroll_into_view(e); self.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center()).ok_or_else(|| "element has no place on screen".into()) }
+        }
+    }
+
+    // ---- doing things
+
+    /// Wait for our turn in this app (agents sharing an app alternate) and hold it until a wait or the end.
+    fn enter(&mut self, act: &mut Act) -> Res<Window<P::El>> {
+        if !act.inside {
+            let left = act.end.saturating_duration_since(Instant::now()).as_millis() as u64;
+            if !self.p.enter(&act.app, left.max(100)) { return Err(if stopped() { "stopped".into() } else { "another agent kept this app busy; try again".into() }); }
+            act.inside = true;
+            self.look_around(act)?;
+        } else { self.follow(act)?; }
+        Ok(self.window(&act.app)?.0)
+    }
+
+    fn exit(&mut self, act: &mut Act) { if act.inside { self.p.end_input(); self.p.leave(); act.inside = false; } }
+
+    /// Give the window its input and run `f`. The platform decides what that takes; often nothing.
+    fn with_input<T>(&mut self, act: &mut Act, f: impl FnOnce(&mut Self, &Window<P::El>) -> Res<T>) -> Res<T> {
+        let w = self.enter(act)?;
+        self.p.begin_input(&w)?;
+        self.look_around(act)?; // taking the keyboard may make the app call this window focused: that is no news
+        f(self, &w)
+    }
+
+    fn mouse(&mut self, act: &mut Act, at: Point, what: Mouse, mods: Mods) -> Res<()> {
+        if act.look.is_none() { act.look = self.look(&act.app.clone()); }
+        // A menu that is open takes the mouse, not the window under it.
+        let menu = self.p.windows(&act.app)?.into_iter().find(|w| w.popup);
+        self.with_input(act, |s, w| s.p.mouse(menu.as_ref().unwrap_or(w), at, what, mods))
+    }
+
+    fn look(&mut self, app: &AppInfo) -> Option<Vec<u8>> {
+        let (w, _) = self.window(app).ok()?;
+        self.p.capture(Some(&w)).ok().map(|p| thumbnail(&p))
+    }
+
+    fn click(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
+        let plain = mods == Mods::default();
+        if let Target::El(e) = t {
+            if right { if plain && self.p.show_menu(e) { return Ok(()); } }
+            else if count == 1 && plain {
+                let entry = self.entry(act, e);
+                if let Some(entry) = &entry {
+                    if matches!(entry.role, "TextField" | "TextArea" | "SearchField") {
+                        let w = self.enter(act)?;
+                        if self.p.focus(&w, e) { return Ok(()); }
+                        return self.press_mouse(act, t, false, 1, mods);
+                    }
+                    if entry.role == "Row" && self.p.select(e) { return Ok(()); }
+                }
+                if self.p.press(e)? || self.p.select(e) { return Ok(()); }
+            }
+        }
+        self.press_mouse(act, t, right, count, mods)
+    }
+
+    fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
+        let at = self.point(t)?;
+        self.mouse(act, at, Mouse::Click { right, count }, mods)
+    }
+
+    fn entry(&self, act: &Act, e: &P::El) -> Option<Entry<P::El>> {
+        let m = self.apps.get(&act.app.pid)?;
+        m.screen.iter().flat_map(|s| s.entries.iter()).chain(m.ids.known.values()).find(|x| matches!(&x.target, Some(Target::El(t)) if t == e)).cloned()
+    }
+
+    fn run(&mut self, act: &mut Act, step: &Step) -> Res<()> {
+        if stopped() { return Err("stopped".into()); }
+        if Instant::now() >= act.end { return Err(format!("out of time ({BUDGET:.0} s per act)")); }
+        match step {
+            Step::Wait(s) => { self.exit(act); let end = act.end.min(Instant::now() + Duration::from_secs_f64(*s)); while Instant::now() < end && !stopped() { sleep(10); } return Ok(()); }
+            // Usually true at once: only a real wait lets other agents into this app.
+            Step::WaitFor(t, gone, s) => { if self.wait_for(act, t, *gone, 0.0).is_ok() { return Ok(()); } self.exit(act); return self.wait_for(act, t, *gone, *s); }
+            Step::Expect(r, v, gone, s) => { if self.expect(act, r, v.as_ref(), *gone, s.min(0.3)).is_ok() { return Ok(()); } self.exit(act); return self.expect(act, r, v.as_ref(), *gone, *s); }
+            Step::App(a) => { self.exit(act); act.app = self.launch(a, None)?; return Ok(()); }
+            Step::Window(t) => return self.switch(&act.app.clone(), t),
+            _ => { self.enter(act)?; }
+        }
+        let r = self.perform(act, step);
+        act.stale = true;
+        r
+    }
+
+    fn perform(&mut self, act: &mut Act, step: &Step) -> Res<()> {
+        match step {
+            Step::Click { on, right, count, times, mods } => {
+                let t = self.resolve(act, on)?;
+                for i in 0..*times { if i > 0 { self.p.quiet(&act.app, 60); } self.click(act, &t, *right, *count, *mods)?; }
+            }
+            Step::Hover(on) => { let t = self.resolve(act, on)?; let at = self.point(&t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
+            Step::Drag { from, to, mods } => {
+                let (a, b) = (self.resolve(act, from)?, self.resolve(act, to)?);
+                let (a, b) = (self.point(&a)?, self.point(&b)?);
+                self.mouse(act, a, Mouse::Drag { to: b }, *mods)?;
+            }
+            Step::Set(on, v) => { let e = self.element(act, on)?; self.set(act, &e, v)?; }
+            Step::Type(s, into) => {
+                if let Some(r) = into { let t = self.resolve(act, r)?; self.click(act, &t, false, 1, Mods::default())?; self.confirm_moved(act, &t)?; }
+                let w = self.enter(act)?;
+                if !self.p.insert_text(&w, s) { self.with_input(act, |x, w| x.p.type_text(w, s))?; }
+            }
+            Step::Key(keys, times) => for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } },
+            Step::Replace { on, find, with, all } => {
+                let e = match self.holder(act, on, find)? { Some(e) => e, None => self.element(act, on)? };
+                let whole = self.p.text(&e);
+                let found: Vec<usize> = whole.match_indices(find.as_str()).map(|(at, _)| whole[..at].chars().count()).collect();
+                if found.is_empty() { return Err(format!("\"{}\" not found in text", clip(find, 60))); }
+                let len = find.chars().count();
+                // From the last to the first, so the places still ahead stay where they were.
+                let turns = if *all { found.len() } else { 1 };
+                for (done, start) in found[..turns].iter().rev().enumerate() {
+                    if self.p.replace(&e, *start, len, with) { continue; }
+                    if done > 0 { return Err(format!("only the last {done} of {turns} places were replaced; read the text before going on")); }
+                    if !self.p.set_text(&e, &whole.replacen(find.as_str(), with, turns)) { return Err("this text cannot be edited in place: click it and type".into()); }
+                    break;
+                }
+                if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
+                else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
+            }
+            Step::Select(on, find) => {
+                let named = match on { Ref::Name(n) if !self.apps.get(&act.app.pid).is_some_and(|m| m.ids.known.contains_key(n)) => Some(n.clone()), _ => None };
+                let words = find.clone().or(named);
+                let held = match &words { Some(w) => self.holder(act, on, w)?, None => None };
+                let e = match held { Some(e) => e, None => self.element(act, on)? };
+                if !self.entry(act, &e).is_some_and(|x| matches!(x.role, "TextField" | "TextArea" | "SearchField")) {
+                    if find.is_some() { return Err("this is not a text field, so no words can be selected in it".into()); }
+                    return self.click(act, &Target::El(e), false, 1, Mods::default());
+                }
+                let whole = self.p.text(&e);
+                let found: Vec<usize> = words.iter().flat_map(|w| whole.match_indices(w.as_str())).map(|(at, _)| whole[..at].chars().count()).collect();
+                if let Some(f) = find.as_ref().filter(|_| found.is_empty()) { return Err(format!("\"{}\" not found in text", clip(f, 60))); }
+                let (start, len) = match (found.first(), &words) { (Some(at), Some(w)) => (*at, w.chars().count()), _ => (0, whole.chars().count()) };
+                self.click(act, &Target::El(e.clone()), false, 1, Mods::default())?;
+                if !self.p.select_text(&e, start, len) && !self.select_with_keys(act, &e, &whole, start, len)? { return Err("the app does not let words be selected this way: drag over them, or click and use shift with the arrow keys".into()); }
+                if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; selected the first (a longer piece of the text picks another)", clip(words.as_deref().unwrap_or(""), 40), found.len())); }
+            }
+            Step::Menu(path) => self.menu(act, path)?,
+            Step::Scroll(on, dx, dy) => { let at = self.scroll_point(act, on)?; self.mouse(act, at, Mouse::Scroll { dx: *dx, dy: *dy }, Mods::default())?; }
+            Step::ScrollEnd(on, f) => {
+                let e = match on { Some(r) => self.element(act, r)?, None => self.window(&act.app.clone())?.0.el };
+                if !self.p.scroll_to(&e, *f) {
+                    let at = self.scroll_point(act, on)?;
+                    let mut was = self.reread(act, None)?;
+                    // Until nothing moves any more.
+                    for _ in 0..20 {
+                        self.mouse(act, at, Mouse::Scroll { dx: 0, dy: if *f < 0.5 { 300 } else { -300 } }, Mods::default())?;
+                        self.p.quiet(&act.app, 400);
+                        let now = self.reread(act, None)?;
+                        if diff(&was, &now).is_empty() { break; }
+                        was = now;
+                    }
+                }
+            }
+            Step::ScrollTo(on) => { let e = self.element(act, on)?; if !self.p.scroll_into_view(&e) { return Err("this element cannot scroll into view by itself: use scroll".into()); } }
+            Step::Move(p) => { let w = self.window(&act.app.clone())?.0; self.p.place(&w, Some(*p), None); }
+            Step::Size(p) => { let w = self.window(&act.app.clone())?.0; self.p.place(&w, None, Some(*p)); }
+            Step::Focus => { let w = self.window(&act.app.clone())?.0; if !self.p.bring_to_front(w.key) { return Err("could not bring it to the front".into()); } }
+            Step::Quit => { for w in self.p.windows(&act.app)? { if !w.popup && !self.p.close(&w) { return Err("could not close its window".into()); } } }
+            _ => unreachable!("handled in run"),
+        }
+        Ok(())
+    }
+
+    /// As a person would: to the start, along, and on with shift held. True if that is then what the app says is selected.
+    fn select_with_keys(&mut self, act: &mut Act, e: &P::El, whole: &str, start: usize, len: usize) -> Res<bool> {
+        if start + len > 2000 { return Ok(false); }
+        let area = self.entry(act, e).is_some_and(|x| x.role == "TextArea");
+        // The click that put the caret here can come so soon after another one that it chooses a word: let that pass first.
+        sleep(60);
+        self.p.quiet(&act.app, 300);
+        self.with_input(act, |x, w| {
+            x.p.key(w, "home", Mods { ctrl: area, ..Mods::default() })?;
+            for _ in 0..start { x.p.key(w, "right", Mods::default())?; }
+            for _ in 0..len { x.p.key(w, "right", Mods { shift: true, ..Mods::default() })?; }
+            Ok(())
+        })?;
+        let want = format!("(selected \"{}\")", clip(&whole.chars().skip(start).take(len).collect::<String>(), 60));
+        for i in 0..6 {
+            if i > 0 { sleep(80); }
+            if self.reread(act, None)?.entries.iter().any(|x| x.text.contains(&want) && matches!(&x.target, Some(Target::El(t)) if t == e)) { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    /// The caret is still in another field than the one that was clicked: what is typed next would go there.
+    fn confirm_moved(&mut self, act: &mut Act, to: &Target<P::El>) -> Res<()> {
+        let held = |s: &Screen<P::El>| s.entries.iter().find(|e| e.focused && e.is_text()).and_then(|e| if let Some(Target::El(x)) = &e.target { Some((x.clone(), e.label.clone())) } else { None });
+        let Some((was, name)) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).and_then(held) else { return Ok(()) };
+        if matches!(to, Target::El(e) if *e == was) { return Ok(()); }
+        let Some(there) = self.p.rect(&was) else { return Ok(()) };
+        let at = match to { Target::Spot(p) => Some(*p), Target::El(e) => self.p.rect(e).map(|r| r.center()) };
+        if at.is_some_and(|p| p.x >= there.x && p.x <= there.x + there.w && p.y >= there.y && p.y <= there.y + there.h) { return Ok(()); }
+        let end = Instant::now() + Duration::from_millis(400);
+        loop {
+            if held(&self.reread(act, None)?).is_none_or(|now| now.0 != was) { return Ok(()); }
+            if Instant::now() >= end || stopped() { return Err(format!("this did not take the caret, which is still in \"{}\"; nothing was typed", clip(&name, 40))); }
+            sleep(40);
+        }
+    }
+
+    fn scroll_point(&mut self, act: &mut Act, on: &Option<Ref>) -> Res<Point> {
+        let t = match on { Some(r) => self.resolve(act, r)?, None => Target::El(self.window(&act.app.clone())?.0.el) };
+        match &t { Target::Spot(p) => Ok(*p), Target::El(e) => self.p.rect(e).map(|r| r.center()).ok_or_else(|| "nothing to scroll there".into()) }
+    }
+
+    /// Walk a menu path, opening each level.
+    fn menu(&mut self, act: &mut Act, path: &str) -> Res<()> {
+        let parts: Vec<&str> = path.split('>').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let w = self.enter(act)?;
+        if self.p.menu(&w, &parts) { return Ok(()); }
+        for (i, part) in parts.iter().enumerate() {
+            let end = Instant::now() + Duration::from_millis(if i == 0 { 600 } else { 1500 });
+            let q = part.to_lowercase();
+            let clean = |s: &str| s.to_lowercase().trim_end_matches(['…', '.']).to_string();
+            let hit = loop {
+                let screen = self.reread(act, None)?;
+                let items: Vec<_> = screen.entries.iter().filter(|e| matches!(e.role, "MenuItem" | "MenuButton")).collect();
+                if let Some(e) = items.iter().find(|e| clean(&e.label) == clean(&q)).or_else(|| items.iter().find(|e| e.label.to_lowercase().starts_with(&q))) { break (*e).clone(); }
+                if Instant::now() > end || stopped() {
+                    // Leave no half-open menu behind.
+                    for _ in 0..i { let _ = self.with_input(act, |s, w| s.p.key(w, "escape", Mods::default())); }
+                    return Err(format!("no menu item \"{part}\"; have: {}", items.iter().map(|e| e.label.as_str()).filter(|l| !l.is_empty()).take(30).collect::<Vec<_>>().join(", ")));
+                }
+                sleep(40);
+            };
+            let Some(Target::El(e)) = hit.target else { return Err("that menu item cannot be pressed".into()) };
+            if !self.p.press(&e)? { self.press_mouse(act, &Target::El(e), false, 1, Mods::default())?; }
+            act.stale = true;
+            self.p.quiet(&act.app, 200);
+        }
+        Ok(())
+    }
+
+    fn until(&mut self, ms: u64, mut f: impl FnMut(&mut Self) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        loop { if f(self) { return true; } if Instant::now() >= end || stopped() { return false; } sleep(12); }
+    }
+
+    fn set(&mut self, act: &mut Act, e: &P::El, v: &Value) -> Res<()> {
+        let role = self.entry(act, e).map(|x| x.role).unwrap_or("");
+        let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        if let (true, Some(now)) = (matches!(role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem"), self.p.checked(e)) {
+            let on = match s.trim().to_lowercase().as_str() { "1" | "true" | "on" | "yes" | "checked" => true, "0" | "false" | "off" | "no" | "unchecked" => false, _ => return Err(format!("this is on or off: give true or false, not \"{}\"", clip(&s, 40))) };
+            if now == on { return Ok(()); }
+            if !self.p.press(e)? { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
+            return if self.until(400, |x| x.p.checked(e) == Some(on)) { Ok(()) } else { Err(format!("pressed, but it is still {}", if on { "off" } else { "on" })) };
+        }
+        if matches!(role, "PopUpButton" | "MenuButton") { let w = self.enter(act)?; return self.p.choose(&w, e, &s); }
+        if matches!(role, "Slider" | "Stepper") {
+            let want: f64 = s.trim_matches([' ', '%']).parse().ok().filter(|n: &f64| n.is_finite()).ok_or("needs a number")?;
+            let (_, lo, hi) = self.p.number(e).ok_or("it does not report a value")?;
+            if want < lo || want > hi { return Err(format!("range is {lo}..{hi}")); }
+            let near = ((hi - lo) * 0.004).max(1e-6);
+            let ok = self.p.set_number(e, want) && self.until(300, |x| x.p.number(e).is_some_and(|n| (n.0 - want).abs() <= near));
+            if !ok {
+                // Click the track where the value sits, then correct for the knob's own width.
+                let r = self.p.rect(e).ok_or("it has no place on screen")?;
+                let mut aim = want;
+                for _ in 0..4 {
+                    let t = ((aim - lo) / (hi - lo)).clamp(0.0, 1.0);
+                    let at = if r.h > r.w { Point { x: r.x + r.w / 2.0, y: r.y + r.h * (1.0 - t) } } else { Point { x: r.x + r.w * t, y: r.y + r.h / 2.0 } };
+                    self.mouse(act, at, Mouse::Click { right: false, count: 1 }, Mods::default())?;
+                    sleep(60);
+                    let now = self.p.number(e).map_or(lo, |n| n.0);
+                    if (now - want).abs() <= near * 2.0 { return Ok(()); }
+                    aim += want - now;
+                }
+                act.notes.push(format!("closest reachable value is {}", self.p.number(e).map_or(lo, |n| n.0)));
+            }
+            return Ok(());
+        }
+        if matches!(role, "Row" | "Cell") {
+            let w = self.enter(act)?;
+            if let Some(done) = self.p.rename(&w, e, &s) { act.notes.push(format!("the file is now \"{}\"", done?)); return Ok(()); }
+            if self.p.set_text(e, &s) && self.until(300, |x| x.p.text(e) == s) { return Ok(()); }
+            // Selecting everything here would select the whole list, and the text would go to its search.
+            return Err("this item does not take a value: double_click it, or select it and press f2, then type".into());
+        }
+        if self.p.set_text(e, &s) && self.until(300, |x| x.p.text(e) == s) {
+            // The next key belongs in this field.
+            let w = self.enter(act)?;
+            if !matches!(role, "TextField" | "TextArea" | "SearchField" | "ComboBox") { return Ok(()); }
+            return if self.p.focus(&w, e) { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) };
+        }
+        // Clicking anything else would press it.
+        if !matches!(role, "TextField" | "TextArea" | "SearchField" | "ComboBox") { return Err(format!("{} cannot be given a value: click it, or name the field you mean", if role.is_empty() { "this" } else { role })); }
+        // The app ignores set values: select everything and type over it.
+        let old = self.p.text(e);
+        self.click(act, &Target::El(e.clone()), false, 1, Mods::default())?;
+        self.with_input(act, |x, w| { x.p.key(w, "a", Mods { ctrl: true, ..Mods::default() })?; if s.is_empty() { x.p.key(w, "delete", Mods::default()) } else { x.p.type_text(w, &s) } })?;
+        if !self.until(400, |x| x.p.text(e).trim_end() == s.trim_end()) {
+            let mut now = self.p.text(e);
+            // Some apps (GTK 4) say late what is in a field, and only to somebody who reads the window again.
+            let late = Instant::now() + Duration::from_millis(1200);
+            while !took(&now, &s) && Instant::now() < late && !stopped() {
+                let screen = self.reread(act, None)?;
+                if let Some(x) = screen.entries.iter().find(|x| matches!(&x.target, Some(Target::El(t)) if t == e)) { now = x.value.clone(); }
+                if !took(&now, &s) { sleep(60); now = self.p.text(e); }
+            }
+            if now.trim_end() == s.trim_end() { return Ok(()); }
+            let mut signs = now.chars();
+            let hidden = signs.next().is_some_and(|c| matches!(c, '•' | '●' | '*') && signs.all(|d| d == c)); // a password
+            if hidden && now.chars().count() == s.chars().count() { return Ok(()); }
+            // An empty field can show its hint as if it were its text.
+            if !took(&now, &s) && !(s.is_empty() && now != old) { return Err(format!("the field did not take it: it reads \"{}\"", clip(&now, 60))); }
+            act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60)));
+        }
+        Ok(())
+    }
+
+    // ---- waiting and checking
+
+    fn wait_for(&mut self, act: &mut Act, wanted: &str, gone: bool, timeout: f64) -> Res<()> {
+        let q = wanted.to_lowercase();
+        let end = act.end.min(Instant::now() + Duration::from_secs_f64(timeout));
+        // An id is that element, not text that happens to read "e1".
+        let known = self.apps.get(&act.app.pid).and_then(|m| m.ids.known.get(wanted)).cloned();
+        loop {
+            // While waiting for something to go, the window itself may be what goes. An app that does not answer, or not in
+            // time, shows nothing, which does not mean that it is gone.
+            let (there, sure) = match self.read(&act.app.clone(), None, false) {
+                Ok(s) => (s.entries.iter().any(|e| if known.is_some() { e.id == wanted } else { !e.is_bare_canvas() && e.text.to_lowercase().contains(&q) }), !s.partial),
+                Err(e) if gone => (false, self.closed(&act.app, &e)),
+                Err(e) => return Err(e),
+            };
+            // A row can be scrolled out of view and still be there.
+            let there = there || gone && matches!(&known, Some(Entry { role: "Row", target: Some(Target::El(e)), .. }) if self.p.alive(e));
+            if there != gone && (sure || !gone) { return Ok(()); }
+            if stopped() { return Err("stopped".into()); }
+            if Instant::now() >= end { return Err(format!("\"{wanted}\" {} on screen after {timeout} s", if gone { "is still" } else { "did not appear" })); }
+            sleep(60);
+        }
+    }
+
+    /// Has the app ended, or closed its last window? Not known if the system does not say.
+    fn closed(&mut self, app: &AppInfo, _why: &str) -> bool {
+        match self.p.apps() { Ok(all) if !all.iter().any(|a| a.pid == app.pid) => true, Ok(_) => self.p.windows(app).is_ok_and(|w| w.is_empty()), Err(_) => false }
+    }
+
+    /// A check: true now or within `timeout`, else the act stops here and says what was there instead.
+    fn expect(&mut self, act: &mut Act, r: &Ref, value: Option<&Value>, gone: bool, timeout: f64) -> Res<()> {
+        let Ref::Name(name) = r else { return Err("expect takes an id, a label or text".into()) };
+        let Some(value) = value else { return self.wait_for(act, name, gone, timeout) };
+        let want = value.as_str().map(String::from).unwrap_or_else(|| value.to_string());
+        let end = act.end.min(Instant::now() + Duration::from_secs_f64(timeout));
+        let mut was = None;
+        loop {
+            let screen = self.read(&act.app.clone(), None, false)?;
+            let entry = match screen.entries.iter().find(|e| &e.id == name) {
+                Some(e) => Some(e),
+                None => match find(name, &screen.entries) {
+                    Match::One(e) => Some(e), Match::None => None,
+                    Match::Many(all) => { if Instant::now() < end && !stopped() { sleep(50); continue; } return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))); }
+                },
+            };
+            if let Some((Some(Target::El(e)), label, shown, holds)) = entry.map(|e| (e.target.clone(), e.label.clone(), e.value.clone(), e.is_text())) {
+                // An empty field is empty, whatever it is called.
+                let now = match (value, self.p.checked(&e)) { (Value::Bool(_), Some(c)) => c.to_string(), _ => { let t = if shown.is_empty() { self.p.text(&e) } else { shown }; if t.is_empty() && !holds { label } else { t } } };
+                let same = now.to_lowercase() == want.to_lowercase() || matches!((now.parse::<f64>(), want.parse::<f64>()), (Ok(a), Ok(b)) if (a - b).abs() < 1e-6);
+                if same { return Ok(()); }
+                was = Some(now);
+            }
+            if stopped() { return Err("stopped".into()); }
+            if Instant::now() >= end { return Err(match was { Some(w) if w.is_empty() => format!("expected {name} to be \"{want}\" but it is empty"), Some(w) => format!("expected {name} to be \"{want}\" but it is \"{}\"", clip(&w, 120)), None => format!("expected {name} to be \"{want}\" but it is not on screen") }); }
+            sleep(50);
+        }
+    }
+
+    // ---- act
+
+    fn act(&mut self, a: &Value) -> Res<Reply> {
+        let steps = Step::parse_all(&a["steps"])?;
+        let app = self.launch(arg(a, "app").unwrap_or(""), None)?;
+        // One agent at a time, or the second would take the first one's app for the user's and go back to that.
+        let _turn = if flag(a, "foreground") { Some(self.p.turn("front", 20000).ok_or("another agent is using the foreground; try again, or work in the background")?) } else { None };
+        let before_front = if flag(a, "foreground") {
+            let front = self.p.front();
+            let w = self.window(&app)?.0;
+            if !self.p.bring_to_front(w.key) { return Err(format!("could not bring {} to the front", app.name)); }
+            Some((front, w.key))
+        } else { None };
+        let first = app.pid;
+        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
+        let mut act = self.begin(app);
+        let result = self.run_all(&mut act, &steps, first, &before, a);
+        self.exit(&mut act);
+        let Some((Some(front), ours)) = before_front else { return result };
+        // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
+        // pull the app forward again just after, so look once more.
+        let mut back = true;
+        for _ in 0..3 {
+            if front == ours || self.p.front() != Some(ours) { break; }
+            back = self.p.bring_to_front(front);
+            sleep(60);
+        }
+        if back && (front == ours || self.p.front() != Some(ours)) { return result; }
+        let note = "\nnote: the app is still in front: the system did not let it go back";
+        match result { Ok(mut r) => { r.text += note; Ok(r) } Err(e) => Err(e + note) }
+    }
+
+    fn run_all(&mut self, act: &mut Act, steps: &[Step], first: u32, before: &Screen<P::El>, a: &Value) -> Res<Reply> {
+        let trace = std::env::var_os("CU_TRACE").is_some();
+        let (mut done, mut out, mut failed) = (vec![], String::new(), false);
+        for (i, step) in steps.iter().enumerate() {
+            let t = Instant::now();
+            let r = self.run(act, step);
+            let said = self.describe(act, step);
+            if trace { eprintln!("{:.0} ms  {said}", t.elapsed().as_secs_f64() * 1000.0); }
+            if let Err(e) = r {
+                let left = steps.len() - i - 1;
+                out = format!("step {} ({said}) failed: {e}\n{}", i + 1, if left > 0 { format!("{left} later step{} not run\n", if left == 1 { "" } else { "s" }) } else { String::new() });
+                failed = true;
+                break;
+            }
+            done.push(said);
+        }
+        if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) {
+            let notes: String = act.notes.iter().map(|n| format!("note: {n}\n")).collect();
+            return if failed { Err(out + &notes) } else { Ok(if notes.is_empty() { "ok".to_string() } else { format!("ok\n{notes}") }.into()) };
+        }
+        match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
+        for n in &act.notes { out += &format!("note: {n}\n"); }
+
+        let mut wants_picture = flag(a, "screenshot");
+        let same_app = act.app.pid == first;
+        match self.settle(act, if same_app { Some(before) } else { None }) {
+            Err(_) => out += &format!("{} has closed", act.app.name),
+            Ok(after) => {
+                let change = if same_app { diff(before, &after) } else { format!("(now in {})\n{}", act.app.name, after.entries.iter().take(120).map(|e| e.line()).collect::<Vec<_>>().join("\n")) };
+                // Changes that carry no content ("the field area moved") do not answer what the agent wants to know.
+                let says = change.lines().any(|l| !l.starts_with("~ ") || [" = \"", "Text", " on", " off", "*", "expanded", "disabled"].iter().any(|w| l.contains(w)));
+                out += &change;
+                if change.is_empty() && act.look.clone().is_some_and(|was| self.look(&act.app.clone()).is_some_and(|now| different(&was, &now))) {
+                    out += "(the UI tree did not change but the picture did: see it below)";
+                    wants_picture = true;
+                } else if !says {
+                    // The steps may well have worked and ended where they began (the same sum again), so show what is there.
+                    let there: Vec<String> = after.entries.iter().filter(|e| e.role == "Text" || e.focused).take(8).map(|e| e.line()).collect();
+                    out += &format!("{}{}", if change.is_empty() { "(looks the same as before" } else { "\n(nothing else changed" }, if there.is_empty() { ")".into() } else { format!("; now on screen:)\n{}", there.join("\n")) });
+                }
+            }
+        }
+        let mut jpeg = None;
+        if wants_picture { match self.picture(Some(&act.app.clone()), 1024.0) { Ok((j, ..)) => jpeg = Some(j), Err(e) => out += &format!("\n(no picture: {e})") } }
+        if failed { Err(out) } else { Ok(Reply { text: out, jpeg }) }
+    }
+
+    /// Wait until the app has finished reacting, then read it once. If nothing changed at first, give a slow app a
+    /// little longer before saying so.
+    fn settle(&mut self, act: &mut Act, before: Option<&Screen<P::El>>) -> Res<Screen<P::El>> {
+        self.p.quiet(&act.app, 400);
+        let mut s = self.reread(act, None)?;
+        self.exit(act);
+        let start = Instant::now();
+        while s.busy && start.elapsed() < Duration::from_secs(4) && Instant::now() < act.end && !stopped() { sleep(120); s = self.reread(act, None)?; }
+        while before.is_some_and(|b| diff(b, &s).is_empty()) && start.elapsed() < Duration::from_millis(400) { sleep(80); s = self.reread(act, None)?; }
+        Ok(s)
+    }
+
+    fn describe(&self, act: &Act, step: &Step) -> String {
+        let name = |r: &Ref| match r {
+            Ref::At(p) => format!("[{},{}]", p.x as i64, p.y as i64),
+            Ref::Name(n) => match self.apps.get(&act.app.pid).and_then(|m| m.ids.known.get(n)) { Some(e) => format!("{n} {}{}", e.role, if e.label.is_empty() { String::new() } else { format!(" \"{}\"", clip(&e.label, 40)) }), None => format!("\"{}\"", clip(n, 40)) },
+        };
+        match step {
+            Step::Click { on, right, count, times, .. } => format!("{}{}{}", if *right { "right-click " } else if *count > 1 { "double-click " } else { "click " }, name(on), if *times > 1 { format!(" x{times}") } else { String::new() }),
+            Step::Hover(r) => format!("hover {}", name(r)),
+            Step::Drag { from, to, .. } => format!("drag {} to {}", name(from), name(to)),
+            // Not what was typed: it can be a password, and this line ends up in logs. What a field reads now is in the change.
+            Step::Set(r, _) => format!("set {}", name(r)),
+            Step::Type(s, into) => { let n = s.chars().count(); format!("type {n} character{}{}", if n == 1 { "" } else { "s" }, into.as_ref().map(|r| format!(" into {}", name(r))).unwrap_or_default()) }
+            Step::Key(k, n) => format!("key {}{}", k.iter().map(|(k, m)| format!("{}{}{}{}{k}", if m.ctrl { "ctrl+" } else { "" }, if m.alt { "alt+" } else { "" }, if m.shift { "shift+" } else { "" }, if m.meta { "win+" } else { "" })).collect::<Vec<_>>().join(" "), if *n > 1 { format!(" x{n}") } else { String::new() }),
+            Step::Replace { on, .. } => format!("replace in {}", name(on)),
+            Step::Select(on, f) => format!("select {}{}", f.as_ref().map_or(String::new(), |f| format!("\"{}\" in ", clip(f, 40))), name(on)),
+            Step::Menu(m) => format!("menu {m}"),
+            Step::Scroll(..) | Step::ScrollEnd(..) => "scroll".into(),
+            Step::ScrollTo(r) => format!("scroll to {}", name(r)),
+            Step::WaitFor(t, gone, _) => format!("wait {} \"{t}\"", if *gone { "until gone" } else { "for" }),
+            Step::Expect(r, v, gone, _) => format!("expect {}{}", name(r), if *gone { " gone".into() } else { v.as_ref().map(|v| format!(" = {v}")).unwrap_or_default() }),
+            Step::Wait(_) => "wait".into(), Step::Window(w) => format!("window {w}"), Step::App(a) => format!("app {a}"),
+            Step::Move(_) => "move".into(), Step::Size(_) => "size".into(), Step::Focus => "focus".into(), Step::Quit => "quit".into(),
+        }
+    }
+
+    // ---- cu test flow.json
+
+    fn test(&mut self, path: &str) -> Res<Reply> {
+        let body = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let root: Value = serde_json::from_str(&body).map_err(|e| format!("{path}: {e}"))?;
+        let tests = root["tests"].as_array().filter(|t| !t.is_empty()).ok_or_else(|| format!("{path} must be JSON like {{\"app\":\"Name\",\"tests\":[{{\"name\":\"...\",\"steps\":[...]}}]}}"))?;
+        // Read the whole file before touching any app, so a typo in the last test is not found after running the others.
+        for list in tests.iter().map(|t| &t["steps"]).chain([&root["setup"], &root["teardown"]].into_iter().filter(|v| !v.is_null())) { Step::parse_all(list)?; }
+        let (start, mut lines, mut failures) = (Instant::now(), vec![], 0);
+        for (i, t) in tests.iter().enumerate() {
+            let began = Instant::now();
+            let app = arg(t, "app").or(arg(&root, "app")).unwrap_or("").to_string();
+            let run = |s: &mut Self, steps: &Value| if steps.is_null() { Ok(()) } else { s.act(&serde_json::json!({"app": app, "steps": steps})).map(|_| ()) };
+            let mut result = match arg(t, "open") { Some(f) => self.open(&serde_json::json!({"app": app, "file": f})).map(|_| ()), None => Ok(()) };
+            if result.is_ok() { result = run(self, &root["setup"]); }
+            if result.is_ok() { result = run(self, &t["steps"]); }
+            let after = run(self, &root["teardown"]);
+            if result.is_ok() { result = after.map_err(|e| format!("teardown: {e}")); }
+            lines.push(format!("{} {} ({} ms)", if result.is_ok() { "ok  " } else { "FAIL" }, arg(t, "name").unwrap_or(&format!("test {}", i + 1)), began.elapsed().as_millis()));
+            if let Err(e) = result {
+                failures += 1;
+                lines.extend(e.lines().take(12).map(|l| format!("       {l}")));
+                if let Ok(Some(app)) = self.find_app(&app) {
+                    if let Ok((jpeg, ..)) = self.picture(Some(&app), 1280.0) {
+                        let out = std::env::temp_dir().join(format!("cu-test-{}.jpg", i + 1));
+                        if std::fs::write(&out, jpeg).is_ok() { lines.push(format!("       picture: {}", out.display())); }
+                    }
+                }
+            }
+            if stopped() { break; }
+        }
+        lines.push(format!("{} of {} passed in {:.1} s", tests.len() - failures, tests.len(), start.elapsed().as_secs_f64()));
+        if failures > 0 { Err(lines.join("\n")) } else { Ok(lines.join("\n").into()) }
+    }
+}
+
+/// The field took the text, perhaps in its own way of writing it: 1000 as 1,000, a name completed.
+fn took(now: &str, want: &str) -> bool {
+    let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (a, b) = (letters(now), letters(want));
+    if b.is_empty() { return if want.is_empty() { now.is_empty() } else { now.contains(want.trim()) }; }
+    let sorted = |s: &str| { let mut v: Vec<char> = s.chars().collect(); v.sort(); v };
+    a.contains(&b) || b.chars().all(|c| c.is_ascii_digit()) && sorted(&a) == sorted(&b)
+}
+
+/// What several things of one name are next to, which is how a person tells them apart.
+fn choices<E>(all: &[&Entry<E>], entries: &[Entry<E>]) -> String {
+    let alike = all.iter().all(|e| e.label == all[0].label);
+    let said = all.iter().take(8).map(|e| {
+        let before = entries.iter().position(|x| x.id == e.id).filter(|_| alike).and_then(|i| entries[..i].iter().rev().find(|x| !x.is_note() && !x.label.is_empty() && x.label != e.label));
+        e.line() + &before.map(|b| format!(" (after \"{}\")", clip(&b.label, 40))).unwrap_or_default()
+    }).collect::<Vec<_>>().join("; ");
+    said + &if all.len() > 8 { format!(" and {} more", all.len() - 8) } else { String::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_field_may_write_things_its_own_way_but_not_drop_them() {
+        for (now, want) in [("1,000", "1000"), ("24/12/2026", "2026-12-24"), ("New York", "new yo"), ("", ""), ("(555) 123", "555123")] { assert!(super::took(now, want), "{now} {want}"); }
+        for (now, want) in [("", "Ada"), ("hel", "hello"), ("old", "new"), ("old", "")] { assert!(!super::took(now, want), "{now} {want}"); }
+    }
+}
+
+/// Average each block of pixels: text stays readable, unlike picking single pixels.
+fn shrink(p: &Picture, scale: f64) -> (usize, usize, Vec<u8>) {
+    if scale >= 1.0 { return (p.w, p.h, p.rgb.clone()); }
+    let (w, h) = (((p.w as f64 * scale) as usize).max(1), ((p.h as f64 * scale) as usize).max(1));
+    let mut out = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        let (y0, y1) = (y * p.h / h, ((y + 1) * p.h / h).max(y * p.h / h + 1));
+        for x in 0..w {
+            let (x0, x1) = (x * p.w / w, ((x + 1) * p.w / w).max(x * p.w / w + 1));
+            let mut sum = [0u32; 3];
+            for yy in y0..y1 { for xx in x0..x1 { let i = (yy * p.w + xx) * 3; for c in 0..3 { sum[c] += p.rgb[i + c] as u32; } } }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            out.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    (w, h, out)
+}
+
+fn thumbnail(p: &Picture) -> Vec<u8> {
+    if p.w < 160 || p.h < 120 { return p.rgb.clone(); }
+    let (_, _, rgb) = shrink(&Picture { w: p.w, h: p.h, rgb: p.rgb.clone(), origin: p.origin }, 160.0 / p.w as f64);
+    rgb
+}
+/// More than a blinking caret changed.
+fn different(a: &[u8], b: &[u8]) -> bool { a.len() != b.len() || a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 12).count() > 24 }

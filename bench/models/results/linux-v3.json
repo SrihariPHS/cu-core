@@ -1,0 +1,182 @@
+[
+ {
+  "model": "haiku",
+  "task": "calc",
+  "run": 0,
+  "ok": true,
+  "seconds": 5.2,
+  "calls": 2,
+  "tokens_in": 19571,
+  "answer": "In Galculator, 48271 \u00d7 936 = **45,181,656**.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "luna",
+  "task": "calc",
+  "run": 0,
+  "ok": true,
+  "seconds": 8.7,
+  "calls": 2,
+  "tokens_in": 58501,
+  "answer": "48271 \u00d7 936 = 45,181,656.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "haiku",
+  "task": "save",
+  "run": 0,
+  "ok": true,
+  "seconds": 6.9,
+  "calls": 5,
+  "tokens_in": 42787,
+  "answer": "I created the document in Mousepad with the text \"Quarterly report draft\" and saved it to /tmp/bench/files/report.txt.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "luna",
+  "task": "save",
+  "run": 0,
+  "ok": true,
+  "seconds": 13.8,
+  "calls": 3,
+  "tokens_in": 106622,
+  "answer": "Saved the exact text in `/tmp/bench/files/report.txt`.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "haiku",
+  "task": "edit",
+  "run": 0,
+  "ok": true,
+  "seconds": 5.8,
+  "calls": 4,
+  "tokens_in": 27819,
+  "answer": "I changed Tuesday to Friday, added \"Regards, Sam\" as the last line, and saved /tmp/bench/files/letter.txt in Mousepad.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "luna",
+  "task": "edit",
+  "run": 0,
+  "ok": true,
+  "seconds": 13.1,
+  "calls": 2,
+  "tokens_in": 80962,
+  "answer": "Updated and saved `/tmp/bench/files/letter.txt` with Friday and the final line \u201cRegards, Sam\u201d.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "haiku",
+  "task": "firefox",
+  "run": 0,
+  "ok": true,
+  "seconds": 6.5,
+  "calls": 3,
+  "tokens_in": 27783,
+  "answer": "Order placed for Grace with all the requested details filled in.",
+  "user": {
+   "text": "",
+   "lost": 0,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "luna",
+  "task": "firefox",
+  "run": 0,
+  "ok": true,
+  "seconds": 10.7,
+  "calls": 2,
+  "tokens_in": 81408,
+  "answer": "The order was placed for Grace with the requested details.",
+  "user": {
+   "text": "",
+   "lost": 0,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "haiku",
+  "task": "chromium",
+  "run": 0,
+  "ok": true,
+  "seconds": 5.2,
+  "calls": 3,
+  "tokens_in": 27900,
+  "answer": "Order placed for Grace with all the requested details filled in.",
+  "user": {
+   "text": "",
+   "lost": 0,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "luna",
+  "task": "chromium",
+  "run": 0,
+  "ok": true,
+  "seconds": 10.4,
+  "calls": 2,
+  "tokens_in": 59033,
+  "answer": "Order placed for Grace with the requested details.",
+  "user": {
+   "text": "",
+   "lost": 0,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "haiku",
+  "task": "chain",
+  "run": 0,
+  "ok": true,
+  "seconds": 9.3,
+  "calls": 8,
+  "tokens_in": 55329,
+  "answer": "The price is $37. (4386 \u00d7 17 = 74562, entered in the Name field, and Load price returned \"Price is $37\".)",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ },
+ {
+  "model": "luna",
+  "task": "chain",
+  "run": 0,
+  "ok": true,
+  "seconds": 16.7,
+  "calls": 6,
+  "tokens_in": 122706,
+  "answer": "The reading 4386 \u00d7 17 = 74562; after loading it, the form showed a price of $37.",
+  "user": {
+   "text": "",
+   "lost": 1,
+   "clicks": 0
+  }
+ }
+]

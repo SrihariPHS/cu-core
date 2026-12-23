@@ -1,0 +1,1169 @@
+//! Windows: elements come from UI Automation, asked for in one call per window. Clicks and keys are posted to the
+//! window they are meant for, so the user's mouse, keyboard and front window are not involved.
+use crate::platform::*;
+use crate::tidy::{head, number, tidy};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{Interface, BOOL, BSTR, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Console::SetConsoleOutputCP;
+use windows::Win32::System::Ole::SafeArrayDestroy;
+use windows::Win32::System::Threading::*;
+use windows::Win32::System::Variant::{VARENUM, VARIANT, VARIANT_0_0_0, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
+use windows::Win32::System::WindowsProgramming::QueryProcessCycleTime;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_SETPOS};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// An element, or a plain window (`e` is None and the id holds its handle). Two are the same if UI Automation gives them the same id.
+#[derive(Clone)]
+pub struct El { id: Rc<[i32]>, e: Option<IUIAutomationElement> }
+impl PartialEq for El { fn eq(&self, o: &Self) -> bool { self.id == o.id } }
+impl Eq for El {}
+impl Hash for El { fn hash<H: Hasher>(&self, h: &mut H) { self.id.hash(h) } }
+impl std::fmt::Debug for El { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{:?}", self.id) } }
+impl El {
+    fn of(e: IUIAutomationElement) -> El {
+        let id = unsafe { e.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() };
+        El { id: id.into(), e: Some(e) }
+    }
+    fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> { unsafe { self.e.as_ref()?.GetCurrentPatternAs(id).ok() } }
+    /// The Win32 control behind it, if it is one of its own.
+    fn hwnd(&self) -> Option<HWND> { match &self.e { None => self.plain(), Some(e) => unsafe { e.CurrentNativeWindowHandle().ok() }.filter(|h| !h.is_invalid()) } }
+    /// A standard slider is asked itself: UI Automation gives its place in percent, whatever its scale.
+    fn trackbar(&self) -> Option<HWND> { self.hwnd().filter(|h| class(*h).to_lowercase().contains("trackbar")) }
+    fn window(h: HWND) -> El { El { id: [0, h.0 as isize as i32].into(), e: None } }
+    fn plain(&self) -> Option<HWND> { if self.e.is_none() { self.id.get(1).map(|h| HWND(*h as isize as *mut _)) } else { None } }
+    fn framework(&self) -> String { unsafe { self.e.as_ref().and_then(|e| e.CurrentFrameworkId().ok()) }.map(|s| s.to_string()).unwrap_or_default() }
+}
+
+/// The numbers in a COM array, which is freed.
+unsafe fn numbers(a: *mut SAFEARRAY) -> Vec<i32> {
+    if a.is_null() { return vec![]; }
+    let n = (*a).rgsabound[0].cElements as usize;
+    let out = if (*a).pvData.is_null() { vec![] } else { std::slice::from_raw_parts((*a).pvData as *const i32, n).to_vec() };
+    let _ = SafeArrayDestroy(a);
+    out
+}
+
+pub fn prepare() { unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); let _ = SetConsoleOutputCP(65001); } }
+
+const TBM_GETPOS: u32 = WM_USER;
+const ANSWER: u32 = 500; // milliseconds a window gets to answer a message
+
+pub struct Windows {
+    uia: IUIAutomation,
+    /// A whole window in one question: with the rows in view only, or with all rows.
+    view: Option<IUIAutomationCacheRequest>, all: Option<IUIAutomationCacheRequest>,
+    /// Element by element, for when that is refused.
+    step: Step,
+    turn: Option<Turn>, guard: Guard,
+    /// Text boxes drawn by their app have no focus of their own while in the background: this is where we type, per app.
+    focus: HashMap<u32, El>,
+    /// The window an act with `foreground` brought up. While it is in front, real input is used.
+    front: Option<isize>,
+    /// Browsers build their tree when first asked.
+    woken: HashSet<u32>,
+}
+
+fn e<T>(r: windows::core::Result<T>, what: &str) -> Res<T> { r.map_err(|x| format!("{what}: {}", x.message())) }
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+fn key_of(h: HWND) -> u64 { h.0 as usize as u64 }
+fn window_of(key: u64) -> HWND { HWND(key as usize as *mut _) }
+
+// ---- windows and processes
+
+fn title(h: HWND) -> String { unsafe { let mut b = [0u16; 512]; let n = GetWindowTextW(h, &mut b); String::from_utf16_lossy(&b[..n.max(0) as usize]) } }
+fn class(h: HWND) -> String { unsafe { let mut b = [0u16; 256]; let n = GetClassNameW(h, &mut b); String::from_utf16_lossy(&b[..n.max(0) as usize]) } }
+fn style(h: HWND) -> (u32, u32) { unsafe { (GetWindowLongW(h, GWL_STYLE) as u32, GetWindowLongW(h, GWL_EXSTYLE) as u32) } }
+fn thread(h: HWND) -> (u32, u32) { unsafe { let mut pid = 0; let t = GetWindowThreadProcessId(h, Some(&mut pid)); (t, pid) } }
+
+fn each_window(parent: Option<HWND>) -> Vec<HWND> {
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL { (*(l.0 as *mut Vec<HWND>)).push(h); true.into() }
+    let mut out: Vec<HWND> = vec![];
+    let l = LPARAM(&mut out as *mut _ as isize);
+    unsafe { match parent { Some(p) => { let _ = EnumChildWindows(Some(p), Some(add), l); } None => { let _ = EnumWindows(Some(add), l); } } }
+    out
+}
+
+/// Store apps are drawn inside a frame that belongs to another process: the app is the one inside.
+fn app_pid(h: HWND) -> u32 {
+    let pid = thread(h).1;
+    if class(h) != "ApplicationFrameWindow" { return pid; }
+    each_window(Some(h)).into_iter().find(|c| class(*c) == "Windows.UI.Core.CoreWindow").map_or(pid, |c| thread(c).1)
+}
+
+#[derive(Clone)]
+struct Top { h: HWND, pid: u32, title: String, popup: bool }
+
+/// Everything a person would see as a window or an open menu, topmost first.
+fn tops() -> Vec<Top> {
+    each_window(None).into_iter().filter_map(|h| unsafe {
+        if !IsWindowVisible(h).as_bool() { return None; }
+        let (s, x) = style(h);
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+        if cloaked != 0 { return None; }
+        let kind = class(h);
+        if matches!(&*kind, "Progman" | "WorkerW" | "tooltips_class32" | "Shell_TrayWnd" | "IME" | "MSCTFIME UI" | "Windows.UI.Core.CoreWindow") { return None; }
+        let t = title(h);
+        let popup = matches!(&*kind, "#32768" | "ComboLBox") || (s & WS_POPUP.0 != 0 && s & WS_CAPTION.0 != WS_CAPTION.0 && x & WS_EX_APPWINDOW.0 == 0 && (x & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || t.is_empty()));
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        if r.right - r.left < 4 || r.bottom - r.top < 4 { return None; }
+        if t.is_empty() && !popup && x & WS_EX_TOOLWINDOW.0 != 0 { return None; }
+        Some(Top { h, pid: app_pid(h), title: t, popup })
+    }).collect()
+}
+
+struct Process(HANDLE);
+impl Process { fn open(pid: u32) -> Option<Process> { unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(Process) } } }
+impl Drop for Process { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } } }
+
+fn program(pid: u32) -> String {
+    unsafe {
+        let Some(p) = Process::open(pid) else { return String::new() };
+        let (mut b, mut n) = ([0u16; 1024], 1024u32);
+        if QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_err() { return String::new(); }
+        String::from_utf16_lossy(&b[..n as usize])
+    }
+}
+fn stem(path: &str) -> String { path.rsplit(['\\', '/']).next().unwrap_or("").trim_end_matches(".exe").trim_end_matches(".EXE").to_string() }
+
+/// What the program calls itself: "Google Chrome" for chrome.exe.
+fn described(path: &str) -> Option<String> {
+    unsafe {
+        let p = wide(path);
+        let n = GetFileVersionInfoSizeW(PCWSTR(p.as_ptr()), None);
+        if n == 0 { return None; }
+        let mut b = vec![0u8; n as usize];
+        GetFileVersionInfoW(PCWSTR(p.as_ptr()), None, n, b.as_mut_ptr() as *mut _).ok()?;
+        let (mut at, mut len) = (std::ptr::null_mut(), 0u32);
+        let ask = wide("\\VarFileInfo\\Translation");
+        if !VerQueryValueW(b.as_ptr() as *const _, PCWSTR(ask.as_ptr()), &mut at, &mut len).as_bool() || len < 4 { return None; }
+        let lang = std::slice::from_raw_parts(at as *const u16, 2);
+        let ask = wide(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lang[0], lang[1]));
+        if !VerQueryValueW(b.as_ptr() as *const _, PCWSTR(ask.as_ptr()), &mut at, &mut len).as_bool() || len < 2 { return None; }
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(at as *const u16, len as usize - 1));
+        Some(s.trim().trim_end_matches('\0').to_string()).filter(|s| !s.is_empty())
+    }
+}
+
+fn gui(h: HWND) -> GUITHREADINFO { unsafe { let mut g = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() }; let _ = GetGUIThreadInfo(thread(h).0, &mut g); g } }
+
+fn frame(h: HWND) -> Rect {
+    unsafe {
+        let mut r = RECT::default();
+        // Without the invisible border Windows adds for resizing.
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, 16).is_err() || r.right <= r.left { let _ = GetWindowRect(h, &mut r); }
+        rect(r)
+    }
+}
+fn rect(r: RECT) -> Rect { Rect { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 } }
+
+/// Send a message and wait for the answer, but not for a window that hangs.
+fn send(h: HWND, m: u32, w: usize, l: isize) -> Option<isize> {
+    unsafe { let mut out = 0usize; if SendMessageTimeoutW(h, m, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, ANSWER, Some(&mut out)).0 == 0 { None } else { Some(out as isize) } }
+}
+fn track(h: HWND) -> Option<(f64, f64, f64)> { let n = |m| send(h, m, 0, 0).map(|v| v as f64); Some((n(TBM_GETPOS)?, n(TBM_GETRANGEMIN)?, n(TBM_GETRANGEMAX)?)).filter(|v| v.2 > v.1) }
+fn post(h: HWND, m: u32, w: usize, l: isize) -> Res<()> { e(unsafe { PostMessageW(Some(h), m, WPARAM(w), LPARAM(l)) }, "the window does not take input (it may run as administrator)") }
+
+/// An app that has nothing to do uses no processor time. That holds for every toolkit, and needs nothing from the app.
+fn settle(pid: u32, ms: u64) {
+    let Some(p) = Process::open(pid) else { return };
+    let cycles = || unsafe { let mut n = 0u64; let _ = QueryProcessCycleTime(p.0, &mut n); n };
+    let (end, mut was, mut calm) = (Instant::now() + Duration::from_millis(ms), cycles(), 0);
+    while calm < 3 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+        let now = cycles();
+        if now.wrapping_sub(was) < 300_000 { calm += 1 } else { calm = 0 }
+        was = now;
+    }
+}
+
+// ---- taking turns
+
+/// A named mutex: it frees itself if its owner dies.
+pub struct Turn(HANDLE);
+impl Turn {
+    fn take(name: &str, ms: u64) -> Option<Turn> {
+        unsafe {
+            let n = wide(&format!("Local\\cu-{name}"));
+            let h = CreateMutexW(None, false, PCWSTR(n.as_ptr())).ok()?;
+            let end = Instant::now() + Duration::from_millis(ms);
+            loop {
+                if matches!(WaitForSingleObject(h, 5), WAIT_OBJECT_0 | WAIT_ABANDONED) { return Some(Turn(h)); }
+                if Instant::now() > end || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { let _ = CloseHandle(h); return None; }
+            }
+        }
+    }
+}
+impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0); let _ = CloseHandle(self.0); } } }
+
+// ---- keeping the user's window in front
+
+#[derive(Default)]
+struct Watch { until: Option<Instant>, pid: u32, name: String, user: isize, known: HashSet<isize>, quit: bool }
+impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
+
+/// Some apps bring themselves to the front when an agent's step opens a window. While armed, this gives the front back
+/// to the user within a few milliseconds, unless the user did it: a click, or a key with Alt, Ctrl or Windows.
+struct Guard(Arc<(Mutex<Watch>, Condvar)>);
+impl Guard {
+    fn new() -> Guard {
+        let shared = Arc::new((Mutex::new(Watch::default()), Condvar::new()));
+        let theirs = shared.clone();
+        std::thread::spawn(move || {
+            let mut acted = Instant::now();
+            loop {
+                {
+                    let mut s = theirs.0.lock().unwrap();
+                    while !s.armed() && !s.quit { s = theirs.1.wait(s).unwrap(); }
+                    if s.quit { return; }
+                    if [VK_LBUTTON, VK_RBUTTON, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0) { acted = Instant::now(); }
+                    let now = unsafe { GetForegroundWindow() };
+                    if now.0 as isize != s.user && !now.is_invalid() {
+                        let pid = app_pid(now);
+                        let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
+                        let user = HWND(s.user as *mut _);
+                        if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
+                            // Unless another agent was asked to work in front just now: it gives the front back itself.
+                            if Turn::take("front", 0).is_some() { to_front(user); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
+                        } else { s.user = now.0 as isize; }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+        Guard(shared)
+    }
+    fn arm(&self, pid: u32, name: &str, time: Duration) {
+        let mut s = self.0 .0.lock().unwrap();
+        let armed = s.armed();
+        if !armed { s.user = unsafe { GetForegroundWindow() }.0 as isize; s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
+        if pid != 0 || !armed { s.pid = pid; }
+        if !name.is_empty() { s.name = name.to_lowercase(); }
+        s.until = Some(Instant::now() + time);
+        self.0 .1.notify_one();
+    }
+    fn stand_down(&self) { self.0 .0.lock().unwrap().until = None; }
+}
+impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
+
+fn to_front(h: HWND) -> bool {
+    unsafe {
+        if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h { return true; }
+        // Windows lets a process choose the front window if it has the input of the one that is there, or made the last input.
+        let (me, there) = (GetCurrentThreadId(), thread(GetForegroundWindow()).0);
+        let joined = there != 0 && there != me && AttachThreadInput(me, there, true).as_bool();
+        let _ = BringWindowToTop(h);
+        let mut done = SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h;
+        if joined { let _ = AttachThreadInput(me, there, false); }
+        if !done { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32); let _ = SetForegroundWindow(h); }
+        let there = || (0..40).any(|_| GetForegroundWindow() == h || { std::thread::sleep(Duration::from_millis(5)); false });
+        done = there();
+        // Giving the front back can be refused where taking it was not. A tap of Alt is the way Windows accepts from anyone.
+        if !done { strike(VK_MENU.0, false, true); let _ = SetForegroundWindow(h); strike(VK_MENU.0, false, false); done = there(); }
+        done
+    }
+}
+
+// ---- reading
+
+#[rustfmt::skip]
+const PROPERTIES: [UIA_PROPERTY_ID; 30] = [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+    UIA_ClassNamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_IsPasswordPropertyId, UIA_FrameworkIdPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_BoundingRectanglePropertyId, UIA_AriaRolePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_ValueValuePropertyId, UIA_ValueIsReadOnlyPropertyId, UIA_IsTogglePatternAvailablePropertyId, UIA_ToggleToggleStatePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsRangeValuePatternAvailablePropertyId, UIA_RangeValueValuePropertyId, UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId,
+    UIA_IsTextPatternAvailablePropertyId, UIA_GridRowCountPropertyId, UIA_IsInvokePatternAvailablePropertyId];
+
+/// An element with what it said when asked, and how to get to its children if they did not come along with it.
+struct Seen<'a>(IUIAutomationElement, Option<&'a Step>);
+struct Step { walk: IUIAutomationTreeWalker, ask: IUIAutomationCacheRequest }
+impl<'a> Seen<'a> {
+    fn get(&self, p: UIA_PROPERTY_ID) -> VARIANT { unsafe { self.0.GetCachedPropertyValue(p).unwrap_or_default() } }
+    /// The value itself, if it has this type.
+    fn raw<T>(&self, p: UIA_PROPERTY_ID, t: VARENUM, f: impl Fn(&VARIANT_0_0_0) -> T) -> Option<T> { let v = self.get(p); unsafe { let v = &v.Anonymous.Anonymous; (v.vt == t).then(|| f(&v.Anonymous)) } }
+    fn text(&self, p: UIA_PROPERTY_ID) -> String { self.raw(p, VT_BSTR, |v| unsafe { v.bstrVal.to_string() }).unwrap_or_default() }
+    fn yes(&self, p: UIA_PROPERTY_ID) -> bool { self.raw(p, VT_BOOL, |v| unsafe { v.boolVal.as_bool() }).unwrap_or(false) }
+    fn int(&self, p: UIA_PROPERTY_ID) -> i32 { self.raw(p, VT_I4, |v| unsafe { v.lVal }).unwrap_or(0) }
+    fn num(&self, p: UIA_PROPERTY_ID) -> f64 { self.raw(p, VT_R8, |v| unsafe { v.dblVal }).unwrap_or(0.0) }
+    fn kind(&self) -> UIA_CONTROLTYPE_ID { UIA_CONTROLTYPE_ID(self.int(UIA_ControlTypePropertyId)) }
+    fn children(&self) -> Vec<Seen<'a>> {
+        unsafe {
+            let Some(by) = self.1 else { return self.0.GetCachedChildren().and_then(|a| Ok((0..a.Length()?).filter_map(|i| a.GetElement(i).ok().map(|x| Seen(x, None))).collect())).unwrap_or_default() };
+            let mut out = vec![];
+            let mut next = by.walk.GetFirstChildElementBuildCache(&self.0, &by.ask);
+            while let (Ok(x), true) = (next, out.len() < 2000) { next = by.walk.GetNextSiblingElementBuildCache(&x, &by.ask); out.push(Seen(x, self.1)); }
+            out
+        }
+    }
+}
+
+#[allow(non_upper_case_globals)]
+fn role(s: &Seen, web: bool) -> &'static str {
+    let can = |p| s.yes(p);
+    match s.kind() {
+        UIA_ButtonControlTypeId if can(UIA_IsTogglePatternAvailablePropertyId) => "CheckBox",
+        UIA_ButtonControlTypeId | UIA_HeaderItemControlTypeId => "Button",
+        UIA_SplitButtonControlTypeId => "MenuButton", UIA_CheckBoxControlTypeId => "CheckBox", UIA_RadioButtonControlTypeId => "RadioButton", UIA_ComboBoxControlTypeId => "PopUpButton",
+        UIA_EditControlTypeId => if can(UIA_IsValuePatternAvailablePropertyId) || can(UIA_IsTextPatternAvailablePropertyId) { if multiline(s) { "TextArea" } else { "TextField" } } else { "Text" },
+        UIA_DocumentControlTypeId => if web || matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") { "WebArea" } else { "TextArea" },
+        UIA_HyperlinkControlTypeId => "Link", UIA_ImageControlTypeId => "Image", UIA_ListControlTypeId | UIA_TreeControlTypeId => "List", UIA_DataGridControlTypeId | UIA_TableControlTypeId => "Table",
+        UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TreeItemControlTypeId => "Row", UIA_MenuControlTypeId => "Menu", UIA_MenuBarControlTypeId => "MenuBar", UIA_MenuItemControlTypeId => "MenuItem",
+        UIA_ProgressBarControlTypeId => "Progress", UIA_SliderControlTypeId => "Slider", UIA_SpinnerControlTypeId => "Stepper", UIA_TabControlTypeId => "TabGroup", UIA_TabItemControlTypeId => "Tab",
+        UIA_TextControlTypeId => if s.text(UIA_AriaRolePropertyId) == "heading" { "Heading" } else { "Text" }, UIA_WindowControlTypeId => "Window",
+        _ => "Group",
+    }
+}
+fn multiline(s: &Seen) -> bool { let h = HWND(s.int(UIA_NativeWindowHandlePropertyId) as isize as *mut _); !h.is_invalid() && style(h).0 & 4 != 0 }
+
+/// Asks for more than an app of 20,000 elements would have.
+struct Limit { left: usize, end: Instant, partial: bool }
+
+#[allow(non_upper_case_globals)]
+impl Windows {
+    pub fn new() -> Res<Self> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation = e(CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)), "UI Automation is not available")?;
+            // An app that hangs must not hang us.
+            if let Ok(a) = uia.cast::<IUIAutomation2>() { let _ = a.SetConnectionTimeout(2000); let _ = a.SetTransactionTimeout(3000); }
+            let control = || uia.CreatePropertyCondition(UIA_IsControlElementPropertyId, &VARIANT::from(true));
+            let ask = || -> windows::core::Result<IUIAutomationCacheRequest> { let r = uia.CreateCacheRequest()?; for p in PROPERTIES { let _ = r.AddProperty(p); } Ok(r) };
+            let request = |everything: bool| -> windows::core::Result<IUIAutomationCacheRequest> {
+                let r = ask()?;
+                r.SetTreeScope(TreeScope_Subtree)?;
+                let control = control()?;
+                if everything { r.SetTreeFilter(&control)?; return Ok(r); }
+                // Rows out of view are left out by the app itself: a list of 10,000 files costs no more than one of 30.
+                let of = |t: UIA_CONTROLTYPE_ID| uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0));
+                let rows = uia.CreateOrCondition(&uia.CreateOrCondition(&of(UIA_ListItemControlTypeId)?, &of(UIA_DataItemControlTypeId)?)?, &of(UIA_TreeItemControlTypeId)?)?;
+                let hidden = uia.CreateAndCondition(&rows, &uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(true))?)?;
+                r.SetTreeFilter(&uia.CreateAndCondition(&control, &uia.CreateNotCondition(&hidden)?)?)?;
+                Ok(r)
+            };
+            let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
+            let all = request(true).ok();
+            let view = request(false).ok().or_else(|| all.clone());
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), front: None, woken: HashSet::new() })
+        }
+    }
+
+    /// Text typed into the box of a drop-down that has one. None if it can only be picked from.
+    /// Its text can be set in other ways, but then its window is not told: a Save dialog shows the name and saves under the old one.
+    fn type_into_combo(&mut self, w: &Window<El>, el: &El, text: &str) -> Option<Res<()>> {
+        let inside = |h: HWND| each_window(Some(h)).into_iter().find(|c| edits(*c));
+        let h = el.hwnd().and_then(inside).or_else(|| unsafe {
+            let of = self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
+            let h = el.e.as_ref()?.FindFirst(TreeScope_Descendants, &of).ok()?.CurrentNativeWindowHandle().ok()?;
+            (!h.is_invalid() && edits(h)).then_some(h)
+        })?;
+        if style(h).0 & ES_READONLY as u32 != 0 { return None; }
+        let field = self.element(h)?;
+        self.focus(w, &field);
+        self.set_text(&field, text);
+        let end = Instant::now() + Duration::from_millis(400);
+        while said(h) != text { if Instant::now() > end { return Some(Err(format!("typed, but it reads \"{}\"", said(h)))); } std::thread::sleep(Duration::from_millis(10)); }
+        Some(Ok(()))
+    }
+
+    fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
+
+    fn node(&self, s: &Seen, web: bool, top: bool, minimized: bool, focus: HWND, typed: Option<&El>, limit: &mut Limit) -> Option<Node<El>> {
+        if limit.left == 0 || Instant::now() > limit.end { limit.partial = true; return None; }
+        limit.left -= 1;
+        let kind = s.kind();
+        if !top && matches!(kind, UIA_ScrollBarControlTypeId | UIA_SeparatorControlTypeId | UIA_ThumbControlTypeId | UIA_TitleBarControlTypeId | UIA_ToolTipControlTypeId) { return None; }
+        // On a web page things below the fold count too: scrolling to them is automatic.
+        if !top && !web && !minimized && s.yes(UIA_IsOffscreenPropertyId) { return None; }
+        let role = if top { "Window" } else { role(s, false) };
+        let id: Vec<i32> = unsafe { s.0.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() };
+        let mut n = Node::new(El { id: id.into(), e: Some(s.0.clone()) }, role);
+        n.label = s.text(UIA_NamePropertyId);
+        if n.label.is_empty() && !top { n.label = s.text(UIA_HelpTextPropertyId); }
+        n.enabled = s.yes(UIA_IsEnabledPropertyId);
+        let own = s.int(UIA_NativeWindowHandlePropertyId) as isize;
+        n.focused = !top && !matches!(role, "Group" | "List" | "Table") && (s.yes(UIA_HasKeyboardFocusPropertyId) || (own != 0 && own == focus.0 as isize) || typed == Some(&n.el));
+        if s.yes(UIA_IsSelectionItemPatternAvailablePropertyId) {
+            let on = s.yes(UIA_SelectionItemIsSelectedPropertyId);
+            if role == "RadioButton" { n.check = Some(if on { Check::On } else { Check::Off }); } else { n.selected = on; }
+        }
+        if s.yes(UIA_IsTogglePatternAvailablePropertyId) { n.check = Some(match s.int(UIA_ToggleToggleStatePropertyId) { 0 => Check::Off, 1 => Check::On, _ => Check::Mixed }); }
+        else if role == "CheckBox" && n.check.is_none() { n.check = Some(Check::Off); }
+        if s.yes(UIA_IsExpandCollapsePatternAvailablePropertyId) { n.expanded = match s.int(UIA_ExpandCollapseExpandCollapseStatePropertyId) { 0 => Some(false), 1 | 2 => Some(true), _ => None }; }
+        if s.yes(UIA_IsRangeValuePatternAvailablePropertyId) && matches!(role, "Slider" | "Stepper" | "Progress") {
+            let (v, lo, hi) = (s.num(UIA_RangeValueValuePropertyId), s.num(UIA_RangeValueMinimumPropertyId), s.num(UIA_RangeValueMaximumPropertyId));
+            n.value = format!("{}", (v * 1000.0).round() / 1000.0);
+            if role != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); }
+            if own != 0 && role == "Slider" { if let Some((v, lo, hi)) = n.el.trackbar().and_then(track) { n.value = v.to_string(); n.range = Some((lo, hi)); } }
+        } else if matches!(role, "TextField" | "TextArea" | "PopUpButton" | "Text" | "Stepper") || (role == "Row" && n.label.is_empty()) {
+            n.value = s.text(UIA_ValueValuePropertyId);
+            if role == "TextArea" && n.value.is_empty() || role == "Text" && n.label.is_empty() { if let Some(t) = n.el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId) { n.value = whole(&t, 2000).unwrap_or_default(); } }
+            if s.yes(UIA_IsPasswordPropertyId) { n.value = "•".repeat(n.value.chars().count()); }
+            if n.value == n.label { n.value.clear(); }
+            n.value = n.value.replace("\r\n", "\n").replace('\r', "\n");
+        }
+        if role == "Table" || role == "List" { n.total_rows = s.int(UIA_GridRowCountPropertyId).max(0) as usize; }
+        // What a closed drop-down could offer is not on the screen, and a text field has nothing inside.
+        if matches!(role, "TextField" | "Stepper") || (matches!(role, "PopUpButton" | "MenuItem") && n.expanded != Some(true)) { return Some(n); }
+        if role == "TextArea" { return Some(n); }
+        let web = web || role == "WebArea";
+        for c in s.children() {
+            if c.kind() == UIA_HeaderControlTypeId && matches!(role, "Table" | "List") { n.columns = c.children().iter().map(|h| h.text(UIA_NamePropertyId)).collect(); continue; }
+            if let Some(mut k) = self.node(&c, web, false, minimized, focus, typed, limit) {
+                // Cells of a table say their content as text or as value.
+                if role == "Row" && matches!(k.role, "Text" | "TextField" | "Group") && k.children.is_empty() { if k.label.is_empty() || (!k.value.is_empty() && k.role == "TextField") { k.label = std::mem::take(&mut k.value); } k.role = "Cell"; }
+                n.children.push(k);
+            }
+        }
+        if role == "Row" {
+            // The first cell repeats the row's name.
+            if n.children.iter().any(|c| c.label == n.label) { n.label.clear(); }
+            else if !n.children.iter().any(|c| c.role == "Cell") && !n.label.is_empty() { let mut c = Node::new(n.el.clone(), "Cell"); c.label = std::mem::take(&mut n.label); n.children.insert(0, c); }
+        }
+        let rows = n.children.iter().filter(|c| c.role == "Row").count();
+        if role == "Table" && rows > 0 { head(&mut n); }
+        let mut k = 0;
+        number(&mut n.children, &mut k);
+        if role == "Table" && n.total_rows == 0 { n.total_rows = rows.max(k); }
+        if n.role == "Text" && crate::screen::holds_control(&n.children) { n.role = "Group"; n.label.clear(); }
+        tidy(&mut n);
+        Some(n)
+    }
+
+    /// The control a posted mouse message has to go to, and the point in its own coordinates.
+    fn under(&self, w: HWND, at: Point) -> (HWND, POINT) {
+        unsafe {
+            let screen = POINT { x: at.x.round() as i32, y: at.y.round() as i32 };
+            let mut h = w;
+            loop {
+                let mut p = screen;
+                let _ = ScreenToClient(h, &mut p);
+                let c = ChildWindowFromPointEx(h, p, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT | CWP_SKIPDISABLED);
+                if c.is_invalid() || c == h { return (h, p); }
+                h = c;
+            }
+        }
+    }
+
+    fn real(&self, w: &Window<El>) -> bool { self.front == Some(w.key as isize) && unsafe { GetForegroundWindow() } == window_of(w.key) }
+
+    fn real_mouse(&self, at: Point, what: Mouse) -> Res<()> {
+        unsafe {
+            let mut was = POINT::default();
+            let _ = GetCursorPos(&mut was);
+            let go = |p: Point| { let _ = SetCursorPos(p.x.round() as i32, p.y.round() as i32); };
+            let input = |flags, data: i32| { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() } } }], std::mem::size_of::<INPUT>() as i32); };
+            let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+            go(at);
+            pause(8);
+            match what {
+                Mouse::Move => { pause(60); return Ok(()); }
+                Mouse::Click { right, count } => for _ in 0..count { if right { input(MOUSEEVENTF_RIGHTDOWN, 0); input(MOUSEEVENTF_RIGHTUP, 0); } else { input(MOUSEEVENTF_LEFTDOWN, 0); input(MOUSEEVENTF_LEFTUP, 0); } },
+                Mouse::Scroll { dx, dy } => { if dy != 0 { input(MOUSEEVENTF_WHEEL, 120 * dy); } if dx != 0 { input(MOUSEEVENTF_HWHEEL, -120 * dx); } }
+                Mouse::Drag { to } => {
+                    input(MOUSEEVENTF_LEFTDOWN, 0);
+                    for i in 1..=12 { let t = i as f64 / 12.0; go(Point { x: at.x + (to.x - at.x) * t, y: at.y + (to.y - at.y) * t }); pause(8); }
+                    input(MOUSEEVENTF_LEFTUP, 0);
+                }
+            }
+            pause(15);
+            let _ = SetCursorPos(was.x, was.y);
+            Ok(())
+        }
+    }
+
+    /// The control that has the keyboard in this window, as the app sees it.
+    fn keys_go_to(&self, w: HWND) -> HWND {
+        let f = gui(w).hwndFocus;
+        // A window in the background may have lost its focus: then the window itself passes keys on.
+        if !f.is_invalid() && unsafe { f == w || IsChild(w, f).as_bool() } { return f; }
+        if class(w) == "ApplicationFrameWindow" { if let Some(c) = each_window(Some(w)).into_iter().find(|c| class(*c) == "Windows.UI.Core.CoreWindow") { return c; } }
+        w
+    }
+
+    /// A place in a text as the box counts it: in UTF-16, with two for a line end in a plain box and one in a rich one.
+    fn units(&mut self, el: &El, h: HWND, start: usize, len: usize) -> (usize, usize) {
+        let rich = class(h).to_lowercase().contains("richedit");
+        let units = |s: String| s.chars().map(|c| if c == '\n' && !rich { 2 } else { c.len_utf16() }).sum::<usize>();
+        let now = self.text(el);
+        let a = units(now.chars().take(start).collect());
+        (a, a + units(now.chars().skip(start).take(len).collect()))
+    }
+
+    /// Put text into a field that is drawn by its app (WPF, WinUI, store apps) at its caret, and leave the caret after it.
+    fn splice(&self, el: &El, text: &str) -> Option<bool> {
+        unsafe {
+            let value: IUIAutomationValuePattern = el.pattern(UIA_ValuePatternId)?;
+            if value.CurrentIsReadOnly().ok()?.as_bool() { return Some(false); }
+            let was = value.CurrentValue().ok()?.to_string();
+            let words: IUIAutomationTextPattern = el.pattern(UIA_TextPatternId)?;
+            let doc = words.DocumentRange().ok()?;
+            let picked = words.GetSelection().ok()?.GetElement(0).ok()?;
+            let before = doc.Clone().ok()?;
+            before.MoveEndpointByRange(TextPatternRangeEndpoint_End, &picked, TextPatternRangeEndpoint_Start).ok()?;
+            let (a, n) = (before.GetText(-1).ok()?.len(), picked.GetText(-1).ok()?.len());
+            let units: Vec<u16> = was.encode_utf16().collect();
+            if a + n > units.len() { return None; }
+            let new = format!("{}{}{}", String::from_utf16_lossy(&units[..a]), text, String::from_utf16_lossy(&units[a + n..]));
+            value.SetValue(&BSTR::from(new.as_str())).ok()?;
+            let caret = words.DocumentRange().ok()?;
+            let _ = caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
+            let _ = caret.Move(TextUnit_Character, (a + text.encode_utf16().count()) as i32);
+            let _ = caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
+            let _ = caret.Select();
+            Some(value.CurrentValue().ok()?.to_string().replace("\r\n", "\n").replace('\r', "\n") == new.replace("\r\n", "\n").replace('\r', "\n"))
+        }
+    }
+
+    /// Everything that can be picked under an element.
+    fn options(&self, from: &IUIAutomationElement) -> Vec<(El, String)> {
+        unsafe {
+            let of = |t: UIA_CONTROLTYPE_ID| self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0));
+            let Ok(found) = of(UIA_ListItemControlTypeId).and_then(|a| self.uia.CreateOrCondition(&a, &of(UIA_MenuItemControlTypeId)?)).and_then(|c| from.FindAll(TreeScope_Descendants, &c)) else { return vec![] };
+            (0..found.Length().unwrap_or(0)).filter_map(|i| found.GetElement(i).ok()).map(|x| { let n = x.CurrentName().map(|s| s.to_string()).unwrap_or_default(); (El::of(x), n) }).collect()
+        }
+    }
+}
+
+/// What a control says, also one of another process (which GetWindowText refuses).
+fn said(h: HWND) -> String {
+    let n = send(h, WM_GETTEXTLENGTH, 0, 0).unwrap_or(0).clamp(0, 1 << 20) as usize;
+    let mut b = vec![0u16; n + 1];
+    let n = send(h, WM_GETTEXT, b.len(), b.as_mut_ptr() as isize).unwrap_or(0).max(0) as usize;
+    String::from_utf16_lossy(&b[..n.min(b.len())])
+}
+
+/// The standard controls of a window, for when UI Automation has nothing to say about it (it can be switched off or
+/// broken, and Wine has little of it).
+fn plain_controls(parent: HWND, focus: HWND) -> Vec<Node<El>> {
+    let mut out = vec![];
+    let mut next = unsafe { GetWindow(parent, GW_CHILD) };
+    while let Ok(h) = next {
+        if h.is_invalid() { break; }
+        next = unsafe { GetWindow(h, GW_HWNDNEXT) };
+        let s = style(h).0;
+        if s & WS_VISIBLE.0 == 0 { continue; }
+        let kind = class(h).to_lowercase();
+        let role = match &*kind {
+            "button" => match s & 0xf { 2 | 3 | 5 | 6 => "CheckBox", 4 | 9 => "RadioButton", 7 => "Group", _ => "Button" },
+            "static" => "Text", "msctls_trackbar32" => "Slider", k if k.contains("combobox") => "PopUpButton",
+            _ if edits(h) => if s & ES_MULTILINE as u32 != 0 { "TextArea" } else { "TextField" }, _ => "Group",
+        };
+        let mut n = Node::new(El::window(h), role);
+        let text = if kind == "static" || kind == "button" || edits(h) || role == "PopUpButton" { said(h).replace("\r\n", "\n") } else { String::new() };
+        if matches!(role, "TextField" | "TextArea" | "PopUpButton") { n.value = if s & ES_PASSWORD as u32 != 0 && edits(h) { "•".repeat(text.chars().count()) } else { text }; } else { n.label = text.replace('&', ""); }
+        n.enabled = unsafe { IsWindowEnabled(h).as_bool() };
+        n.focused = h == focus;
+        if matches!(role, "CheckBox" | "RadioButton") { n.check = Some(match send(h, BM_GETCHECK, 0, 0) { Some(1) => Check::On, Some(2) => Check::Mixed, _ => Check::Off }); }
+        if role == "Slider" { let v = |m| send(h, m, 0, 0).unwrap_or(0) as f64; n.value = v(TBM_GETPOS).to_string(); n.range = Some((v(TBM_GETRANGEMIN), v(TBM_GETRANGEMAX))); }
+        if role == "Group" { n.children = plain_controls(h, focus); }
+        out.push(n);
+    }
+    out
+}
+
+/// All text, or the first `most` characters.
+fn whole(t: &IUIAutomationTextPattern, most: i32) -> Option<String> { unsafe { Some(t.DocumentRange().ok()?.GetText(most).ok()?.to_string()) } }
+/// A standard text box: takes text messages.
+fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
+
+#[allow(non_upper_case_globals)]
+impl Platform for Windows {
+    type El = El;
+    type Turn = Turn;
+
+    fn apps(&mut self) -> Res<Vec<AppInfo>> {
+        let front = app_pid(unsafe { GetForegroundWindow() });
+        let mut out: Vec<AppInfo> = vec![];
+        for t in tops().into_iter().filter(|t| !t.popup && !t.title.is_empty() && t.pid != 0) {
+            if out.iter().any(|a| a.pid == t.pid) { continue; }
+            let path = program(t.pid);
+            let id = stem(&path);
+            // Store apps share helper programs: their window says who they are.
+            let name = if id == "ApplicationFrameHost" || id.is_empty() { t.title.clone() } else { described(&path).unwrap_or_else(|| id.clone()) };
+            out.push(AppInfo { name, id, pid: t.pid, front: t.pid == front });
+        }
+        Ok(out)
+    }
+
+    fn launch(&mut self, name: &str, document: Option<&str>) -> Res<()> {
+        self.guard.arm(0, &stem(name), Duration::from_secs(8));
+        let start = |file: &str, args: &str| unsafe {
+            let (file, args) = (wide(file), wide(args));
+            let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
+            ShellExecuteExW(&mut i).is_ok()
+        };
+        let args = document.map(|d| format!("\"{}\"", d.replace('"', ""))).unwrap_or_default();
+        if start(name, &args) { return Ok(()); }
+        // Its name in the Start menu.
+        let hit = start_menu().into_iter().filter_map(|(n, id)| { let (n, q) = (n.to_lowercase(), name.to_lowercase()); let rank = if n == q { 0 } else if n.starts_with(&q) { 1 } else if n.contains(&q) { 2 } else { return None }; Some((rank, n.len(), id)) }).min();
+        let Some((_, _, id)) = hit else { return Err(format!("no app called \"{name}\"")) };
+        if start(&format!("shell:AppsFolder\\{id}"), &args) { Ok(()) } else { Err(format!("could not start {name}")) }
+    }
+
+    fn windows(&mut self, app: &AppInfo) -> Res<Vec<Window<El>>> {
+        let front = unsafe { GetForegroundWindow() };
+        let mine: Vec<Top> = tops().into_iter().filter(|t| t.pid == app.pid).collect();
+        let mut out = vec![];
+        for t in &mine {
+            let g = gui(t.h);
+            // A dialog switches its owner off while it is open.
+            let owner = unsafe { GetWindow(t.h, GW_OWNER) }.ok().filter(|o| !o.is_invalid());
+            let modal = !t.popup && owner.is_some_and(|o| unsafe { IsWindowVisible(o).as_bool() && !IsWindowEnabled(o).as_bool() });
+            if !t.popup && t.title.is_empty() && !modal && mine.iter().any(|o| !o.popup && !o.title.is_empty()) { continue; }
+            out.push(Window { el: El::window(t.h), key: key_of(t.h), title: t.title.clone(), focused: !t.popup && (t.h == front || g.hwndActive == t.h), modal, popup: t.popup });
+        }
+        // The topmost dialog first, then the window the app is working in.
+        out.sort_by_key(|w| (!w.modal, !w.focused));
+        Ok(out)
+    }
+
+    fn tree(&mut self, window: &Window<El>, options: &ReadOptions) -> Res<Tree<El>> {
+        let h = window_of(window.key);
+        let bare = |partial| Tree { root: Node::new(window.el.clone(), "Window"), busy: false, partial };
+        let Ok(top) = (unsafe { self.uia.ElementFromHandle(h) }) else { let mut t = bare(false); t.root.children = plain_controls(h, gui(h).hwndFocus); return Ok(t) };
+        let pid = app_pid(h);
+        let read = |x: &Self| -> Option<(Node<El>, bool)> {
+            let request = if options.search.is_some() { &x.all } else { &x.view };
+            let s = match request.as_ref().and_then(|r| unsafe { top.BuildUpdatedCache(r) }.ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
+            let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false };
+            let n = x.node(&s, false, true, unsafe { IsIconic(h).as_bool() }, gui(h).hwndFocus, x.focus.get(&pid), &mut limit)?;
+            Some((n, limit.partial))
+        };
+        let Some((mut root, mut partial)) = read(self) else { return Ok(bare(true)) };
+        // Browsers and Electron apps start describing their pages when they are asked for the first time.
+        if class(h).starts_with("Chrome_WidgetWin") || class(h).starts_with("Mozilla") {
+            if self.woken.insert(pid) {
+                let size = |n: &Node<El>| { fn count(n: &Node<El>) -> usize { 1 + n.children.iter().map(count).sum::<usize>() } count(n) };
+                let mut was = size(&root);
+                for _ in 0..15 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if let Some((n, p)) = read(self) { let now = size(&n); (root, partial) = (n, p); if now == was && now > 12 { break; } was = now; }
+                }
+            }
+        }
+        if root.children.is_empty() { root.children = plain_controls(h, gui(h).hwndFocus); }
+        root.el = window.el.clone();
+        Ok(Tree { root, busy: false, partial })
+    }
+
+    fn alive(&mut self, el: &El) -> bool { match &el.e { None => el.plain().is_some_and(|h| unsafe { IsWindow(Some(h)).as_bool() }), Some(x) => unsafe { x.CurrentControlType().is_ok() } } }
+
+    fn rect(&mut self, el: &El) -> Option<Rect> {
+        let Some(x) = &el.e else { return el.plain().map(frame) };
+        unsafe { x.CurrentBoundingRectangle().ok().map(rect).filter(|r| r.w > 0.0 && r.h > 0.0) }
+    }
+
+    fn press(&mut self, el: &El) -> Res<bool> {
+        // A dialog that opens because of this may keep the answer back until it closes: that is a press too.
+        let done = |r: windows::core::Result<()>| match r { Ok(()) => Some(true), Err(x) if x.code().0 as u32 == UIA_E_TIMEOUT => Some(true), Err(x) if x.code().0 as u32 == UIA_E_ELEMENTNOTENABLED => Some(false), Err(_) => None };
+        unsafe {
+            if let Some(h) = el.hwnd().filter(|h| { let c = class(*h).to_lowercase(); c == "button" || c.contains(".button.") }) {
+                // Standard buttons: posted, so nothing can block.
+                if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
+                // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
+                if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
+                return post(h, BM_CLICK, 0, 0).map(|_| true);
+            }
+            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return Ok(true), Some(false) => return Err("it is disabled".into()), None => {} } }
+            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return Ok(true); } }
+            if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                let r = match p.CurrentExpandCollapseState() { Ok(ExpandCollapseState_Expanded) => Some(p.Collapse()), Ok(ExpandCollapseState_Collapsed) => Some(p.Expand()), _ => None };
+                if let Some(Some(true)) = r.map(done) { return Ok(true); }
+            }
+            if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return Ok(true); } }
+            Ok(false)
+        }
+    }
+
+    /// Commands of a standard menu bar are sent straight to the window.
+    fn menu(&mut self, w: &Window<El>, path: &[&str]) -> bool {
+        unsafe {
+            let h = window_of(w.key);
+            let mut m = GetMenu(h);
+            if m.is_invalid() { return false; }
+            let clean = |s: &str| s.replace('&', "").split('\t').next().unwrap_or("").to_lowercase().trim_end_matches(['…', '.', ' ']).to_string();
+            for (i, part) in path.iter().enumerate() {
+                // Apps fill in and enable the items of a menu when it is about to open.
+                if i > 0 { send(h, WM_INITMENUPOPUP, m.0 as usize, 0); }
+                let mut found = None;
+                for n in 0..GetMenuItemCount(Some(m)).max(0) {
+                    let mut b = [0u16; 256];
+                    let len = GetMenuStringW(m, n as u32, Some(&mut b), MF_BYPOSITION);
+                    if len > 0 && clean(&String::from_utf16_lossy(&b[..len as usize])) == clean(part) { found = Some(n); break; }
+                }
+                let Some(n) = found else { return false };
+                if GetMenuState(m, n as u32, MF_BYPOSITION) & (MF_GRAYED | MF_DISABLED).0 != 0 { return false; }
+                let sub = GetSubMenu(m, n);
+                if i + 1 == path.len() { return sub.is_invalid() && post(h, WM_COMMAND, GetMenuItemID(m, n) as usize, 0).is_ok(); }
+                if sub.is_invalid() { return false; }
+                m = sub;
+            }
+            false
+        }
+    }
+
+    fn focus(&mut self, w: &Window<El>, el: &El) -> bool {
+        let top = window_of(w.key);
+        if let Some(h) = el.hwnd().filter(|h| *h != top) {
+            if gui(top).hwndFocus == h { return true; }
+            let kind = class(h);
+            // Browsers put their whole page in one window: that one having the keyboard says nothing about the field.
+            if !kind.starts_with("Chrome_") && !kind.starts_with("Mozilla") {
+                unsafe {
+                    let (me, there) = (GetCurrentThreadId(), thread(h).0);
+                    let joined = me != there && AttachThreadInput(me, there, true).as_bool();
+                    // Giving a control the keyboard also makes its window the active one, and Windows lets a program that was only
+                    // just started come to the front once. Without the lock that one time was here, in front of the user.
+                    let locked = LockSetForegroundWindow(LSFW_LOCK).is_ok();
+                    let _ = SetFocus(Some(h));
+                    if locked { let _ = LockSetForegroundWindow(LSFW_UNLOCK); }
+                    if joined { let _ = AttachThreadInput(me, there, false); }
+                }
+                return gui(top).hwndFocus == h;
+            }
+        }
+        if matches!(&*el.framework(), "XAML" | "WPF") && el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).is_some() { self.focus.insert(app_pid(top), el.clone()); return true; }
+        self.focus.remove(&app_pid(top));
+        false
+    }
+
+    fn select(&mut self, el: &El) -> bool { el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select().is_ok() && p.CurrentIsSelected().is_ok_and(|b| b.as_bool()) }) }
+
+    fn scroll_into_view(&mut self, el: &El) -> bool {
+        unsafe {
+            let Some(x) = &el.e else { return false };
+            if !x.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()) { return true; }
+            if !el.pattern::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId).is_some_and(|p| p.ScrollIntoView().is_ok()) { return false; }
+        }
+        // Wait until it has arrived.
+        let mut was = self.rect(el);
+        for _ in 0..30 { std::thread::sleep(Duration::from_millis(15)); let now = self.rect(el); if now == was && now.is_some() { break; } was = now; }
+        true
+    }
+
+    fn text(&mut self, el: &El) -> String {
+        let clean = |s: String| s.replace("\r\n", "\n").replace('\r', "\n");
+        unsafe {
+            let Some(x) = &el.e else {
+                let Some(h) = el.plain() else { return String::new() };
+                return if style(h).0 & WS_CHILD.0 != 0 { clean(said(h)) } else { self.element(h).map(|x| self.text(&x)).unwrap_or_default() };
+            };
+            if let Some(p) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) { if let Ok(v) = p.CurrentValue() { if !v.is_empty() { return clean(v.to_string()); } } }
+            if let Some(t) = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, -1)) { return clean(t); }
+            // A container: the text of everything in it.
+            let mut out: Vec<String> = vec![];
+            if let Ok(found) = self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0)).and_then(|c| x.FindAll(TreeScope_Descendants, &c)) {
+                for i in 0..found.Length().unwrap_or(0).min(5000) { if let Ok(s) = found.GetElement(i).and_then(|t| t.CurrentName()) { if !s.is_empty() { out.push(s.to_string()); } } }
+            }
+            if out.is_empty() { x.CurrentName().map(|s| s.to_string()).unwrap_or_default() } else { out.join("\n") }
+        }
+    }
+
+    fn set_text(&mut self, el: &El, text: &str) -> bool {
+        if let Some(h) = el.hwnd().filter(|h| edits(*h)) {
+            if style(h).0 & ES_READONLY as u32 != 0 { return false; }
+            // As if typed: it can be undone, and the app hears of the change.
+            let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+            return send(h, EM_SETSEL, 0, -1).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
+        }
+        el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() })
+    }
+
+    fn rename(&mut self, w: &Window<El>, el: &El, name: &str) -> Option<Res<String>> {
+        let h = window_of(w.key);
+        if class(h) != "CabinetWClass" { return None; }
+        // In a list with columns the name is a cell of the file's row.
+        let mut x = el.e.clone()?;
+        for _ in 0..3 { unsafe { if x.CurrentControlType().ok()? == UIA_ListItemControlTypeId { return Some(crate::files::rename(h, &said(h), &x.CurrentName().ok()?.to_string(), name)); } x = self.step.walk.GetParentElement(&x).ok()?; } }
+        None
+    }
+
+    fn insert_text(&mut self, w: &Window<El>, text: &str) -> bool {
+        let h = window_of(w.key);
+        let to = gui(h).hwndFocus;
+        if !to.is_invalid() && edits(to) && style(to).0 & ES_READONLY as u32 == 0 {
+            // A single line ends the typing with a key press the app may be waiting for.
+            if text.contains('\n') && style(to).0 & ES_MULTILINE as u32 == 0 { return false; }
+            let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+            return send(to, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
+        }
+        let Some(el) = self.focus.get(&app_pid(h)).cloned() else { return false };
+        self.splice(&el, text) == Some(true)
+    }
+
+    fn select_text(&mut self, el: &El, start: usize, len: usize) -> bool {
+        if let Some(h) = el.hwnd().filter(|h| edits(*h)) {
+            let (a, b) = self.units(el, h, start, len);
+            return send(h, EM_SETSEL, a, b as isize).is_some();
+        }
+        let pick = || unsafe {
+            let r = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange().ok()?;
+            r.MoveEndpointByRange(TextPatternRangeEndpoint_End, &r, TextPatternRangeEndpoint_Start).ok()?;
+            if start > 0 { r.Move(TextUnit_Character, start as i32).ok()?; }
+            r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, len as i32).ok()?;
+            r.Select().ok()
+        };
+        pick().is_some()
+    }
+
+    fn replace(&mut self, el: &El, start: usize, len: usize, text: &str) -> bool {
+        let Some(h) = el.hwnd().filter(|h| edits(*h) && style(*h).0 & ES_READONLY as u32 == 0) else { return false };
+        let (a, b) = self.units(el, h, start, len);
+        let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        send(h, EM_SETSEL, a, b as isize).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some()
+    }
+
+    fn checked(&mut self, el: &El) -> Option<bool> {
+        if let Some(h) = el.plain() { return send(h, BM_GETCHECK, 0, 0).map(|v| v == 1); }
+        unsafe {
+            if let Some(s) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId).and_then(|p| p.CurrentToggleState().ok()) { return Some(s == ToggleState_On); }
+            el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentIsSelected().ok()).map(|b| b.as_bool())
+        }
+    }
+
+    fn number(&mut self, el: &El) -> Option<(f64, f64, f64)> {
+        if let Some(h) = el.trackbar() { return track(h); }
+        let p = el.pattern::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)?;
+        unsafe { Some((p.CurrentValue().ok()?, p.CurrentMinimum().ok()?, p.CurrentMaximum().ok()?)).filter(|v| v.2 > v.1) }
+    }
+    fn set_number(&mut self, el: &El, v: f64) -> bool {
+        if let Some(h) = el.trackbar() {
+            let across = if style(h).0 & 2 != 0 { WM_VSCROLL } else { WM_HSCROLL };
+            let n = v.round() as i32 as usize;
+            // Moved, then its window is told as if the user had let go of the knob there.
+            return send(h, TBM_SETPOS, 1, n as isize).is_some() && unsafe { GetParent(h) }.is_ok_and(|p| send(p, across, 4 | (n & 0xffff) << 16, h.0 as isize).is_some() && send(p, across, 8, h.0 as isize).is_some());
+        }
+        el.pattern::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId).is_some_and(|p| unsafe { p.SetValue(v).is_ok() })
+    }
+
+    fn choose(&mut self, w: &Window<El>, el: &El, option: &str) -> Res<()> {
+        let q = option.to_lowercase();
+        if let Some(h) = el.hwnd().filter(|h| class(*h).to_lowercase().contains("combobox")) {
+            // A standard drop-down is set directly, then its window is told as if the user had picked.
+            let n = send(h, CB_GETCOUNT, 0, 0).unwrap_or(0).clamp(0, 5000);
+            let all: Vec<String> = (0..n).map(|i| { let len = send(h, CB_GETLBTEXTLEN, i as usize, 0).unwrap_or(0).max(0) as usize; let mut b = vec![0u16; len + 2]; send(h, CB_GETLBTEXT, i as usize, b.as_mut_ptr() as isize); String::from_utf16_lossy(&b[..len]) }).collect();
+            let exact = all.iter().position(|o| o.to_lowercase() == q);
+            // One that can be typed in takes any text: "red" is not "dark red" there.
+            if exact.is_none() { if let Some(done) = self.type_into_combo(w, el, option) { return done; } }
+            if !all.is_empty() {
+                let i = exact.or_else(|| all.iter().position(|o| o.to_lowercase().contains(&q))).ok_or_else(|| format!("no option \"{option}\"; have: {}", all.join(", ")))?;
+                send(h, CB_SETCURSEL, i, 0);
+                unsafe { if let Ok(parent) = GetParent(h) { let id = GetDlgCtrlID(h) as usize & 0xffff; for what in [CBN_SELENDOK, CBN_SELCHANGE] { post(parent, WM_COMMAND, id | (what as usize) << 16, h.0 as isize)?; } } }
+                return Ok(());
+            }
+        } else if let Some(done) = self.type_into_combo(w, el, option) { return done; }
+        let x = el.e.clone().ok_or("this drop-down has no list")?;
+        let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
+        let opened = list.as_ref().is_some_and(|p| unsafe { p.Expand().is_ok() }) || self.press(el)?;
+        if !opened { let at = self.rect(el).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
+        let app = AppInfo { name: String::new(), id: String::new(), pid: app_pid(window_of(w.key)), front: false };
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let mut all = self.options(&x);
+            for p in self.windows(&app)?.iter().filter(|p| p.popup) { if let Some(e) = self.element(window_of(p.key)).and_then(|e| e.e) { all.extend(self.options(&e)); } }
+            if let Some(i) = all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q))) {
+                let done = self.select(&all[i].0) || self.press(&all[i].0)?;
+                if let Some(p) = &list { unsafe { let _ = p.Collapse(); } }
+                if done { return Ok(()); }
+                let at = self.rect(&all[i].0).ok_or("the option has no place on screen")?.center();
+                return self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default());
+            }
+            if Instant::now() > end { if let Some(p) = &list { unsafe { let _ = p.Collapse(); } } return Err(format!("no option \"{option}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))); }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    fn scroll_to(&mut self, el: &El, fraction: f64) -> bool {
+        unsafe {
+            // The thing itself, or the nearest thing around it that scrolls, or the first one in it.
+            let Some(mut x) = el.e.clone().or_else(|| self.element(el.plain()?).and_then(|e| e.e)) else { return false };
+            let scroll = |x: &IUIAutomationElement| x.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId).ok().filter(|p| p.CurrentVerticallyScrollable().is_ok_and(|b| b.as_bool()));
+            let set = |p: IUIAutomationScrollPattern| p.SetScrollPercent(UIA_ScrollPatternNoScroll, fraction * 100.0).is_ok();
+            if let Some(p) = scroll(&x) { return set(p); }
+            if el.e.is_none() {
+                let inside = self.uia.CreatePropertyCondition(UIA_ScrollVerticallyScrollablePropertyId, &VARIANT::from(true)).and_then(|c| x.FindFirst(TreeScope_Descendants, &c));
+                return inside.ok().and_then(|x| scroll(&x)).is_some_and(set);
+            }
+            let Ok(walk) = self.uia.ControlViewWalker() else { return false };
+            for _ in 0..30 { let Ok(p) = walk.GetParentElement(&x) else { return false }; if let Some(p) = scroll(&p) { return set(p); } x = p; }
+            false
+        }
+    }
+
+    fn begin_input(&mut self, w: &Window<El>) -> Res<()> {
+        let h = window_of(w.key);
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() { return Err("that window is gone".into()); }
+            // A minimized window draws nothing and takes no clicks: open it behind all others.
+            if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_SHOWNOACTIVATE); let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); std::thread::sleep(Duration::from_millis(80)); }
+        }
+        Ok(())
+    }
+    fn end_input(&mut self) {}
+
+    fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> {
+        let top = window_of(w.key);
+        self.focus.remove(&app_pid(top));
+        if self.real(w) { return with_real_keys(mods, || self.real_mouse(at, what)); }
+        let (h, p) = self.under(top, at);
+        let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
+        let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
+        with_keys(h, mods, || {
+            // Apps look at where the mouse came from.
+            post(h, WM_MOUSEMOVE, held, pack(p))?;
+            match what {
+                Mouse::Move => {}
+                Mouse::Click { right, count } => {
+                    let (down, up, again, bit) = if right { (WM_RBUTTONDOWN, WM_RBUTTONUP, WM_RBUTTONDBLCLK, 2) } else { (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, 1) };
+                    let doubles = unsafe { GetClassLongW(h, GCL_STYLE) } & CS_DBLCLKS.0 != 0;
+                    for i in 0..count { post(h, if i % 2 == 1 && doubles { again } else { down }, held | bit, pack(p))?; post(h, up, held, pack(p))?; }
+                }
+                Mouse::Scroll { dx, dy } => {
+                    let screen = pack(POINT { x: at.x.round() as i32, y: at.y.round() as i32 });
+                    // The amount is 16 bits: long ways go in several turns.
+                    for (m, mut n) in [(WM_MOUSEWHEEL, dy), (WM_MOUSEHWHEEL, -dx)] { while n != 0 { let now = n.clamp(-200, 200); n -= now; post(h, m, held | ((now * 120) as i16 as u16 as usize) << 16, screen)?; } }
+                }
+                Mouse::Drag { to } => {
+                    post(h, WM_LBUTTONDOWN, held | 1, pack(p))?;
+                    for i in 1..=12 {
+                        std::thread::sleep(Duration::from_millis(8));
+                        let t = i as f64 / 12.0;
+                        // What has caught the mouse gets the rest of the movement.
+                        let c = gui(top).hwndCapture;
+                        let to_h = if c.is_invalid() { h } else { c };
+                        let mut q = POINT { x: (at.x + (to.x - at.x) * t).round() as i32, y: (at.y + (to.y - at.y) * t).round() as i32 };
+                        unsafe { let _ = ScreenToClient(to_h, &mut q); }
+                        post(to_h, WM_MOUSEMOVE, held | 1, pack(q))?;
+                        if i == 12 { post(to_h, WM_LBUTTONUP, held, pack(q))?; }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn key(&mut self, w: &Window<El>, key: &str, mut mods: Mods) -> Res<()> {
+        let (vk, shift, extended) = virtual_key(key).ok_or_else(|| format!("unknown key {key}"))?;
+        mods.shift |= shift;
+        if self.real(w) { return with_real_keys(mods, || { strike(vk, extended, true); strike(vk, extended, false); Ok(()) }); }
+        if mods.meta { return Err("keys with Windows go to the system, not to an app: use foreground".into()); }
+        let h = self.keys_go_to(window_of(w.key));
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as isize;
+        let alt = mods.alt && !mods.ctrl;
+        let base = 1 | scan << 16 | if extended { 1 << 24 } else { 0 } | if alt { 1 << 29 } else { 0 };
+        let (down, up) = if alt { (WM_SYSKEYDOWN, WM_SYSKEYUP) } else { (WM_KEYDOWN, WM_KEYUP) };
+        with_keys(h, mods, || { post(h, down, vk as usize, base)?; post(h, up, vk as usize, base | 1 << 30 | 1 << 31) })
+    }
+
+    fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> {
+        let h = window_of(w.key);
+        if self.real(w) {
+            let one = |u: u16, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | flags, time: 0, dwExtraInfo: 0 } } };
+            for c in text.chars() {
+                match c { '\n' => { strike(VK_RETURN.0, false, true); strike(VK_RETURN.0, false, false); } '\t' => { strike(VK_TAB.0, false, true); strike(VK_TAB.0, false, false); }
+                    c => { let mut b = [0u16; 2]; let all: Vec<INPUT> = c.encode_utf16(&mut b).iter().flat_map(|u| [one(*u, KEYBD_EVENT_FLAGS(0)), one(*u, KEYEVENTF_KEYUP)]).collect(); unsafe { SendInput(&all, std::mem::size_of::<INPUT>() as i32); } } }
+            }
+            return Ok(());
+        }
+        let to = self.keys_go_to(h);
+        for c in text.chars() {
+            match c { '\n' => self.key(w, "return", Mods::default())?, '\t' => self.key(w, "tab", Mods::default())?, c => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { post(to, WM_CHAR, *u as usize, 1)?; } } }
+        }
+        Ok(())
+    }
+
+    fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
+    fn front(&mut self) -> Option<u64> { Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).map(key_of) }
+    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
+    fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
+    fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool {
+        let (p, s) = (at.unwrap_or_default(), size.unwrap_or_default());
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | if at.is_none() { SWP_NOMOVE } else { SET_WINDOW_POS_FLAGS(0) } | if size.is_none() { SWP_NOSIZE } else { SET_WINDOW_POS_FLAGS(0) };
+        unsafe { SetWindowPos(window_of(w.key), None, p.x as i32, p.y as i32, s.x as i32, s.y as i32, flags).is_ok() }
+    }
+
+    fn capture(&mut self, w: Option<&Window<El>>) -> Res<Picture> {
+        let Some(w) = w else {
+            let r = unsafe { Rect { x: GetSystemMetrics(SM_XVIRTUALSCREEN) as f64, y: GetSystemMetrics(SM_YVIRTUALSCREEN) as f64, w: GetSystemMetrics(SM_CXVIRTUALSCREEN) as f64, h: GetSystemMetrics(SM_CYVIRTUALSCREEN) as f64 } };
+            return photo(None, r);
+        };
+        let h = window_of(w.key);
+        if unsafe { IsIconic(h).as_bool() } { self.begin_input(w)?; }
+        let mut p = window_photo(h)?;
+        // With the app's open menus on it, as a person would see it.
+        let pid = app_pid(h);
+        for t in tops().iter().rev().filter(|t| t.popup && t.pid == pid && t.h != h) { if let Ok(m) = window_photo(t.h) { p.paste(&m); } }
+        Ok(p)
+    }
+
+    fn origin(&mut self, key: u64) -> Option<Point> { let h = window_of(key); unsafe { IsWindow(Some(h)).as_bool() }.then(|| { let r = frame(h); Point { x: r.x, y: r.y } }) }
+
+    fn read_picture(&mut self, p: &Picture) -> Res<Vec<(String, Rect)>> { e(recognize(p), "reading text from the picture failed (is a language with text recognition installed?)") }
+
+    fn quiet(&mut self, app: &AppInfo, ms: u64) { settle(app.pid, ms); }
+
+    fn enter(&mut self, app: &AppInfo, ms: u64) -> bool {
+        let Some(turn) = Turn::take(&app.pid.to_string(), ms) else { return false };
+        self.turn = Some(turn);
+        self.guard.arm(app.pid, "", Duration::from_secs(30));
+        true
+    }
+    /// A busy app can open the window that was asked for, and put it in front, well after the act is over.
+    fn leave(&mut self) { self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
+}
+
+// ---- keys
+
+/// Run `f` while the app believes these keys are held down. Only the app: the real keyboard is not touched.
+fn with_keys(h: HWND, m: Mods, f: impl FnOnce() -> Res<()>) -> Res<()> {
+    if m == Mods::default() { return f(); }
+    unsafe {
+        let (me, (there, pid)) = (GetCurrentThreadId(), thread(h));
+        if !AttachThreadInput(me, there, true).as_bool() { return Err("this app does not accept keys with Ctrl, Alt or Shift in the background: use foreground".into()); }
+        let mut was = [0u8; 256];
+        let _ = GetKeyboardState(&mut was);
+        let mut now = was;
+        for (on, keys) in [(m.ctrl, [VK_CONTROL, VK_LCONTROL]), (m.shift, [VK_SHIFT, VK_LSHIFT]), (m.alt, [VK_MENU, VK_LMENU])] { for k in keys { now[k.0 as usize] = if on { 0x80 } else { 0 }; } }
+        let _ = SetKeyboardState(&now);
+        let r = f();
+        // The app looks at the held keys when it gets to the message, so wait until it has.
+        std::thread::sleep(Duration::from_millis(5));
+        send(h, WM_NULL, 0, 0);
+        settle(pid, 250);
+        let _ = SetKeyboardState(&was);
+        let _ = AttachThreadInput(me, there, false);
+        r
+    }
+}
+
+fn strike(vk: u16, extended: bool, down: bool) {
+    let flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP } | if extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    unsafe { SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }], std::mem::size_of::<INPUT>() as i32); }
+}
+fn with_real_keys(m: Mods, f: impl FnOnce() -> Res<()>) -> Res<()> {
+    let held: Vec<u16> = [(m.ctrl, VK_CONTROL), (m.alt, VK_MENU), (m.shift, VK_SHIFT), (m.meta, VK_LWIN)].iter().filter(|k| k.0).map(|k| k.1 .0).collect();
+    for k in &held { strike(*k, false, true); }
+    let r = f();
+    for k in held.iter().rev() { strike(*k, false, false); }
+    r
+}
+
+/// The key for a name or character: its number, whether it needs Shift, and whether it is one of the "extended" keys.
+fn virtual_key(k: &str) -> Option<(u16, bool, bool)> {
+    let mut chars = k.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        let v = unsafe { VkKeyScanW(*c.encode_utf16(&mut [0; 2]).first()?) };
+        return (v != -1).then_some(((v & 0xff) as u16, v >> 8 & 1 == 1, false));
+    }
+    if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u16>().ok()).filter(|n| (1..=24).contains(n)) { return Some((0x6f + n, false, false)); }
+    let (v, extended) = match k {
+        "return" | "enter" => (VK_RETURN, false), "tab" => (VK_TAB, false), "space" => (VK_SPACE, false), "escape" | "esc" => (VK_ESCAPE, false), "delete" | "backspace" => (VK_BACK, false), "forwarddelete" | "del" => (VK_DELETE, true),
+        "home" => (VK_HOME, true), "end" => (VK_END, true), "left" => (VK_LEFT, true), "right" => (VK_RIGHT, true), "up" => (VK_UP, true), "down" => (VK_DOWN, true), "pageup" => (VK_PRIOR, true), "pagedown" => (VK_NEXT, true),
+        "insert" => (VK_INSERT, true), "menu" => (VK_APPS, true), _ => return None,
+    };
+    Some((v.0, false, extended))
+}
+
+// ---- pictures
+
+fn window_photo(h: HWND) -> Res<Picture> {
+    let mut r = RECT::default();
+    e(unsafe { GetWindowRect(h, &mut r) }, "that window is gone")?;
+    let p = photo(Some(h), rect(r))?;
+    // Cut off the invisible border.
+    let f = frame(h);
+    let (dx, dy) = ((f.x - p.origin.x).max(0.0) as usize, (f.y - p.origin.y).max(0.0) as usize);
+    let (w, hh) = ((f.w as usize).min(p.w.saturating_sub(dx)), (f.h as usize).min(p.h.saturating_sub(dy)));
+    if (w, hh) == (p.w, p.h) || w == 0 || hh == 0 { return Ok(p); }
+    let mut out = Picture { w, h: hh, rgb: vec![0; w * hh * 3], origin: Point { x: p.origin.x + dx as f64, y: p.origin.y + dy as f64 } };
+    out.paste(&p);
+    Ok(out)
+}
+
+/// A window drawn by its app into our memory (so covered ones work too), or a part of the screen.
+fn photo(h: Option<HWND>, r: Rect) -> Res<Picture> {
+    unsafe {
+        let (w, hh) = (r.w as i32, r.h as i32);
+        if w <= 0 || hh <= 0 { return Err("nothing to take a picture of".into()); }
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let made = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0);
+        let out = match made {
+            Ok(b) => {
+                let old = SelectObject(dc, b.into());
+                let ok = match h {
+                    Some(h) => PrintWindow(h, dc, PRINT_WINDOW_FLAGS(2)).as_bool() || PrintWindow(h, dc, PRINT_WINDOW_FLAGS(0)).as_bool(),
+                    None => BitBlt(dc, 0, 0, w, hh, Some(screen), r.x as i32, r.y as i32, SRCCOPY).is_ok(),
+                };
+                let _ = GdiFlush();
+                let rgb = std::slice::from_raw_parts(bits as *const u8, (w * hh * 4) as usize).chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+                SelectObject(dc, old);
+                let _ = DeleteObject(b.into());
+                if ok { Ok(Picture { w: w as usize, h: hh as usize, rgb, origin: Point { x: r.x, y: r.y } }) } else { Err("this window cannot be photographed".into()) }
+            }
+            Err(x) => Err(x.message()),
+        };
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        out
+    }
+}
+
+/// Text recognition that comes with Windows.
+fn recognize(p: &Picture) -> windows::core::Result<Vec<(String, Rect)>> {
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+    let bgra: Vec<u8> = p.rgb.chunks_exact(3).flat_map(|c| [c[2], c[1], c[0], 255]).collect();
+    let writer = DataWriter::new()?;
+    writer.WriteBytes(&bgra)?;
+    let picture = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, p.w as i32, p.h as i32)?;
+    let mut out = vec![];
+    for line in engine.RecognizeAsync(&picture)?.join()?.Lines()? {
+        let mut r: Option<Rect> = None;
+        for word in line.Words()? {
+            let b = word.BoundingRect()?;
+            let b = Rect { x: b.X as f64, y: b.Y as f64, w: b.Width as f64, h: b.Height as f64 };
+            r = Some(match r { None => b, Some(a) => { let (x, y) = (a.x.min(b.x), a.y.min(b.y)); Rect { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y } } });
+        }
+        if let Some(r) = r { out.push((line.Text()?.to_string(), r)); }
+    }
+    Ok(out)
+}
+
+/// Every app in the Start menu: its name, and what starts it.
+fn start_menu() -> Vec<(String, String)> {
+    unsafe {
+        let name = wide("shell:AppsFolder");
+        let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(name.as_ptr()), None) else { return vec![] };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return vec![] };
+        let text = |i: &IShellItem, k| i.GetDisplayName(k).map(|p| { let s = p.to_string().unwrap_or_default(); CoTaskMemFree(Some(p.0 as *const _)); s }).unwrap_or_default();
+        let mut out = vec![];
+        loop {
+            let mut one = [None];
+            if items.Next(&mut one, None).is_err() { break; }
+            let Some(i) = one[0].take() else { break };
+            out.push((text(&i, SIGDN_NORMALDISPLAY), text(&i, SIGDN_PARENTRELATIVEPARSING)));
+        }
+        out
+    }
+}

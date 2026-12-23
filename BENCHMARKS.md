@@ -1,4 +1,113 @@
-# Benchmarks — coreuse vs agent-desktop (aside historical)
+# Benchmarks
+
+## cu-core 3.1: the final build (2026-12-23)
+
+After an independent review made cu-core stricter (it refuses steps it does not understand, does not guess between two buttons of
+one name, and says so when a field did not take the text), all 33 tasks were run once more, to see whether small models cope:
+
+| | first 13 | 12 harder | 8 written last | time | calls | tokens read |
+|---|---|---|---|---|---|---|
+| **Haiku** | **12/13** | **12/12** | **8/8** | **12.1 s** | **5.4** | **61k** |
+| **Luna** | **12/13** | **12/12** | **7/8** | **16.1 s** | **3.6** | **110k** |
+
+They cope, at the speed of the build before it. The misses: Dictionary found no dictionary entry on this Mac that day, and both
+models answered from what they know. The script only looks at the answer and calls that a pass; it is counted as a miss here, and
+the same may be hidden in the earlier runs of that one task. Luna once said what it was about to do and stopped. The slowest task
+is moving files in Finder (69 s and 55 s): the models drag them instead of copying and moving, and took from 12 to 137 s in
+earlier runs.
+
+## cu-core 3.1: tasks it was not made for (2026-12-23)
+
+The thirteen tasks below had been used to improve cu-core, so more were written. Same Mac, same models, same scoring by what is
+on disk or on the page afterwards. Averages are per task and include the model's own time.
+
+**Eight tasks written last** (`bench/models/third.py`: copy a file, delete a line, convert a picture, a sum, a board with cards,
+a filtered table, a settings page, a form that says no first). The first row is the honest one for "never seen before":
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku, first contact | 6/8 | 24.5 s | 9.9 | 126k |
+| Luna, first contact | 6/8 | 16.8 s | 3.6 | 103k |
+| **Haiku, after the fixes** (two runs) | **16/16** | **13.6 s** | **5.4** | **50k** |
+| **Luna, after the fixes** (two runs) | **15/16** | **15.7 s** | **3.1** | **92k** |
+
+**Twelve harder tasks** (`bench/models/second.py`: a long PDF, Activity Monitor, Font Book, Disk Utility, moving and zipping files,
+replacing, bold, PDF export, a booking wizard, paged invoices, a rich editor), one run each:
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku, first contact | 11/12 | 19.1 s | 9.1 | 95k |
+| Luna, first contact | 7/12 | 24.9 s | 6.2 | 167k |
+| Haiku, morning | 10/12 | 22.1 s | 9.0 | 138k |
+| Luna, morning | 9/12 | 15.1 s | 3.8 | 112k |
+| **Haiku, 3.1** | **12/12** | **12.2 s** | **5.8** | **50k** |
+| **Luna, 3.1** | **12/12** | **14.9 s** | **3.4** | **104k** |
+
+The one miss at the end: Luna wrote what it was about to do and stopped. The scores after the fixes are on tasks the fixes came
+from, so they show that the faults are gone, not how an unknown task will go; for that take the first contact. What went wrong and
+is fixed: menus of an app behind read as greyed out; a full path only worked in panels labelled "Save As:"; cards on web pages
+could not be carried; opening a folder was reported as an error; `⏎` was not understood; a drag that moved nothing passed as done.
+One of Luna's morning runs was first counted wrong by the test and is counted right here (the raw file still says 8). In between,
+at midday, the same tasks gave 22/24 and 29/32. The invoice task only looked at the last reminder that was sent; it now wants
+exactly one. The final build is above.
+
+## cu-core 3: whole tasks by real models (2026-12-22)
+
+Mac mini M4, macOS 26.6.2, other work running. Models: Claude Haiku 5.5 at medium effort and GPT-6 Luna, chosen because small
+models show a tool's faults first. Each got a task in plain words and only the cu tools. Scoring looks at the file, the page or
+the app afterwards; tasks that ask something (a sum, a definition, a setting) are scored by the answer. Averages are per task and include the model's own time.
+
+**Before and after, macOS** (13 tasks, one run each):
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| cu-core 2, Haiku | 6/13 | 79.1 s | 29.0 | 488k |
+| **cu-core 3, Haiku** | **13/13** | **16.7 s** | **6.2** | **67k** |
+| cu-core 2, Luna | 4/13 | 28.8 s | 7.6 | 218k |
+| **cu-core 3, Luna** | **12/13** | **14.6 s** | **3.1** | **101k** |
+
+**The last build, macOS** (same tasks, three runs each):
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku | 38/39 | 10.6 s | 4.1 | 38k |
+| Luna | 37/39 | 14.0 s | 3.2 | 96k |
+
+The three misses: Luna twice typed `renamed.txt` over the part before the extension in Finder and got `renamed.txt.txt`, which it
+reported. `set` on a file now renames it properly in one step, but in three more runs Luna kept to its habit and missed each time.
+Haiku once got no definition out of Dictionary. After these runs only that rename step was added.
+
+**Against Codex's own computer use, macOS** (the same 13 tasks, one run each, later the same day, in one session; every model
+worked through its tasks in a single conversation, so the times cannot be compared with the tables above):
+
+| | passed | time | calls |
+|---|---|---|---|
+| Luna, Codex computer use | 12/13 | 24.9 s | |
+| Luna, cu-core 3 | 11/13 | 15.2 s | 3.1 |
+| **Luna, cu-core 3.1** | **12/13** | **13.5 s** | **2.4** |
+| Haiku, cu-core 2 | 3/13 | 28.2 s | 9.0 |
+| Haiku, cu-core 3 | 13/13 | 8.3 s | 2.9 |
+| **Haiku, cu-core 3.1** | **13/13** | **7.6 s** | **2.7** |
+
+What went wrong: with Codex computer use, Luna sent the web form without its gift wrap tick and called it done. With cu-core 3 it
+missed a rename in Finder, and its web task did not count for the tool (the test browser had been closed). With 3.1 it gave up on
+System Settings, which was not running, because the error did not say to open it; the error now does. An earlier 3.1 build scored
+11/13 with Luna: "×" was not found on a Calculator button called Multiply, which was then fixed, and a wrong spot on the canvas.
+Haiku's row is the first 3.1 build. The web task of Codex computer use was run again on its own, after two attempts that failed
+because of the test setup and not the tool. The raw records of this table were not kept, so unlike the others it cannot be recounted.
+
+**Linux** (6 tasks, one run each: Mousepad, Galculator, Firefox, Chromium, and one across three apps):
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku | 6/6 | 6.5 s | 4.2 | 34k |
+| Luna | 6/6 | 12.2 s | 2.8 | 85k |
+
+Not compared: Cua Driver and Browse in their current versions.
+One run per task is little: the first table shows a large difference, not an exact one. Raw results:
+[`bench/models/results/`](bench/models/results/). Again: `bench/models/run.py` (macOS), `bench/models/linux.py`.
+
+## Older: coreuse vs agent-desktop (December 2026, before cu-core 3)
 
 Generated from the committed result files by [`bench/make_benchmarks.py`](bench/make_benchmarks.py).
 Primary evidence: **fresh Mac Mini run, 2026-12-09** ([`verify-fresh-mini/`](verify-fresh-mini/)) —
