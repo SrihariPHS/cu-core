@@ -18,12 +18,13 @@ final class Model: ObservableObject {
     @Published var sheetText = "" { didSet { save() } }
     var canvas: [[String: Any]] = [] { didSet { save() } }
     var row = -1 { didSet { save() } }
+    var rows: [Int] = [] { didSet { save() } }
     var rowDouble = -1 { didSet { save() } }
     var activations = 0 { didSet { save() } }
     var wheel = 0.0 { didSet { save() } }
     func save() {
         let d: [String: Any] = ["name": name, "search": search, "notes": notes, "agree": agree, "size": size, "volume": volume, "count": count,
-                                "status": status, "sheet": sheet, "sheetText": sheetText, "canvas": canvas, "row": row, "rowDouble": rowDouble,
+                                "status": status, "sheet": sheet, "sheetText": sheetText, "canvas": canvas, "row": row, "rows": rows, "rowDouble": rowDouble,
                                 "activations": activations, "wheel": wheel]
         try? JSONSerialization.data(withJSONObject: d).write(to: URL(fileURLWithPath: logPath), options: .atomic)
     }
@@ -60,14 +61,14 @@ final class TableSource: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row: Int) -> NSView? {
         let f = NSTextField(labelWithString: c?.identifier.rawValue == "a" ? "Item \(row + 1)" : "\(row * 7 % 1000)"); return f
     }
-    func tableViewSelectionDidChange(_ n: Notification) { model.row = (n.object as! NSTableView).selectedRow + 1 }
+    func tableViewSelectionDidChange(_ n: Notification) { let t = n.object as! NSTableView; model.row = t.selectedRow + 1; model.rows = t.selectedRowIndexes.map { $0 + 1 } }
     @objc func dbl(_ t: NSTableView) { model.rowDouble = t.clickedRow + 1 }
 }
 let source = TableSource()
 struct BigTable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let t = NSTableView(); for (id, title) in [("a", "Name"), ("b", "Value")] { let c = NSTableColumn(identifier: .init(id)); c.title = title; c.width = 120; t.addTableColumn(c) }
-        t.dataSource = source; t.delegate = source; t.target = source; t.doubleAction = #selector(TableSource.dbl(_:))
+        t.allowsMultipleSelection = true; t.dataSource = source; t.delegate = source; t.target = source; t.doubleAction = #selector(TableSource.dbl(_:))
         let s = NSScrollView(); s.documentView = t; s.hasVerticalScroller = true; return s
     }
     func updateNSView(_ v: NSScrollView, context: Context) {}
@@ -96,7 +97,7 @@ struct Main: View {
             VStack { Canvas().frame(width: 320, height: 200); BigTable().frame(width: 320, height: 220) }
         }.padding(16)
         .sheet(isPresented: $m.sheet) {
-            VStack { TextField("Sheet field", text: $m.sheetText); Button("Confirm Sheet") { m.status = "Confirmed \(m.sheetText)"; m.sheet = false } }.padding(30).frame(width: 300)
+            VStack { TextField("Sheet field", text: $m.sheetText); Button("Confirm Sheet") { m.status = "Confirmed \(m.sheetText)"; m.sheet = false }.keyboardShortcut(.defaultAction) }.padding(30).frame(width: 300)
         }
     }
 }

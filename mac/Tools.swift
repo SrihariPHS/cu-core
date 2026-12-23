@@ -14,6 +14,7 @@ struct Reply {
 func state(_ args: [String: Any]) throws -> Reply {
     let app = try appFor(args)
     let pid = app.processIdentifier
+    Session.current.host?.pid = pid
     guard AXIsProcessTrusted() else {
         throw CUError("cu-core has no Accessibility permission: System Settings > Privacy & Security > Accessibility > enable CuCore")
     }
@@ -102,7 +103,8 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
     case .set(let r, let v): return "set \(name(r)) to \"\(clip("\(v)", 40))\""
     case .type(let s, _): return "type \"\(clip(s, 40))\""
     case .key(let k, let n): return "key \(k)" + (n > 1 ? " x\(n)" : "")
-    case .replace(let r, _, _): return "replace in " + name(r)
+    case .replace(let r, _, _, _): return "replace in " + name(r)
+    case .select(let r, let f): return "select " + (f.map { "\"\(clip($0, 40))\" in " } ?? "") + name(r)
     case .menu(let m): return "menu " + m
     case .scroll: return "scroll"
     case .scrollTo(let r): return "scroll to " + name(r)
@@ -130,10 +132,13 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     let run = Act(app, before: before)
     var done: [String] = []
     var failure = ""
+    let host = Session.current.host
+    host?.of = steps.count; host?.pid = first
     for (i, step) in steps.enumerated() {
         let began = CACurrentMediaTime()
         defer { if tracing { fputs("\(Int((CACurrentMediaTime() - began) * 1000)) ms  \(describe(step, memory(run.app.processIdentifier)))\n", stderr) } }
-        do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))) } catch {
+        do { try run.run(step); done.append(describe(step, memory(run.app.processIdentifier))); host?.ran = done.count } catch {
+            if let stop = error as? NeedsYes { host?.held = (i + 1, stop.label) }
             let left = steps.count - i - 1
             failure = "step \(i + 1) (\(describe(step, memory(run.app.processIdentifier)))) failed: \(error)" + (left > 0 ? "\n\(left) later step\(left == 1 ? "" : "s") not run" : "") + "\n"
             break
@@ -143,6 +148,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if (args["return_state"] as? Bool) == false { if failure.isEmpty { return Reply(text: "ok") } else { throw CUError(failure) } }
 
     let pid = run.app.processIdentifier
+    host?.pid = pid
     var out = failure
     if done.count > 6 { out += "did: \(done.count) steps (\(done.prefix(2).joined(separator: "; ")); ... \(done.last!))\n" }
     else if !done.isEmpty { out += "did: " + done.joined(separator: "; ") + "\n" }

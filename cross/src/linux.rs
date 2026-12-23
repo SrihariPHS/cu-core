@@ -418,6 +418,17 @@ impl Platform for Linux {
         text.is_empty() || self.ask(e.call(EDITABLE, "InsertText", vec![Arg::I(a), Arg::S(text.into()), Arg::I(n as i32)])).is_some()
     }
 
+    fn select_text(&mut self, e: &El, start: usize, len: usize) -> bool {
+        let (a, b) = (start as i32, (start + len) as i32);
+        self.all_selected = false;
+        // The first call changes a selection there already is, the second makes one.
+        let _ = self.ask(e.call(TEXT, "SetSelection", vec![Arg::I(0), Arg::I(a), Arg::I(b)]));
+        let there = |x: &mut Self| x.ask(e.call(TEXT, "GetSelection", vec![Arg::I(0)])).is_some_and(|v| (v.at(0).int(), v.at(1).int()) == (a as i64, b as i64));
+        if there(self) { return true; }
+        let _ = self.ask(e.call(TEXT, "AddSelection", vec![Arg::I(a), Arg::I(b)]));
+        there(self)
+    }
+
     fn checked(&mut self, e: &El) -> Option<bool> { let s = self.states(e); if s.0 == 0 { None } else { Some(s.has(state::CHECKED) || s.has(state::PRESSED)) } }
 
     fn number(&mut self, e: &El) -> Option<(f64, f64, f64)> {

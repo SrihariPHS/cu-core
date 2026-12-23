@@ -37,6 +37,15 @@ fn wants_caption(role: &str) -> bool { matches!(role, "PopUpButton" | "MenuButto
 
 pub fn holds_control<E>(nodes: &[Node<E>]) -> bool { nodes.iter().any(|n| is_control(n.role) || holds_control(&n.children)) }
 
+/// Names in order, each once: an app can have dozens of windows with the same title.
+pub fn tally(names: &[String]) -> String {
+    const MOST: usize = 20;
+    let mut order: Vec<(&String, usize)> = Vec::new();
+    for n in names { match order.iter_mut().find(|o| o.0 == n) { Some(o) => o.1 += 1, None => order.push((n, 1)) } }
+    let more = if order.len() > MOST { format!(" and {} more (all:true lists them)", order.len() - MOST) } else { String::new() };
+    order.iter().take(MOST).map(|(n, c)| if *c > 1 { format!("{n} ×{c}") } else { n.to_string() }).collect::<Vec<_>>().join(", ") + &more
+}
+
 pub fn clip(s: &str, n: usize) -> String {
     let flat = s.replace('\n', "⏎");
     if flat.chars().count() > n { flat.chars().take(n).collect::<String>() + "…" } else { flat }

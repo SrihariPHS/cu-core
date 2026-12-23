@@ -82,7 +82,7 @@ Other MCP clients: run `cu mcp` as a stdio server.
 Steps take an id, a label, or `[x,y]` in the last screenshot:
 
 `click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
-`replace`+`find`+`with` · `menu:"Format > Bold"` · `scroll` `scroll_to` · `wait_for` `wait_gone` · `expect` `expect_gone` ·
+`replace`+`find`+`with` (+`all:true`) · `select`+`find` (words, to format or copy) · `menu:"Format > Bold"` · `scroll` `scroll_to` · `wait_for` `wait_gone` · `expect` `expect_gone` ·
 `window` `app` `move` `size` `focus` `quit`
 
 Works in native apps, browsers and Electron apps. Words drawn on a canvas are found by reading the picture.
@@ -98,6 +98,25 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
   apps they work at the same moment. An agent that dies frees everything it held.
 - **`cu --space`** (Linux) runs an agent, or any program, on a private virtual screen that nobody else sees:
   `claude mcp add cu -- cu --space mcp`.
+
+## Inside your own app
+
+A program that runs an agent can ask for two more things (macOS so far). They go next to the arguments, so the model neither
+sees nor controls them:
+
+```json
+{"method": "tools/call", "params": {"name": "act", "arguments": {"app": "Mail", "steps": ["..."]},
+ "_meta": {"cu": {"data": true, "frames": true, "stop_before": "^(send|delete|pay)"}}}}
+```
+
+- **`data`** adds `structuredContent` to the reply: the window, whether a dialog is open, what has the keys, and every element
+  with its id, role, label and value; with `frames` also its place on the screen. Nothing has to be read out of the text.
+- **`stop_before`** stops the batch before a button, menu command, drop-down option or shortcut whose name fits, however the
+  agent went about it: by id, by part of its name, by its spot, with Return, or in a dialog that opened half-way. The reply says
+  `needs_yes: {step, label}` and nothing was pressed. Send the rest without it once the user has said yes. It goes by names, so
+  it does not see what a button without one does, or a key an app handles itself, such as Return in a chat.
+
+`notifications/cancelled` stops a running act between two steps.
 
 ## As a test tool
 

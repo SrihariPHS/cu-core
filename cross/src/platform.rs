@@ -93,6 +93,8 @@ pub trait Platform {
     /// Give a file shown in the system's file manager a new name. None if this is not one.
     fn rename(&mut self, _w: &Window<Self::El>, _e: &Self::El, _name: &str) -> Option<Res<String>> { None }
     fn replace(&mut self, e: &Self::El, start: usize, len: usize, text: &str) -> bool;
+    /// Select part of a text, counted in characters. False if it cannot.
+    fn select_text(&mut self, e: &Self::El, start: usize, len: usize) -> bool;
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
     /// Value, lowest, highest.
     fn number(&mut self, e: &Self::El) -> Option<(f64, f64, f64)>;

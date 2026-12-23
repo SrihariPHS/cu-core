@@ -52,12 +52,26 @@ func runningApp(_ query: String) -> NSRunningApplication? {
     let apps = liveApps()
     let q = query.lowercased()
     let path = query.hasPrefix("/") ? URL(fileURLWithPath: query).resolvingSymlinksInPath().path : nil
-    let found = path != nil ? apps.first { $0.bundleURL?.resolvingSymlinksInPath().path == path } : apps.first { $0.bundleIdentifier?.lowercased() == q }
-        ?? apps.first { ($0.localizedName ?? "").lowercased() == q }
-        ?? apps.first { $0.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() == q }  // "Visual Studio Code" -> Code
-        ?? apps.first { $0.activationPolicy == .regular && ($0.localizedName ?? "").lowercased().contains(q) }
-    appCache[query] = found
-    return found
+    let ways: [(NSRunningApplication) -> Bool] = path != nil ? [{ $0.bundleURL?.resolvingSymlinksInPath().path == path }] : [
+        { $0.bundleIdentifier?.lowercased() == q }, { ($0.localizedName ?? "").lowercased() == q },
+        { $0.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() == q },  // "Visual Studio Code" -> Code
+        { $0.activationPolicy == .regular && ($0.localizedName ?? "").lowercased().contains(q) }]
+    guard let found = ways.lazy.map({ apps.filter($0) }).first(where: { !$0.isEmpty }) else { return nil }
+    let best = found.count == 1 ? found[0] : withWindows(found)
+    if let best { appCache[query] = best }  // without a window yet, look again next time
+    return best ?? found[0]
+}
+
+/// The same app can be running more than once, and a copy that some tool started may have no window at all.
+private func withWindows(_ apps: [NSRunningApplication]) -> NSRunningApplication? {
+    func owners(_ which: CGWindowListOption) -> Set<pid_t> {
+        let list = CGWindowListCopyWindowInfo([which, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return Set(list.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }.compactMap { $0[kCGWindowOwnerPID as String] as? pid_t })
+    }
+    let seen = owners(.optionOnScreenOnly)
+    if let app = apps.first(where: { seen.contains($0.processIdentifier) }) { return app }
+    let any = owners(.optionAll)
+    return apps.first { any.contains($0.processIdentifier) }
 }
 
 func appFor(_ args: [String: Any]) throws -> NSRunningApplication {

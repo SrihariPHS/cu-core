@@ -108,7 +108,7 @@ impl<P: Platform> Engine<P> {
         let (window, all) = self.window(app)?;
         let mut printer = Printer::new();
         let others: Vec<String> = all.iter().filter(|w| w.key != window.key && !w.popup && !w.title.is_empty()).map(|w| format!("\"{}\"", clip(&w.title, 40))).collect();
-        if !others.is_empty() && !everything { printer.note(format!("# other windows ({{window:\"title\"}} step switches): {}", others.join(", "))); }
+        if !others.is_empty() && !everything { printer.note(format!("# other windows ({{window:\"title\"}} step switches): {}", tally(&others))); }
         // The working window, then any open menu on top of it.
         for w in std::iter::once(&window).chain(all.iter().filter(|w| w.key != window.key && (w.popup || everything))) {
             printer.title = w.title.clone();
@@ -443,16 +443,39 @@ impl<P: Platform> Engine<P> {
                 if !self.p.insert_text(&w, s) { self.with_input(act, |x, w| x.p.type_text(w, s))?; }
             }
             Step::Key(keys, times) => for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } },
-            Step::Replace { on, find, with } => {
+            Step::Replace { on, find, with, all } => {
                 let e = match self.holder(act, on, find)? { Some(e) => e, None => self.element(act, on)? };
                 let whole = self.p.text(&e);
-                let at = whole.find(find.as_str()).ok_or_else(|| format!("\"{}\" not found in text", clip(find, 60)))?;
-                if whole[at + find.len()..].contains(find.as_str()) { act.notes.push(format!("\"{}\" occurs more than once; replaced the first", clip(find, 40))); }
-                let start = whole[..at].chars().count();
-                if !self.p.replace(&e, start, find.chars().count(), with) {
-                    let new = whole.replacen(find.as_str(), with, 1);
-                    if !self.p.set_text(&e, &new) { return Err("this text cannot be edited in place: click it and type".into()); }
+                let found: Vec<usize> = whole.match_indices(find.as_str()).map(|(at, _)| whole[..at].chars().count()).collect();
+                if found.is_empty() { return Err(format!("\"{}\" not found in text", clip(find, 60))); }
+                let len = find.chars().count();
+                // From the last to the first, so the places still ahead stay where they were.
+                let turns = if *all { found.len() } else { 1 };
+                for (done, start) in found[..turns].iter().rev().enumerate() {
+                    if self.p.replace(&e, *start, len, with) { continue; }
+                    if done > 0 { return Err(format!("only the last {done} of {turns} places were replaced; read the text before going on")); }
+                    if !self.p.set_text(&e, &whole.replacen(find.as_str(), with, turns)) { return Err("this text cannot be edited in place: click it and type".into()); }
+                    break;
                 }
+                if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
+                else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
+            }
+            Step::Select(on, find) => {
+                let named = match on { Ref::Name(n) if !self.apps.get(&act.app.pid).is_some_and(|m| m.ids.known.contains_key(n)) => Some(n.clone()), _ => None };
+                let words = find.clone().or(named);
+                let held = match &words { Some(w) => self.holder(act, on, w)?, None => None };
+                let e = match held { Some(e) => e, None => self.element(act, on)? };
+                if !self.entry(act, &e).is_some_and(|x| matches!(x.role, "TextField" | "TextArea" | "SearchField")) {
+                    if find.is_some() { return Err("this is not a text field, so no words can be selected in it".into()); }
+                    return self.click(act, &Target::El(e), false, 1, Mods::default());
+                }
+                let whole = self.p.text(&e);
+                let found: Vec<usize> = words.iter().flat_map(|w| whole.match_indices(w.as_str())).map(|(at, _)| whole[..at].chars().count()).collect();
+                if let Some(f) = find.as_ref().filter(|_| found.is_empty()) { return Err(format!("\"{}\" not found in text", clip(f, 60))); }
+                let (start, len) = match (found.first(), &words) { (Some(at), Some(w)) => (*at, w.chars().count()), _ => (0, whole.chars().count()) };
+                self.click(act, &Target::El(e.clone()), false, 1, Mods::default())?;
+                if !self.p.select_text(&e, start, len) { return Err("the app does not let words be selected this way: drag over them, or click and use shift with the arrow keys".into()); }
+                if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; selected the first (a longer piece of the text picks another)", clip(words.as_deref().unwrap_or(""), 40), found.len())); }
             }
             Step::Menu(path) => self.menu(act, path)?,
             Step::Scroll(on, dx, dy) => { let at = self.scroll_point(act, on)?; self.mouse(act, at, Mouse::Scroll { dx: *dx, dy: *dy }, Mods::default())?; }
@@ -709,6 +732,7 @@ impl<P: Platform> Engine<P> {
             Step::Type(s, _) => format!("type \"{}\"", clip(s, 40)),
             Step::Key(k, n) => format!("key {}{}", k.iter().map(|(k, m)| format!("{}{}{}{}{k}", if m.ctrl { "ctrl+" } else { "" }, if m.alt { "alt+" } else { "" }, if m.shift { "shift+" } else { "" }, if m.meta { "win+" } else { "" })).collect::<Vec<_>>().join(" "), if *n > 1 { format!(" x{n}") } else { String::new() }),
             Step::Replace { on, .. } => format!("replace in {}", name(on)),
+            Step::Select(on, f) => format!("select {}{}", f.as_ref().map_or(String::new(), |f| format!("\"{}\" in ", clip(f, 40))), name(on)),
             Step::Menu(m) => format!("menu {m}"),
             Step::Scroll(..) | Step::ScrollEnd(..) => "scroll".into(),
             Step::ScrollTo(r) => format!("scroll to {}", name(r)),

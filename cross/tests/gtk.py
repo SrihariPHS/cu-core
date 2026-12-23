@@ -43,6 +43,8 @@ check(l["search"] == "wörld 12" and l["name"] == "" and l["status"] == "Searche
 o = act({"set": "Full name", "value": "Bob"}, {"set": "Full name", "value": "Alice"}); check(log()["name"] == "Alice", "set replaces a field", o)
 o = act({"set": "Notes", "value": "one two three"}, {"replace": "Notes", "find": "two", "with": "2é"}); check(log()["notes"] == "one 2é three", "replace edits part of a text", (o, log()["notes"]))
 o = act({"replace": "three", "with": "four"}); check(log()["notes"] == "one 2é four", "replace finds the field by the text", (o, log()["notes"]))
+o = act({"set": "Notes", "value": "a cat, a cat and a catalogue"}, {"replace": "Notes", "find": "cat", "with": "cat's cat", "all": True}); check(log()["notes"] == "a cat's cat, a cat's cat and a cat's catalogue" and "3 places" in o[0], "replace every place at once", (o, log()["notes"]))
+o = act({"set": "Notes", "value": "één two three"}, {"select": "Notes", "find": "two"}, {"type": "2"}); check(log()["notes"] == "één 2 three", "select words in a text", (o, log()["notes"]))
 o = act({"click": "Notes"}, {"key": "ctrl+a"}, {"key": "delete"}, {"type": "日本 ok\nline 2 😀"}); check(log()["notes"] == "日本 ok\nline 2 😀", "typing any language, several lines", (o, log()["notes"]))
 o = act({"set": "I agree", "value": True}, {"set": "I agree", "value": True}); check(log()["agree"] is True, "set a checkbox on (twice: stays on)", o)
 o = act({"set": "Size", "value": "Extra Large"}); check(log()["size"] == "Extra Large", f"set a drop-down by option name ({o[2]:.0f} ms)", o)

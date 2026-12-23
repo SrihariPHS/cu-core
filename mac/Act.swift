@@ -16,6 +16,9 @@ private let sameName: [Set<String>] = [
     ["×", "✕", "x", "close"], ["…", "⋯", "•••", "more", "more options"], ["←", "‹", "back"], ["→", "›", "forward"],
 ]
 
+/// What does something when it is pressed; a row or a field is only chosen.
+private let presses: Set<String> = ["Button", "MenuItem", "MenuButton", "Link", "PopUpButton", "RadioButton", "CheckBox", "Tab", "MenuBarItem", "Switch", "Toggle"]
+
 final class Act {
     private(set) var app: NSRunningApplication
     private var pid: pid_t { app.processIdentifier }
@@ -31,6 +34,7 @@ final class Act {
     private var mayOpen = false              // a step has run that can open or switch windows; others appear by themselves
     private var handovers = 0
     private var userTab: AXUIElement?  // the tab the user was looking at, put back afterwards
+    private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
     private var menuPressed = false
     private var stale = false      // a step ran since the last read
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
@@ -289,6 +293,55 @@ final class Act {
         }
     }
 
+    // MARK: Asking first
+
+    /// Stops before a press that the program behind this agent wants a yes for, by what the control is called now.
+    private func ask(_ labels: String...) throws {
+        guard let host = session.host, host.stopBefore != nil else { return }
+        if let l = labels.first(where: host.minds) { throw NeedsYes(label: l) }
+    }
+
+    private func askBeforePressing(_ t: Target, _ ref: Ref) throws {
+        guard session.host?.stopBefore != nil else { return }
+        // Named by the words drawn on it, or by the name it was asked for.
+        if case .name(let said) = ref, mem.targets[said] == nil { try ask(said) }
+        if case .name(let id) = ref, let known = mem.targets[id], presses.contains(known.role) || known.role == "Text" { try ask(known.label) }
+        var node: AXUIElement?
+        switch t {
+        case .element(let e): node = e
+        case .point(let p):
+            var hit: AXUIElement?
+            AXUIElementCopyElementAtPosition(appElement(pid), Float(p.x), Float(p.y), &hit)
+            node = hit
+            // An app does not say what is at a spot while Stage Manager has it parked: go by where its buttons are.
+            for b in read().entries where presses.contains(b.role) { if case .element(let e)? = b.target, frame(e)?.contains(p) == true { try ask(b.label) } }
+        }
+        // A spot or a word can lie inside the button that will take the press.
+        for _ in 0..<4 {
+            guard let n = node, !["Window", "Sheet", "WebArea", "Application"].contains(roleOf(n)) else { return }
+            if presses.contains(roleOf(n)) {
+                return try ask(nameOf(n), attrString(n, kAXDescriptionAttribute) ?? "", attrString(n, kAXHelpAttribute) ?? "")
+            }
+            node = attrElement(n, kAXParentAttribute)
+        }
+    }
+
+    /// A shortcut gives a menu command; Return presses the button that is lit up in a dialog, and Space the one with the keys.
+    private func askBeforeKey(_ combo: String) throws {
+        guard session.host?.stopBefore != nil else { return }
+        let (flags, key) = parseCombo(combo)
+        if let item = menuItemFor(combo, pid) { try ask(nameOf(item)) }
+        if ["return", "enter", "space", " "].contains(key), let f = focusedElement(pid), roleOf(f) == "Button" { return try ask(nameOf(f)) }
+        guard ["return", "enter"].contains(key), flags.isEmpty || flags == .maskCommand else { return }
+        var windows = [mem.window, attrElement(appElement(pid), kAXFocusedWindowAttribute)].compactMap { $0 }
+        windows += windows.flatMap { attrList($0, kAXChildrenAttribute).filter { roleOf($0) == "Sheet" } }
+        let lit = windows.compactMap { attrElement($0, kAXDefaultButtonAttribute) }
+        for b in lit { try ask(nameOf(b)) }
+        // Many dialogs do not say which button Return presses. Then any of them could be it.
+        guard lit.isEmpty, windows.contains(where: { roleOf($0) == "Sheet" || attrBool($0, kAXModalAttribute) || attrString($0, kAXSubroleAttribute) == "AXDialog" }) else { return }
+        for b in read().entries where b.role == "Button" { try ask(b.label) }
+    }
+
     // MARK: Doing things
 
     func run(_ step: Step) throws {
@@ -310,8 +363,9 @@ final class Act {
         if step.mayOnlyShowInPixels && lookBefore == nil { lookBefore = thumbnail(pid) }
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
-            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { mem.list = nil; return try pick(option, from: list.of) }
+            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { try ask(option); mem.list = nil; return try pick(option, from: list.of) }
             let t = try resolve(ref)
+            if !right { try askBeforePressing(t, ref) }  // a right click only opens a menu
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             for i in 0..<times { if i > 0 { syncEvents() }; try click(t, right: right, count: count, mods: mods) }
             if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e) {
@@ -337,23 +391,29 @@ final class Act {
             onText = textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil
             try set(e, value)
         case .type(let s, let into):
-            if let into { let t = try resolve(into); if case .element(let e) = t { workIn(e) }; try click(t, right: false, count: 1, mods: []) ; syncEvents() }
+            if let into { let t = try resolve(into); try askBeforePressing(t, into); if case .element(let e) = t { workIn(e) }; try click(t, right: false, count: 1, mods: []) ; syncEvents() }
             try confirmCaret()
             if into == nil, let opened { awaitField(opened) }
             takeWholeName(s)
+            if s.contains(where: \.isNewline), focusedElement(pid).map({ roleOf($0) != "TextArea" }) ?? true { try askBeforeKey("return") }
             typeText(s, pid, keys: focus.reaches(pid))
         case .key(let combo, let times):
             try confirmCaret()
             noteOpener(combo)
-            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try pressKey(part, pid, keys: focus.reaches(pid)) } }
-        case .replace(let ref, let find, let with):
+            var greyed: [String: String] = [:]
+            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid)) { greyed[part] = item } } }
+            for (key, item) in greyed { notes.append("\(key) is \"\(item)\" in the menu, which is greyed out right now, so it most likely did nothing") }
+        case .replace(let ref, let find, let with, let all):
             let e = try holder(of: find, ref)
             workIn(e)
-            try replaceText(e, find: find, with: with)
+            try replaceText(e, find: find, with: with, all: all)
+        case .select(let ref, let find): try select(ref, find)
         case .menu(let path):
             try confirmCaret()
             opener = (path, focusedElement(pid), true)
-            guard pressMenuItem(try resolveMenu(pid, path)) else { throw CUError("that menu item is disabled now") }
+            let item = try resolveMenu(pid, path)
+            try ask(nameOf(item))
+            guard pressMenuItem(item) else { throw CUError("that menu item is disabled now") }
         case .scroll(let ref, let move): try scroll(ref, move)
         case .scrollTo(let ref):
             let e = try element(ref)
@@ -427,7 +487,7 @@ final class Act {
             if mods.isEmpty, actions(e).contains("AXOpen"), perform(e, "AXOpen") { return }
             return clickAt(try point(target), pid, count: count, flags: mods)
         }
-        if !mods.isEmpty { return clickAt(try point(target), pid, flags: mods) }
+        if !mods.isEmpty { if mods == .maskShift || mods == .maskCommand, chooseToo(e, upTo: mods == .maskShift) { return }; return clickAt(try point(target), pid, flags: mods) }
         // Save, Next, OK... often enable a moment after the field before them is filled in.
         let enabled = { (attr(e, kAXEnabledAttribute) as? Bool) != false }
         if !enabled(), !settledFor(0.4, enabled) {
@@ -471,9 +531,36 @@ final class Act {
             guard let l = list else { return false }
             guard canSet(l, kAXSelectedChildrenAttribute) else { continue }
             _ = setAttr(l, kAXFocusedAttribute, kCFBooleanTrue)
-            // It can answer with an error and do it all the same, so ask the file.
+            // It can answer with an error and do it all the same, so ask the list. Not the file: that can say it is not chosen when it is.
             _ = setAttr(l, kAXSelectedChildrenAttribute, [item] as CFArray)
-            return settledFor(0.4) { (attr(e, kAXSelectedAttribute) as? Bool) == true && attrList(l, kAXSelectedChildrenAttribute).count == 1 }
+            return settledFor(0.4) { let now = attrList(l, kAXSelectedChildrenAttribute); return now.count == 1 && same(now[0], item) }
+        }
+        return false
+    }
+
+    /// A click with cmd or shift held adds a row or file to what is chosen, or takes in everything up to it. Said to the
+    /// list itself, because an app can still be busy with one such click when the next arrives.
+    private func chooseToo(_ e: AXUIElement, upTo: Bool) -> Bool {
+        guard ["Row", "Cell", "StaticText", "TextField", "Image", "Group"].contains(roleOf(e)), !isWeb(e), !same(focusedElement(pid), e) else { return false }
+        var item = e
+        for _ in 0..<6 {
+            guard let list = attrElement(item, kAXParentAttribute) else { return false }
+            for (chosen, all) in [(kAXSelectedRowsAttribute, kAXRowsAttribute), (kAXSelectedChildrenAttribute, kAXChildrenAttribute)] where canSet(list, chosen) {
+                let items = attrList(list, all), now = attrList(list, chosen)
+                let place = Dictionary(items.enumerated().map { (ElementKey($0.element), $0.offset) }, uniquingKeysWith: { a, _ in a })
+                let places = now.compactMap { place[ElementKey($0)] }
+                guard let at = place[ElementKey(item)], places.count == now.count else { continue }
+                var want = Set(places)
+                if !upTo { if want.remove(at) == nil { want.insert(at) } }
+                else if let first = places.min(), let last = places.max() { want = Set(at >= first ? first...at : at...last) }
+                else { want = [at] }
+                _ = setAttr(list, chosen, want.sorted().map { items[$0] } as CFArray)
+                if settledFor(0.4, { Set(attrList(list, chosen).compactMap { place[ElementKey($0)] }) == want }) { return true }
+                // Back to how it was, or the click that follows could undo what did get chosen.
+                _ = setAttr(list, chosen, now as CFArray)
+                return false
+            }
+            item = list
         }
         return false
     }
@@ -541,6 +628,7 @@ final class Act {
             guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
             let now = { text(attr(e, kAXValueAttribute)) == "1" }
             if now() == on { return }
+            try ask(nameOf(e))
             guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
             if !settled({ now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
         case "PopUpButton", "MenuButton": try choose(e, "\(value)")
@@ -750,6 +838,7 @@ final class Act {
             if items.isEmpty, setAttr(e, kAXValueAttribute, title as CFString) { return }
             throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "))
         }
+        do { try ask(titles[i]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press") }
         _ = settledFor(0.5) { menu() == nil && text(attr(e, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
     }
@@ -853,19 +942,60 @@ final class Act {
         return try element(ref)
     }
 
-    private func replaceText(_ e: AXUIElement, find: String, with: String) throws {
-        guard let whole = attrString(e, kAXValueAttribute) else { throw CUError("element has no text") }
-        let ns = whole as NSString
-        let range = ns.range(of: find)
-        guard range.location != NSNotFound else { throw CUError("\"\(clip(find, 60))\" not found in text") }
-        if ns.range(of: find, options: [], range: NSRange(location: range.location + range.length, length: ns.length - range.location - range.length)).location != NSNotFound {
-            notes.append("\"\(clip(find, 40))\" occurs more than once; replaced the first")
+    private func places(of find: String, in text: NSString) -> [NSRange] {
+        var found: [NSRange] = [], from = 0
+        while from < text.length {
+            let r = text.range(of: find, options: [], range: NSRange(location: from, length: text.length - from))
+            guard r.location != NSNotFound, r.length > 0 else { break }
+            found.append(r)
+            from = r.location + r.length
         }
-        var cf = CFRange(location: range.location, length: range.length)
-        try focusField(e)
+        return found
+    }
+
+    private func setSelection(_ e: AXUIElement, _ r: NSRange) throws {
+        var cf = CFRange(location: r.location, length: r.length)
         guard setAttr(e, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &cf)!) else { throw CUError("text range is not selectable here") }
-        // Replacing the selection keeps the surrounding formatting; typing is the fallback.
-        if !insertText(with, into: e) { if with.isEmpty { try pressKey("delete", pid, keys: true) } else { typeKeys(with, pid) } }
+    }
+
+    private func replaceText(_ e: AXUIElement, find: String, with: String, all: Bool) throws {
+        guard let whole = attrString(e, kAXValueAttribute) as NSString? else { throw CUError("element has no text") }
+        let found = places(of: find, in: whole)
+        guard !found.isEmpty else { throw CUError("\"\(clip(find, 60))\" not found in text") }
+        try focusField(e)
+        // From the last to the first, so the places still ahead stay where they were.
+        for (done, r) in (all ? found.reversed() : [found[0]]).enumerated() {
+            guard CACurrentMediaTime() < deadline, !session.isCancelled else { throw CUError("stopped after the last \(done) of \(found.count) places; read the text before going on") }
+            try setSelection(e, r)
+            // Replacing the selection keeps the surrounding formatting; typing is the fallback.
+            if insertText(with, into: e) { continue }
+            let before = attrString(e, kAXValueAttribute)
+            if with.isEmpty { try pressKey("delete", pid, keys: true) } else { typeKeys(with, pid) }
+            if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
+        }
+        guard with == find || settledFor(0.5, { attrString(e, kAXValueAttribute) != whole as String }) else { throw CUError("the app did not take it: the text is as before") }
+        if all { notes.append("replaced \"\(clip(find, 40))\" in \(found.count) place\(found.count == 1 ? "" : "s")") }
+        else if found.count > 1 { notes.append("\"\(clip(find, 40))\" occurs \(found.count) times; replaced the first (all:true replaces every one)") }
+    }
+
+    /// Choose words in a text, a whole text, or a row.
+    private func select(_ ref: Ref, _ find: String?) throws {
+        var words = find
+        if words == nil, case .name(let name) = ref, mem.targets[name] == nil { words = name }
+        let e = try words.map { try holder(of: $0, ref) } ?? element(ref)
+        guard textRoles.contains(roleOf(e)), let whole = attrString(e, kAXValueAttribute) as NSString? else {
+            if find != nil { throw CUError("this is not a text field, so no words can be selected in it") }
+            try askBeforePressing(.element(e), ref)
+            return try click(.element(e), right: false, count: 1, mods: [])
+        }
+        workIn(e)
+        let found = words.map { places(of: $0, in: whole) } ?? []
+        if let find, found.isEmpty { throw CUError("\"\(clip(find, 60))\" not found in text") }
+        try focusField(e)
+        let want = found.first ?? NSRange(location: 0, length: whole.length)
+        try setSelection(e, want)
+        guard settledFor(0.4, { (attrString(e, kAXSelectedTextAttribute) as NSString?)?.length == want.length }) else { throw CUError("the app did not select it") }
+        if found.count > 1 { notes.append("\"\(clip(words!, 40))\" occurs \(found.count) times; selected the first (a longer piece of the text picks another)") }
     }
 
     // MARK: Scrolling and waiting
@@ -947,7 +1077,8 @@ final class Act {
             while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.015) }
         } while CACurrentMediaTime() < stop && !session.isCancelled
         guard !session.isCancelled else { throw CUError("stopped") }
-        if !gone, inTable(q, within: min(4, timeout * 0.4)) { return }
+        if !gone, inTable(q, within: min(2, timeout * 0.4)) { return }
+        waitedInVain = true
         throw CUError("\"\(wanted)\" \(gone ? "is still" : "did not appear") on screen after \(Int(timeout)) s")
     }
 
@@ -967,7 +1098,7 @@ final class Act {
         while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // A menu that was just used takes a moment to fade out.
         while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
-        while diff(before, snap).isEmpty && CACurrentMediaTime() - start < 0.5 {
+        while !waitedInVain && diff(before, snap).isEmpty && CACurrentMediaTime() - start < 0.5 {
             Thread.sleep(forTimeInterval: 0.05)
             if lastChange(pid) > snap.takenAt || CACurrentMediaTime() - start > 0.4 { snap = read() }
         }

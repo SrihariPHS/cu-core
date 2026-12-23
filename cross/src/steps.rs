@@ -8,13 +8,14 @@ pub enum Ref { Name(String), At(Point) }
 #[derive(Clone, Debug)]
 pub enum Step {
     Click { on: Ref, right: bool, count: u32, times: u32, mods: Mods }, Hover(Ref), Drag { from: Ref, to: Ref, mods: Mods },
-    Set(Ref, Value), Type(String, Option<Ref>), Key(Vec<(String, Mods)>, u32), Replace { on: Ref, find: String, with: String },
+    Set(Ref, Value), Type(String, Option<Ref>), Key(Vec<(String, Mods)>, u32), Replace { on: Ref, find: String, with: String, all: bool },
+    Select(Ref, Option<String>),
     Menu(String), Scroll(Option<Ref>, i32, i32), ScrollEnd(Option<Ref>, f64), ScrollTo(Ref),
     WaitFor(String, bool, f64), Expect(Ref, Option<Value>, bool, f64), Wait(f64),
     Window(String), App(String), Move(Point), Size(Point), Focus, Quit,
 }
 
-pub const HELP: &str = "steps: click, right_click, double_click, hover, drag+to, set+value, type, key, replace+find+with, menu, scroll+dy, scroll_to, wait_for, wait_gone, wait, expect(+value), expect_gone, window, app, move, size, focus, quit";
+pub const HELP: &str = "steps: click, right_click, double_click, hover, drag+to, set+value, type, key, replace+find+with(+all), select(+find), menu, scroll+dy, scroll_to, wait_for, wait_gone, wait, expect(+value), expect_gone, window, app, move, size, focus, quit";
 
 fn text(v: &Value) -> Option<String> {
     match v { Value::String(s) => Some(s.clone()), Value::Number(n) => Some(n.to_string()), _ => None }
@@ -77,7 +78,10 @@ impl Step {
             if let Some((k, _)) = keys.iter().find(|(k, _)| !known_key(k)) { return Err(bad(&format!("unknown key \"{k}\""))); }
             Step::Key(keys, times)
         } else if o.contains_key("replace") {
-            Step::Replace { on: on("replace")?, find: word("find").or_else(|| word("replace")).filter(|f| !f.is_empty() && s.get("with").is_some()).ok_or_else(|| bad("replace needs \"find\" and \"with\""))?, with: word("with").unwrap_or_default() }
+            Step::Replace { on: on("replace")?, find: word("find").or_else(|| word("replace")).filter(|f| !f.is_empty() && s.get("with").is_some()).ok_or_else(|| bad("replace needs \"find\" and \"with\""))?, with: word("with").unwrap_or_default(), all: get("all").is_some_and(|v| v.as_bool().unwrap_or(v == "true")) }
+        } else if o.contains_key("select") {
+            // {select:"Size", value:"Large"} can only mean the option of a drop-down.
+            match get("value").or_else(|| get("option")).filter(|v| !v.is_null()) { Some(v) => Step::Set(on("select")?, v.clone()), None => Step::Select(on("select")?, word("find").or_else(|| word("text"))) }
         } else if let Some(m) = word("menu") { Step::Menu(m) }
         else if o.contains_key("scroll_to") { Step::ScrollTo(on("scroll_to")?) }
         else if ["scroll", "dy", "dx"].iter().any(|k| o.contains_key(*k)) {

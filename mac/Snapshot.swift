@@ -5,6 +5,13 @@ import ApplicationServices
 import Foundation
 import QuartzCore
 
+/// Names in order, each once: an app can have dozens of windows with the same title.
+func tally(_ names: [String], most: Int = 20) -> String {
+    var order: [String] = [], count: [String: Int] = [:]
+    for n in names { if count[n] == nil { order.append(n) }; count[n, default: 0] += 1 }
+    return order.prefix(most).map { count[$0]! > 1 ? "\($0) ×\(count[$0]!)" : $0 }.joined(separator: ", ") + (order.count > most ? " and \(order.count - most) more (all:true lists them)" : "")
+}
+
 /// What an id points at: an AX element, or a screen point from text recognition.
 enum Target { case element(AXUIElement), point(CGPoint) }
 
@@ -117,6 +124,7 @@ private final class Node {
     var searched = 0  // rows or items looked through when searching
     var loading = false
     var submenu = false
+    var chosen: [AXUIElement] = []  // what a list says is chosen in it
     var table: (columns: [String], total: Int)?
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
@@ -152,6 +160,7 @@ private final class Node {
             // Everything that is not a row or a column: usually nothing, sometimes a header with sort buttons.
             kids = rows + (kids.count - total < 20 ? kids.suffix(20).filter { k in !rows.contains { same($0, k) } && !["Row", "Column"].contains(roleOf(k)) && !same(k, header) } : [])
         case "List", "Collection":
+            if !kids.isEmpty { chosen = attrList(element, kAXSelectedChildrenAttribute) }
             var visible = attrList(element, kAXVisibleChildrenAttribute)
             if visible.isEmpty, kids.count > 40 { visible = inView(kids, of: element) }
             if !visible.isEmpty, visible.count < kids.count {
@@ -276,6 +285,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     }
     let focused = attrElement(app, kAXFocusedUIElementAttribute)
     var lastLabel = "", windowTitle = ""
+    var chosenBefore: [Int] = []  // lines marked in the columns further left of a file browser
 
     func note(_ line: String) { snap.entries.append(Entry(id: nil, text: line)) }
 
@@ -387,7 +397,20 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.hiddenChildren > 0, options.search == nil { note("# showing \(node.children.count) of \(node.children.count + node.hiddenChildren) items in view (state with find searches all)") }
         // Nothing behind an open sheet can be used until it is answered, so only the sheet is worth reading.
         let sheets = role == "Window" || role == "Sheet" ? node.children.filter { $0.role == "Sheet" } : []
-        for child in sheets.isEmpty ? node.children : sheets { show(child, cell: cell, row: row) }
+        if role == "Browser" { chosenBefore = [] }
+        // In column view a choice in a further column is the one that counts; the folders on the way there are only open.
+        if role == "List", !node.chosen.isEmpty {
+            for i in chosenBefore { snap.entries[i].text = snap.entries[i].text.replacingOccurrences(of: " *selected", with: "") }
+            chosenBefore = []
+        }
+        for child in sheets.isEmpty ? node.children : sheets {
+            let from = snap.entries.count
+            show(child, cell: cell, row: row)
+            // Finder can say of every file that it is not selected while its list has them right.
+            guard node.chosen.contains(where: { same($0, child.element) }), let i = snap.entries.indices.dropFirst(from).first(where: { snap.entries[$0].id != nil }) else { continue }
+            if !snap.entries[i].text.contains(" *selected") { snap.entries[i].text += " *selected" }
+            if role == "List" { chosenBefore.append(i) }
+        }
     }
 
     func walk(_ element: AXUIElement) {
@@ -420,7 +443,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if !keep.isEmpty {
             windows = keep
             let others = allWindows.filter { w in !keep.contains { same($0, w) } && !isOverlay(w) }.map { "\"" + clip(attrString($0, kAXTitleAttribute) ?? "", 40) + "\"" }
-            if !others.isEmpty { note("# other windows ({window:\"title\"} step switches): " + others.joined(separator: ", ")) }
+            if !others.isEmpty { note("# other windows ({window:\"title\"} step switches): " + tally(others)) }
         }
     }
     for window in windows {

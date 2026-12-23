@@ -22,10 +22,10 @@ let tools: [[String: Any]] = [
         "frames": ["type": "boolean", "description": "add @x,y,WxH to each line: its place in the window's picture, the same [x,y] that act takes"]]]],
     ["name": "act", "description": """
         Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the window's picture (screenshot). Steps:
-        {click:T} (+times:n, mods:"cmd") {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
+        {click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
         {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
         Save panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
-        {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n) {replace:T,find,with} edit part of a text
+        {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}
         {wait_for:"text"} {wait_gone:"text"} (+timeout seconds, default 5) {expect:"text"} or {expect:T,value:V} fail unless true, {expect_gone:"text"} {window:"title"} switch window {app:"Name"} continue in another app
         {move:[x,y]} {size:[w,h]} {quit:true} {focus:true} bring to front, only if truly needed
@@ -54,10 +54,15 @@ func mcp(_ msg: [String: Any]) -> String? {
         result = ["tools": tools]
     case "tools/call":
         let params = msg["params"] as? [String: Any] ?? [:]
+        let session = Session.current
+        do { session.host = try Host(params["_meta"]) } catch { result = ["content": [["type": "text", "text": "\(error)"]], "isError": true]; break }
+        defer { session.host = nil }
         let (ok, reply) = perform(params["name"] as? String ?? "", params["arguments"] as? [String: Any] ?? [:])
         var content: [[String: Any]] = [["type": "text", "text": reply.text]]
         if let p = reply.picture { content.append(["type": "image", "data": p.jpeg.base64EncodedString(), "mimeType": "image/jpeg"]) }
-        result = ["content": content, "isError": !ok]
+        var answer: [String: Any] = ["content": content, "isError": !ok]
+        if let data = session.host?.reply(), !data.isEmpty { answer["structuredContent"] = data }
+        result = answer
     case "ping":
         break
     default:

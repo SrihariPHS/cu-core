@@ -97,8 +97,10 @@ func keyTarget(_ pid: pid_t) -> (pid: pid_t, window: UInt32) {
     return (pid, workingWindowID(pid))
 }
 
-func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws {
-    if combo.count == 1 { return typeKeys(combo, pid) }  // a character, exactly as written ("+", "A")
+/// Answers with the menu command behind the shortcut when that is greyed out: the app then most likely ignored the key.
+@discardableResult
+func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
+    if combo.count == 1 { typeKeys(combo, pid); return nil }  // a character, exactly as written ("+", "A")
     let (flags, keyName) = parseCombo(combo)
     // Ctrl+End and cmd+End mean the end of the text everywhere else; on a Mac that is cmd+down, and End only scrolls.
     if keyName == "end" || keyName == "home", !flags.isDisjoint(with: [.maskCommand, .maskControl]), let f = focusedElement(pid), textRoles.contains(roleOf(f)) {
@@ -107,14 +109,19 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws {
     // 1. A menu shortcut: press the menu item itself (works in the background, any app).
     //    Not while a system panel has the keys: cmd+shift+g there means "go to folder", not the app's Find Previous.
     let to = keyTarget(pid)
-    if to.pid == pid, let item = menuItemFor(combo, pid), pressMenuItem(item) { return }
+    var greyed: String?
+    if to.pid == pid, let item = menuItemFor(combo, pid) {
+        if pressMenuItem(item) { return nil }
+        if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
+    }
     // 2. When key events cannot reach the app: the focused element's own confirm/cancel action. Only then,
     //    because confirming a field ends its editing without pressing the dialog's default button as Return does.
     if !keys, flags.isEmpty, let action = ["return": "AXConfirm", "enter": "AXConfirm", "escape": "AXCancel", "esc": "AXCancel"][keyName],
-       let focused = focusedElement(pid), actions(focused).contains(action), perform(focused, action) { return }
+       let focused = focusedElement(pid), actions(focused).contains(action), perform(focused, action) { return nil }
     // 3. Otherwise a key event addressed to the app's process.
     guard let code = keyCodes[keyName] else { throw CUError("unknown key \"\(keyName)\"") }
     postKey(code, flags, to, chars: namedCharacters[keyName] ?? (keyName.count == 1 ? (flags.contains(.maskShift) ? keyName.uppercased() : keyName) : nil))
+    return greyed
 }
 
 let textRoles: Set<String> = ["TextField", "TextArea", "ComboBox", "SearchField"]

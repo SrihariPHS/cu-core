@@ -40,6 +40,11 @@ check(d["search"] == "wörld 12" and d["name"] == "" and d["status"] == "Searche
 o = act({"set": "Search items", "value": ""}, {"click": "Search items"}, {"type": "two\r\n"}); d = log(); check(d["search"] == "two" and d["status"] == "Searched two", "a Windows line ending is one Return, not a letter", (o, d))
 o = act({"set": ids["Full name"], "value": "Bob"}, {"set": ids["Full name"], "value": "Alice"}); check(log()["name"] == "Alice", "set replaces a field, its id survives the change", o)
 o = act({"set": "Notes", "value": "one two three"}, {"replace": "Notes", "find": "two", "with": "2"}); check(log()["notes"] == "one 2 three", "replace edits part of a text", o)
+o = act({"set": "Notes", "value": "a cat, a cat and a catalogue"}, {"replace": "Notes", "find": "cat", "with": "cat's cat", "all": True}); check(log()["notes"] == "a cat's cat, a cat's cat and a cat's catalogue" and "3 places" in o[0], "replace every place at once", (o, log()["notes"]))
+o = act({"set": "Notes", "value": "one two three"}, {"select": "Notes", "find": "two"}, {"type": "2"}); check(log()["notes"] == "one 2 three", "select words in a text", (o, log()["notes"]))
+o = act({"select": "three"}, {"type": "3"}); check(log()["notes"] == "one 2 3", "select words by the words alone", (o, log()["notes"]))
+o = act({"select": "Notes", "find": "nowhere"}); check(o[1] and "not found" in o[0], "selecting words that are not there is an error", o)
+o = act({"select": "Size", "value": "Medium"}); check(log()["size"] == "Medium", "select with a value picks a popup's option", o)
 o = act({"set": "I agree", "value": True}, {"set": "I agree", "value": True}); check(log()["agree"] is True, "set a checkbox on (twice: stays on)", o)
 o = act({"set": "Size", "value": "Extra Large"}); check(log()["size"] == "Extra Large", "set a popup by option name", o)
 o = act({"set": "Size", "value": "Huge"}); check(o[1] and "Medium" in o[0] and log()["size"] == "Extra Large", "a missing popup option is an error that lists the options", o)
@@ -50,6 +55,8 @@ o = act({"click": "Open Sheet"}, {"set": "Sheet field", "value": "hi"}, {"click"
 check(log()["status"] == "Confirmed hi", f"one batch opens a sheet, fills it and confirms ({o[2]:.0f} ms)", o)
 o = act({"right_click": "Context Area"}, {"click": "Archive"}); check(log()["status"] == "Archived", "context menu", o)
 o = act({"double_click": "Item 5"}); d = log(); check(d["row"] == 5 and d["rowDouble"] == 5, "double-click a table row", (o, d["row"]))
+o = act({"click": "Item 3"}, {"click": "Item 6", "mods": "shift"}, {"click": "Item 8", "mods": "cmd"}, {"click": "Item 4", "mods": "cmd"}); check(log()["rows"] == [3, 5, 6, 8], f"choose several rows in one batch ({o[2]:.0f} ms)", (o, log()["rows"]))
+o = act({"click": "Item 5"}); check(log()["rows"] == [5], "a plain click chooses only that row again", (o, log()["rows"]))
 o = act({"click": "Item 200"}); check(log()["row"] == 200, f"select a row far out of view ({o[2]:.0f} ms)", o)
 
 at = lambda x, y: {"canvas": (x, y)}
@@ -82,7 +89,7 @@ o = tool("state", app="CuFixture", find="canvas target"); check("CANVAS TARGET" 
 o = act({"double_click": "CANVAS TARGET"}); check("Row[" not in o[0] and o[2] < 2500, f"and pressed ({o[2]:.0f} ms), with no made-up changes", o)
 o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0] and "Loaded" not in o[0], "a misspelt step is refused before anything runs", o)
 o = act({"click": "No Such Button"}, {"click": "Load Data"}); check(o[1] and "1 later step not run" in o[0] and "Load Data" in o[0], "a missing target stops the batch and lists what is there", o)
-o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2500, "wait_for gives up on time", o)
+o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2100, f"wait_for gives up on time ({o[2]:.0f} ms)", o)
 check(front() == "Finder", "Finder is still in front after everything")
 
 # Difficult apps: the fixture does what the file it opens says.

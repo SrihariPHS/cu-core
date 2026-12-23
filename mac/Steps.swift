@@ -27,7 +27,8 @@ enum Step {
     case set(Ref, Any)
     case type(String, into: Ref?)
     case key(String, times: Int)
-    case replace(Ref, find: String, with: String)
+    case replace(Ref, find: String, with: String, all: Bool)
+    case select(Ref, find: String?)
     case menu(String)
     case scroll(Ref?, ScrollMove)
     case scrollTo(Ref)
@@ -39,7 +40,7 @@ enum Step {
     case move(CGPoint), size(CGSize)
     case focus, quit
 
-    static let help = "steps: click, right_click, double_click, hover, drag+to, set+value, type, key, replace+find+with, menu, scroll+dy, scroll_to, wait_for, wait_gone, wait, expect(+value), expect_gone, window, app, move, size, focus, quit"
+    static let help = "steps: click, right_click, double_click, hover, drag+to, set+value, type, key, replace+find+with(+all), select(+find), menu, scroll+dy, scroll_to, wait_for, wait_gone, wait, expect(+value), expect_gone, window, app, move, size, focus, quit"
 
     init(_ s: [String: Any]) throws {
         func fail(_ m: String) -> CUError { CUError("bad step \(json(s)): \(m)") }
@@ -67,7 +68,11 @@ enum Step {
         } else if s["replace"] != nil {
             // {replace:"Tuesday", with:"Friday"} names the text itself.
             guard let f = string("find") ?? string("replace"), !f.isEmpty, s["with"] != nil else { throw fail("replace needs \"find\" and \"with\"") }
-            self = .replace(try ref("replace"), find: f, with: string("with") ?? "")
+            self = .replace(try ref("replace"), find: f, with: string("with") ?? "", all: (s["all"] as? NSNumber)?.boolValue ?? (string("all") == "true"))
+        } else if s["select"] != nil {
+            // {select:"Size", value:"Large"} can only mean the option of a popup.
+            if let v = s["value"] ?? s["option"], !(v is NSNull) { self = .set(try ref("select"), v) }
+            else { self = .select(try ref("select"), find: string("find") ?? string("text")) }
         } else if let m = string("menu") { self = .menu(m) }
         else if s["scroll_to"] != nil { self = .scrollTo(try ref("scroll_to")) }
         else if s["scroll"] != nil || s["dy"] != nil || s["dx"] != nil {
@@ -116,7 +121,7 @@ enum Step {
     /// Steps that only change or move about in a text: a window that appears after them is not their doing.
     var staysInWindow: Bool {
         switch self {
-        case .replace, .hover, .scroll, .scrollTo, .move, .size: return true
+        case .replace, .select, .hover, .scroll, .scrollTo, .move, .size: return true
         case .type(let s, _): return !s.contains(where: \.isNewline)
         case .key(let k, _): return ["left", "right", "up", "down", "home", "end", "pageup", "pagedown"].contains(parseCombo(k).key)
         default: return false

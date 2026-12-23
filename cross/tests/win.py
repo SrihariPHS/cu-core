@@ -32,6 +32,8 @@ a = Agent(); act = lambda *s, **k: a.act("shop", *s, **k); start = seen = log(US
 out, _, ms = a.tool("state", app="shop"); check('TextField "Name"' in out and 'CheckBox "Gift wrap"' in out and '"Country" = "Australia"' in out, f"standard controls read ({ms:.0f} ms)", out)
 o = act({"set": "Name", "value": "Grace Höpper"}, {"click": "Notes"}, {"type": "first line\nsecond line"}); l = log(); check(l["name"] == "Grace Höpper" and l["notes"] == "first line\nsecond line", f"set and type into fields ({o[2]:.0f} ms)", (o, l))
 o = act({"replace": "Notes", "find": "second", "with": "last"}); check(log()["notes"] == "first line\nlast line", "edit part of a text", (o, log()))
+o = act({"set": "Notes", "value": "a cat, a cat and a catalogue"}, {"replace": "Notes", "find": "cat", "with": "cat's cat", "all": True}); check(log()["notes"] == "a cat's cat, a cat's cat and a cat's catalogue" and "3 places" in o[0], "replace every place at once", (o, log()["notes"]))
+o = act({"set": "Notes", "value": "één two three"}, {"select": "Notes", "find": "two"}, {"type": "2"}); check(log()["notes"] == "één 2 three", "select words in a text", (o, log()["notes"]))
 o = act({"set": "Gift wrap", "value": True}, {"click": "Fast"}); l = log(); check(l["gift"] and l["speed"] == "fast", f"checkbox and radio button ({o[2]:.0f} ms)", (o, l))
 o = act({"set": "Country", "value": "Brazil"}); check(log()["country"] == "Brazil", f"drop-down ({o[2]:.0f} ms)", (o, log()))
 o = act({"set": "Colour", "value": "red"}); check(log()["colour"] == "red", "a drop-down that can be typed in takes any text", (o, log()))

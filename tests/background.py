@@ -37,6 +37,7 @@ o = act("CuTextEdit", {"replace": "First Text View", "find": "beta", "with": "BE
 check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "edit and save with cmd+s, exactly as typed (no autocorrect)", (o, open(DIR + "/doc.txt").read()))
 act("CuTextEdit", {"key": "cmd+a"}, {"type": "alpha BETA gamma\nthe end"}, {"key": "cmd+s"}); time.sleep(0.4)
 check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "typing the same text over itself does not double it", open(DIR + "/doc.txt").read())
+o = act("CuTextEdit", {"key": "right"}, {"key": "cmd+x"}); check("greyed out" in o[0] and "Cut" in o[0], "a shortcut that is greyed out is not passed off as done", o)
 o = act("CuTextEdit", {"key": "cmd+a"}); check("selected" in o[0], "cmd+a selects in a background window", o)
 act("CuTextEdit", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
@@ -80,6 +81,10 @@ for view, key in (("list", "cmd+2"), ("icon", "cmd+1"), ("column", "cmd+3"), ("l
     o = act("Finder", {"click": "typed.txt"}, {"key": "return"}, {"type": "typed.md"}, {"key": "return"}); time.sleep(0.4); check('name now ends in ".txt"' in o[0], f"{view} view: a new extension typed over the first part is pointed out", o)
     o = act("Finder", {"key": "cmd+shift+n"}, {"set": "Box", "value": "Crate"}); time.sleep(0.5)
     check(os.path.isdir(NAMES + "/Crate"), f"{view} view: set renames an item while another name is still open", (o, os.listdir(NAMES)))
+    o = act("Finder", {"click": "typed.md.txt"}, {"click": "other.txt", "mods": "cmd"}, {"click": "renamed.txt", "mods": "cmd"}); time.sleep(0.2)
+    chosen = {m[0] for l in tool("state", app="Finder")[0].splitlines() if "*selected" in l for m in [re.findall(r'"([^"|]+?\.txt)[" ]', l)] if m}
+    check(chosen >= {"typed.md.txt", "other.txt", "renamed.txt"} and not o[1], f"{view} view: choose three files in one batch ({o[2]:.0f} ms)", (chosen, tool("state", app="Finder")[0]))
+    o = act("Finder", {"key": "cmd+x"}); check("greyed out" in o[0], f"{view} view: cutting files, which Finder does not do, is said", o)
     o = act("Finder", {"right_click": "Crate"}); menu = [l for l in o[0].splitlines() if "MenuItem" in l]
     check(any("(submenu)" in l for l in menu) and len(menu) < 45, f"{view} view: a context menu lists its submenus closed ({len(menu)} lines)", o)
     act("Finder", {"key": "escape"})

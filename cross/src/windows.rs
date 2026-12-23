@@ -495,6 +495,15 @@ impl Windows {
         w
     }
 
+    /// A place in a text as the box counts it: in UTF-16, with two for a line end in a plain box and one in a rich one.
+    fn units(&mut self, el: &El, h: HWND, start: usize, len: usize) -> (usize, usize) {
+        let rich = class(h).to_lowercase().contains("richedit");
+        let units = |s: String| s.chars().map(|c| if c == '\n' && !rich { 2 } else { c.len_utf16() }).sum::<usize>();
+        let now = self.text(el);
+        let a = units(now.chars().take(start).collect());
+        (a, a + units(now.chars().skip(start).take(len).collect()))
+    }
+
     /// Put text into a field that is drawn by its app (WPF, WinUI, store apps) at its caret, and leave the caret after it.
     fn splice(&self, el: &El, text: &str) -> Option<bool> {
         unsafe {
@@ -797,14 +806,24 @@ impl Platform for Windows {
         self.splice(&el, text) == Some(true)
     }
 
+    fn select_text(&mut self, el: &El, start: usize, len: usize) -> bool {
+        if let Some(h) = el.hwnd().filter(|h| edits(*h)) {
+            let (a, b) = self.units(el, h, start, len);
+            return send(h, EM_SETSEL, a, b as isize).is_some();
+        }
+        let pick = || unsafe {
+            let r = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange().ok()?;
+            r.MoveEndpointByRange(TextPatternRangeEndpoint_End, &r, TextPatternRangeEndpoint_Start).ok()?;
+            if start > 0 { r.Move(TextUnit_Character, start as i32).ok()?; }
+            r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, len as i32).ok()?;
+            r.Select().ok()
+        };
+        pick().is_some()
+    }
+
     fn replace(&mut self, el: &El, start: usize, len: usize, text: &str) -> bool {
         let Some(h) = el.hwnd().filter(|h| edits(*h) && style(*h).0 & ES_READONLY as u32 == 0) else { return false };
-        // Places count as the box counts them: in UTF-16, with two for a line end in a plain box and one in a rich one.
-        let rich = class(h).to_lowercase().contains("richedit");
-        let units = |s: String| s.chars().map(|c| if c == '\n' && !rich { 2 } else { c.len_utf16() }).sum::<usize>();
-        let now = self.text(el);
-        let a = units(now.chars().take(start).collect());
-        let b = a + units(now.chars().skip(start).take(len).collect());
+        let (a, b) = self.units(el, h, start, len);
         let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
         send(h, EM_SETSEL, a, b as isize).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some()
     }

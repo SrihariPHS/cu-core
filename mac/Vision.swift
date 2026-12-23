@@ -15,6 +15,15 @@ func appWindows(_ pid: pid_t) -> [AppWindow] {
         var id: UInt32 = 0
         if axGetWindow?(w, &id) == 0, let f = frame(w) { frames[id] = f }
     }
+    // A dialog that hangs on a window is a window of its own on screen, but not in that list.
+    if list.contains(where: { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowNumber as String] as? CGWindowID).map { frames[$0] == nil } == true }) {
+        for w in attrList(appElement(pid), kAXWindowsAttribute) {
+            for sheet in attrList(w, kAXChildrenAttribute) where roleOf(sheet) == "Sheet" {
+                var id: UInt32 = 0
+                if axGetWindow?(sheet, &id) == 0, let f = frame(sheet) { frames[id] = f }
+            }
+        }
+    }
     return list.compactMap { w in
         guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, let id = w[kCGWindowNumber as String] as? CGWindowID else { return nil }
         let b = w[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
