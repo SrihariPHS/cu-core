@@ -83,7 +83,9 @@ impl Step {
             None => Ok(None),
             Some(v) => v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()).filter(|n: &f64| n.is_finite()).map(|n| Some(sane(n))).ok_or_else(|| bad(&format!("\"{k}\" takes a number"))),
         };
-        let word = |k: &str| match get(k) { None => Ok(None), Some(v) => text(v).map(Some).ok_or_else(|| bad(&format!("\"{k}\" takes text"))) };
+        // Control characters are keys, not text: 3 is Enter to some apps.
+        let plain = |t: &str| if t.chars().any(|c| c.is_ascii_control() && !"\n\r\t".contains(c)) { Err(bad("the text has a control character in it: press keys with {\"key\":…}")) } else { Ok(()) };
+        let word = |k: &str| -> Result<Option<String>, String> { match get(k) { None => Ok(None), Some(v) => { let t = text(v).ok_or_else(|| bad(&format!("\"{k}\" takes text")))?; plain(&t)?; Ok(Some(t)) } } };
         let name = |k: &str| word(k)?.filter(|t| !t.is_empty()).ok_or_else(|| bad(&format!("\"{k}\" takes text")));
         let value = |k: &str| get(k).filter(|v| v.is_string() || v.is_number() || v.is_boolean()).cloned().ok_or_else(|| bad(&format!("this step needs \"{k}\": text, a number, or true/false")));
         let yes = |v: Option<&Value>| v.is_some_and(|v| v.as_bool().unwrap_or(v == "true" || v == 1));
@@ -120,7 +122,7 @@ impl Step {
             "double_click" => Step::Click { on: on(action)?, right: false, count: 2, times: 1, mods },
             "hover" => Step::Hover(on(action)?),
             "drag" => Step::Drag { from: on(action)?, to: on("to")?, mods },
-            "set" => Step::Set(on(action)?, value("value")?),
+            "set" => { let v = value("value")?; if let Some(t) = v.as_str() { plain(t)?; } Step::Set(on(action)?, v) }
             "type" => {
                 let into = ["into", "in"].into_iter().find(|k| o.contains_key(*k));
                 Step::Type(word(action)?.unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n"), into.map(on).transpose()?)
@@ -205,7 +207,8 @@ mod tests {
     fn refuses_steps_it_does_not_know() {
         for s in [json!({"clik": "x"}), json!({"set": "x"}), json!({"key": "ctrl+nope"}), json!({"click": 5}), json!("x"),
             json!({"type": "x", "into": 42}), json!({"type": "x", "target": "Name"}), json!({"quit": false}), json!({"focus": "Name"}), json!({"click": "a", "type": "b"}), json!({"replace": "a", "find": "b", "with": ["c"]}),
-            json!({"set": "a", "value": ["b"]}), json!({"click": "a", "times": "often"}), json!({"wait_for": "x", "timeout": "nan"}), json!({"scroll": "a", "to": "end"}), json!({"click": "a", "mods": "hyper"}), json!({"move": [1]})] { assert!(Step::parse(&s).is_err(), "{s}"); }
+            json!({"set": "a", "value": ["b"]}), json!({"click": "a", "times": "often"}), json!({"wait_for": "x", "timeout": "nan"}), json!({"scroll": "a", "to": "end"}), json!({"click": "a", "mods": "hyper"}), json!({"move": [1]}),
+            json!({"type": "a\u{3}"}), json!({"set": "a", "value": "\u{1b}"})] { assert!(Step::parse(&s).is_err(), "{s}"); }
         assert!(Step::parse_all(&json!([])).is_err());
         assert!(matches!(Step::parse(&json!({"type": "x", "into": null, "note": "why not"})), Ok(Step::Type(_, None))));
         assert!(matches!(Step::parse(&json!({"click": "a", "mods": ["ctrl", "shift"]})), Ok(Step::Click { mods: Mods { ctrl: true, shift: true, alt: false, meta: false }, .. })));

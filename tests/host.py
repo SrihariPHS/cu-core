@@ -60,6 +60,8 @@ o = act(NO, {"click": [px + pw / 2, py + ph / 2]}); check(o[1] and log()["status
 for name, step in (("a line end given as a key", {"key": "\n"}), ("a carriage return", {"key": "\r"}), ("the sign for Return", {"key": "⏎"}), ("the numeric Enter", {"key": "enter"}),
                    ("a press and release on the same button", {"drag": "Confirm Sheet", "to": "Confirm Sheet"}), ("Tab and Space typed as text", {"type": "x\t \t "})):
     o = act(NO, {"click": "Sheet field"}, step); check(log()["status"] == "Idle" and (o[1] and o[2].get("needs_yes") or "type" in step), "nor with " + name, o[:2])
+for name, steps in (("a line end in a new name", [{"set": "Sheet field", "value": "hi"}, {"key": "cmd+a"}, {"set": "hi", "value": "yo\n"}]), ("a control character in text", [{"type": "\u0003", "into": "Sheet field"}])):
+    o = act(NO, *steps); check(o[1] and log()["status"] == "Idle", "nor with " + name, o[:2])
 o = act({**NO, "allow": "Confirm Sheet"}, {"set": "Sheet field", "value": "hm"}, {"click": "Confirm Sheet"}); held(o, "a yes is for the first step only")
 o = act({"data": True}, {"set": "Sheet field", "value": "hi"}, {"click": "Confirm Sheet"}, {"wait_gone": "Confirm Sheet"}); check(not o[1] and log()["status"] == "Confirmed hi", "after a yes the same step without the stop does it", o[:2])
 o = act(NO, {"right_click": "Context Area"}, {"click": "Archive"}); check(o[1] and o[2]["needs_yes"]["label"] == "Archive" and log()["status"] == "Confirmed hi", "a context menu opens, its item waits", o[:2]); act(None, {"key": "escape"})
@@ -72,7 +74,7 @@ o = act(NO, {"click": "Item 3"}); check(not o[1] and "needs_yes" not in o[2], "c
 o = act({"stop_before": "^select"}, {"menu": "Edit > Select All"}); check(o[1] and o[2]["needs_yes"]["label"].startswith("Select"), "a menu command", o)
 o = act({"stop_before": "^select"}, {"key": "cmd+a"}); check(o[1] and o[2]["needs_yes"]["label"].startswith("Select"), "and its shortcut", o)
 SEND = {"data": True, "stop_before": "^send"}
-for name, step in (("by a shortcut with Return", {"key": "cmd+return"}), ("the same written another way", {"key": "cmd+\n"}), ("by a function key", {"key": "f5"}), ("by its path", {"click": "Message > Send Later"})):
+for name, step in (("by a shortcut with Return", {"key": "cmd+return"}), ("the same written another way", {"key": "cmd+\n"}), ("by a function key", {"key": "f5"}), ("by its path", {"click": "Message > Send Later"}), ("inside one with such a name", {"menu": "Message > Send As > Plain Text"})):
     o = act(SEND, step); check(o[1] and o[2].get("needs_yes") and log()["status"] == "Confirmed hi", "a menu command, " + name, (o[:2], log()["status"]))
 o = act({"stop_before": "^quit"}, {"quit": True}); check(o[1] and o[2].get("needs_yes"), "quitting", o[:2])
 
@@ -82,9 +84,12 @@ for name, step in (("times", {"click": "Next", "times": 2}), ("a double click", 
     o = act(SEND, {"window": "Traps"}, {"click": "Start over"}, step); check(o[1] and o[2].get("needs_yes", {}).get("label") == "Send" and log()["status"] == "Idle", "a button that becomes Send after the first press, " + name, (o[:2], log()["status"]))
 o = act(SEND, {"window": "Traps"}, {"click": "Start over"}, {"click": "Next"}, {"click": "Send"}); check(o[2].get("needs_yes", {}).get("step") == 4, "and in two steps", o[:2])
 o = act({**SEND, "allow": "Send"}, {"click": "Send"}, {"click": "Start over"}, {"click": "Next"}, {"click": "Send"}); check(o[1] and o[2]["needs_yes"]["step"] == 4 and o[2]["act"]["ran"] == 3 and log()["status"] == "Idle", "a yes lets one press by, and the stop is still there for the next", (o[:2], log()["status"]))
+o = act(SEND, {"window": "Traps"}, {"click": "Start over"}, {"click": "Get ready"}, {"click": "Working"}); check(o[1] and "needs_yes" in o[2] and log()["status"] == "Idle", "a greyed out button that has another name once it can be pressed", (o[:2], log()["status"]))
+o = act(SEND, {"window": "Traps"}, {"click": "Send it"}); held(o, "a button whose name and tooltip both ask for a yes")
+o = act({**SEND, "allow": o[2]["needs_yes"]["label"]}, {"click": "Send it"}); check(not o[1] and log()["status"] == "Sent it", "goes with one yes", (o[:2], log()["status"]))
 act(None, {"window": "CuFixture"})
 
-o = act({"stop_before": "(("}, {"click": "Load Data"}); check(o[1] and "nothing was done" in o[0] and log()["status"] == "Idle", "a stop that cannot be read stops everything", o)
+o = act({"stop_before": "(("}, {"click": "Load Data"}); check(o[1] and "nothing was done" in o[0] and log()["status"] == "Sent it", "a stop that cannot be read stops everything", o)
 o = act(None, {"click": "Load Data"}, {"wait_for": "Loaded"}); check(not o[1] and o[2] is None, "and the next call is free of it", o)
 subprocess.run(["pkill", "-x", "CuFixture"])
 print(f"{failed} failed" if failed else "all passed"); sys.exit(1 if failed else 0)

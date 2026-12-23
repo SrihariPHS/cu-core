@@ -8,7 +8,7 @@ import Foundation
 final class Host {
     let data: Bool, frames: Bool
     let stopBefore: NSRegularExpression?
-    let allow: String?
+    let allow: Set<String>
     private var press = 0, allowed: Int?    // a yes is for one press, though one press can be asked about under several names
     var held: (step: Int, label: String)?   // where an act stopped for a yes
     var ran = 0, of = 0
@@ -18,18 +18,21 @@ final class Host {
         guard let m = (meta as? [String: Any])?["cu"] as? [String: Any] else { return nil }
         data = m["data"] as? Bool ?? false
         frames = m["frames"] as? Bool ?? false
-        allow = m["allow"] as? String
+        allow = Set(m["allow"] as? [String] ?? (m["allow"] as? String).map { [$0] } ?? [])
         guard let said = m["stop_before"], !(said is NSNull) else { stopBefore = nil; return }
         // A guard that cannot be understood must not become no guard.
         guard let s = said as? String, !s.isEmpty, let r = try? NSRegularExpression(pattern: s, options: [.caseInsensitive]) else { throw CUError("_meta.cu.stop_before is not a regular expression; nothing was done") }
         stopBefore = r
     }
 
-    func minds(_ label: String) -> Bool {
-        let s = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty, stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil else { return false }
-        if ran == 0, label == allow, allowed == nil || allowed == press { allowed = press; return false }
-        return true
+    /// The name that needs a yes among all the names of one control; a yes for one of them is a yes for the control.
+    func minds(_ names: [String]) -> String? {
+        let held = names.filter { l in
+            let s = l.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !s.isEmpty && stopBefore?.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+        }
+        if ran == 0, held.contains(where: allow.contains), allowed == nil || allowed == press { allowed = press; return nil }
+        return held.first
     }
     func nextPress() { press += 1 }
 

@@ -327,9 +327,9 @@ final class Act {
 
     private var guarded: Bool { session.host?.stopBefore != nil }
 
-    /// Stops before a press that the program behind this agent wants a yes for, by what the control is called now.
+    /// Stops before a press that the program behind this agent wants a yes for, by all that one control is called now.
     private func ask(_ labels: [String]) throws {
-        guard guarded, let host = session.host, let l = labels.first(where: host.minds) else { return }
+        guard guarded, let l = session.host?.minds(labels) else { return }
         throw NeedsYes(label: l)
     }
 
@@ -357,6 +357,9 @@ final class Act {
             all += words(e, 2)
             if let seen = mem.latest?.entries.first(where: { if case .element(let x)? = $0.target { return same(x, e) }; return false }) { all.append(seen.label) }
         }
+        // Delete > All Messages: a command goes by the name of the menu inside a menu too.
+        var node = roleOf(e) == "MenuItem" ? attrElement(e, kAXParentAttribute) : nil
+        for _ in 0..<8 { guard let n = node, ["Menu", "MenuItem"].contains(roleOf(n)) else { break }; if roleOf(n) == "MenuItem" { all.append(nameOf(n)) }; node = attrElement(n, kAXParentAttribute) }
         return all.filter { !$0.isEmpty }
     }
 
@@ -371,9 +374,14 @@ final class Act {
         return nil
     }
 
-    private func at(_ p: CGPoint) throws -> [AXUIElement] {
+    private func top(at p: CGPoint) -> AXUIElement? {
         var hit: AXUIElement?
         AXUIElementCopyElementAtPosition(appElement(pid), Float(p.x), Float(p.y), &hit)
+        return hit
+    }
+
+    private func at(_ p: CGPoint) throws -> [AXUIElement] {
+        let hit = top(at: p)
         // An app does not say what is at a spot while Stage Manager has it parked: go by where its buttons are.
         return try [hit].compactMap { $0 } + seen().compactMap { b in
             guard presses.contains(b.role), case .element(let e)? = b.target, frame(e)?.contains(p) == true else { return nil }
@@ -391,6 +399,8 @@ final class Act {
         case .element(let e):
             if dropping { try ask(names(e)) }
             try askAbout(e)
+            // What cannot be pressed by itself gets a click, which goes to whatever lies over it.
+            if !textRoles.contains(roleOf(e)), !actions(e).contains(kAXPressAction), let p = try? point(t), let over = top(at: p), !same(over, e), same(attrElement(over, kAXWindowAttribute), attrElement(e, kAXWindowAttribute)) { try askAbout(over) }
         }
     }
 
@@ -398,12 +408,14 @@ final class Act {
     private func askAbout(_ e: AXUIElement) throws {
         let role = roleOf(e)
         if let b = pressed(e) { return try ask(names(b) + (same(b, e) ? [] : names(e))) }
+        // A choice in a list of commands on a page: pressing it does it. In an app's own list it only becomes the chosen one.
+        if ["Row", "Cell", "ListItem"].contains(role), isWeb(e), actions(e).contains(kAXPressAction) { try ask(names(e)) }
         if textRoles.contains(role) || attrString(e, kAXFilenameAttribute) != nil { return }
         if !["Row", "Cell", "Window", "Sheet", "WebArea", "Application", "ScrollArea", "Table", "Outline", "List", "Browser", "SplitGroup", "TabGroup"].contains(role) { try ask(names(e)) }
     }
 
     private func askAboutAll(_ roles: Set<String>, in entries: [Entry]) throws {
-        for b in entries where roles.contains(b.role) { try ask([b.label]); if case .element(let e)? = b.target { try ask(names(e)) } }
+        for b in entries where roles.contains(b.role) { if case .element(let e)? = b.target { try ask([b.label] + names(e)) } else { try ask([b.label]) } }
     }
 
     /// `naming`: Return only ends the editing of a name in a list.
@@ -428,7 +440,11 @@ final class Act {
             try askAboutAll(["MenuItem"], in: lit.isEmpty || web ? items : lit)
         }
         // Space, and Return on a web page, press what has the keys.
-        if let focused, !textRoles.contains(role) { try askAbout(focused) }
+        if let focused, !textRoles.contains(role) { try askAbout(focused) } else if focused == nil, key == "space" { try askAboutAll(presses, in: entries) }
+        // While a page's list of commands is searched, the keys stay in the text and Return does what is lit up in the list.
+        if let focused, isReturn || !textRoles.contains(role), isWeb(focused) {
+            for x in entries where x.selected && !["Tab", "RadioButton"].contains(x.role) && !textRoles.contains(x.role) { if case .element(let e)? = x.target, isWeb(e) { try ask([x.label] + names(e)) } }
+        }
         if key == "space" { return }
         // A button can have a shortcut of its own, and does not say so.
         if commands { return try askAboutAll(presses, in: entries) }
@@ -675,10 +691,11 @@ final class Act {
         if !mods.isEmpty { if mods == .maskShift || mods == .maskCommand, chooseToo(e, upTo: mods == .maskShift) { return }; return clickAt(try point(target), pid, flags: mods) }
         // Save, Next, OK... often enable a moment after the field before them is filled in.
         let enabled = { (attr(e, kAXEnabledAttribute) as? Bool) != false }
-        if !enabled(), !settledFor(0.4, enabled) {
+        let waited = !enabled()
+        if waited, !settledFor(0.4, enabled) {
             // A system Save or Open panel can keep its buttons greyed out for as long as its app is behind another one.
             guard inSheet(e), keyTarget(pid).pid != pid else { throw CUError("it is disabled (greyed out)") }
-            if chooseAgain(), settledFor(0.6, enabled), perform(e, kAXPressAction) { return }
+            if chooseAgain(), settledFor(0.6, enabled) { try askAbout(e); if perform(e, kAXPressAction) { return } }
             focus.release()
             // Not with the app in hand: the agent that has the front may be waiting for this very app.
             if !frontTurn.take(session, within: 0) {
@@ -690,12 +707,14 @@ final class Act {
             let took = CACurrentMediaTime(), name = nameOf(e)
             try inFront(app) {
                 guard settledFor(1, enabled) else { throw CUError("it is disabled (greyed out)") }
+                try askAbout(e)
                 _ = perform(e, kAXPressAction)
                 _ = settledFor(0.5) { attr(e, kAXRoleAttribute) == nil }
             }
             notes.append("this system panel only accepts \"\(name)\" in front, so the app was in front for \(String(format: "%.1f", CACurrentMediaTime() - took)) s")
             return
         }
+        if waited { try askAbout(e) }  // Working… can have become Send
         if selectFile(e) { return }
         if roleOf(e) == "Incrementor", isWeb(e) { return try focusField(e) }  // a part of a date: it takes keys, and has nothing to press
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
@@ -919,12 +938,14 @@ final class Act {
 
     /// Replace all of it: such a field opens with only the part before the extension selected.
     private func finishName(_ field: AXUIElement, _ name: String) throws {
+        let name = name.trimmingCharacters(in: .newlines), naming = inList(field)
+        guard !name.contains(where: { $0.isNewline || $0 == "\t" }) else { throw CUError("a name is one line without tabs") }
         var all = CFRange(location: 0, length: ((attrString(field, kAXValueAttribute) ?? "") as NSString).length)
         _ = setAttr(field, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!)
         typeKeys(name, pid)
         syncEvents()
         guard settled({ attrString(field, kAXValueAttribute) == name }) else { try pressKey("escape", pid, keys: true); throw CUError("the name did not take the new text") }
-        try askBeforeKey("return", naming: true)
+        try askBeforeKey("return", naming: naming)
         try pressKey("return", pid, keys: focus.reaches(pid))
     }
 
@@ -938,6 +959,7 @@ final class Act {
     private func goToFolder(_ path: String, orFile: Bool = false) throws {
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue || orFile else { throw CUError("no folder at \(path)") }
+        for item in menuItems(for: "cmd+shift+g", pid) where guarded { try ask(names(item)) }
         try pressKey("cmd+shift+g", pid, keys: true)
         syncEvents()
         var field: AXUIElement?
@@ -1020,6 +1042,7 @@ final class Act {
     private func choose(_ e: AXUIElement, _ title: String) throws {
         if text(attr(e, kAXValueAttribute)).lowercased() == title.lowercased() { return }
         if title.hasPrefix("/") || title.hasPrefix("~"), inSheet(e) { return try goToFolder((title as NSString).expandingTildeInPath) }
+        if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
         try beforeMenu()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }

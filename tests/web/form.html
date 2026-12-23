@@ -16,6 +16,7 @@
 <label>Delivery day <input id=day type=date></label>
 <label>Delivery time <input id=at type=time></label>
 <button id=submit>Place order</button><p id=out></p>
+<input id=find role=combobox aria-label="Find a command" aria-expanded=true aria-controls=commands><ul id=commands role=listbox aria-label=Commands><li id=c0 role=option>Add project<li id=c1 role=option>Archive project<li id=c2 role=option>Remove project</ul>
 <script>
 // Controlled like React: state follows real input events, never the DOM value alone.
 const state={events:[]};const $=i=>document.getElementById(i);
@@ -31,5 +32,9 @@ for(const t of['mousedown','mouseup','contextmenu','dblclick'])$('c').addEventLi
 $('submit').onclick=()=>{state.submitted=true;send();$('out').textContent='Order placed for '+(state.name||'nobody')};
 $('tray').addEventListener('dragover',e=>e.preventDefault());
 $('tray').addEventListener('drop',e=>{e.preventDefault();$('tray').append($('card'));state.tray=true;send()});
+let lit=0;const options=[$('c0'),$('c1'),$('c2')],light=()=>{options.forEach((o,i)=>{o.setAttribute('aria-selected',i===lit);o.style.background=i===lit?'#cdf':''});$('find').setAttribute('aria-activedescendant','c'+lit)};light();
+const command=o=>{state.command=o.textContent.trim();send()};
+$('find').addEventListener('keydown',e=>{if(e.key==='ArrowDown')lit=Math.min(2,lit+1);else if(e.key==='ArrowUp')lit=Math.max(0,lit-1);else if(e.key==='Enter')command(options[lit]);else return;light();e.preventDefault()});
+options.forEach(o=>o.onclick=()=>command(o));
 send();
 </script>

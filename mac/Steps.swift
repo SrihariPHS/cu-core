@@ -65,9 +65,14 @@ enum Step {
             guard let n = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init), n.isFinite else { throw fail("\"\(k)\" takes a number") }
             return sane(n)
         }
+        /// Control characters and the codes of the function keys are keys, not text: 3 is Enter.
+        func plain(_ t: String) throws {
+            guard !t.unicodeScalars.contains(where: { $0.value < 32 && !"\n\r\t".unicodeScalars.contains($0) || $0.value == 127 || (0xF700...0xF747).contains($0.value) }) else { throw fail("the text has a control character in it: press keys with {\"key\":…}") }
+        }
         func string(_ k: String) throws -> String? {
             guard let v = s[k] else { return nil }
             guard let t = v as? String ?? (v as? NSNumber)?.stringValue else { throw fail("\"\(k)\" takes text") }
+            try plain(t)
             return t
         }
         func name(_ k: String) throws -> String { guard let t = try string(k), !t.isEmpty else { throw fail("\"\(k)\" takes text") }; return t }
@@ -104,6 +109,7 @@ enum Step {
         case "drag": self = .drag(try ref(action), to: try ref("to"), mods: mods)
         case "set":
             guard let v = s["value"], v is String || v is NSNumber else { throw fail("set needs \"value\": text, a number, or true/false") }
+            if let t = v as? String { try plain(t) }
             self = .set(try ref(action), v)
         case "type":
             let into = s["into"] != nil ? "into" : s["in"] != nil ? "in" : nil

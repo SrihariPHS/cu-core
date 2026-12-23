@@ -121,6 +121,7 @@ sees nor controls them:
   cannot be known what a key will press, every button it could be counts, so it sometimes asks once too often.
 - **`allow`** is how to go on after a yes: send the steps from that one on, with `stop_before` still there and
   `"allow": "<the label>"`. It lets that one press of the first step by, and the stop holds for everything after it.
+  Should it stop there again for another button, `allow` also takes a list of labels.
 
 It goes by names. It does not see what a button without one does, a key an app handles itself (Return in a chat's text box, a
 single letter as a shortcut on a web page), or a button that changes its name in the instant between the look and the press. For

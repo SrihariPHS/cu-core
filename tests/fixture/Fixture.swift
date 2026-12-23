@@ -120,20 +120,26 @@ struct Traps: View {
     static var window: NSWindow?
     @ObservedObject var m = model
     @State var last = false
+    @State var ready = false
     @State var name = ""
     var body: some View {
         VStack(alignment: .leading) {
             ForEach(["Alpha", "Beta"], id: \.self) { w in HStack { Text(w); Button("Delete") { m.deleted += w } } }
             Button(last ? "Send" : "Next") { if last { m.status = "Sent" } else { last = true } }
-            Button("Start over") { last = false; m.status = "Idle"; m.deleted = "" }
+            Button("Start over") { last = false; ready = false; m.status = "Idle"; m.deleted = "" }
+            HStack {
+                Button("Get ready") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { ready = true } }
+                Button(ready ? "Send now" : "Working") { m.status = "Sent now" }.disabled(!ready)
+                Button("Send it") { m.status = "Sent it" }.help("Sends the message")
+            }
             TextField("Name", text: $name)
             Plain(view: Traps.recipient)
             Plain(view: Traps.fixed)
             Text(name.isEmpty ? "no name" : "name is \(name)")
-        }.padding(16).frame(width: 260)
+        }.padding(16).frame(width: 340)
     }
     static func show() {
-        let w = NSWindow(contentRect: NSRect(x: 80, y: 300, width: 260, height: 260), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 80, y: 300, width: 340, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Traps"; w.isReleasedWhenClosed = false; w.contentView = NSHostingView(rootView: Traps()); w.orderBack(nil); window = w
     }
 }
@@ -166,6 +172,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     var body: some Scene { Window("CuFixture", id: "main") { Main() }.windowResizability(.contentSize).commands {
         CommandMenu("Message") {
             Button("Send Message") { model.status = "Message sent" }.keyboardShortcut(.return, modifiers: .command)
+            Menu("Send As") { Button("Plain Text") { model.status = "Sent plain" } }
             Button("Send Later") { model.status = "Sent later" }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF5FunctionKey)!)), modifiers: [])
         }
     } }
