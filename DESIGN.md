@@ -26,6 +26,15 @@ One daemon holds the permissions and the warm state; `cu` is a small C client th
 - `Sessions.swift`: one session per connection, with its own window per app. Agents take turns in an app; a turn is given up while
   waiting. Before any key, the caret must be in this agent's own window, or nothing is typed.
 - Save and Open panels of sandboxed apps belong to another process. Keys for them go to whoever really owns the window.
+- An app only takes note that a document has changed when it is done with an event. Text written through accessibility is none, so
+  an event that means nothing follows it; without one the document closes without a question and the text is lost.
+- Posted keys are on their way for a while, and a press through accessibility would overtake them. Typing ends when the field shows
+  the text, not when the keys are sent.
+- Rows out of view cost an app milliseconds each. What they said is remembered as a hint where to look, never as an answer: a hit is
+  read again, and a search that ran out of time goes on where it stopped. "Gone" says so when not every row was looked at.
+- Nothing goes by an app's name. What a control is follows from what it can do (it has an on and an off, it opens, it holds text),
+  and `tests/strange.py` drives apps built to be unfamiliar. What cannot be told that way is per toolkit, not per app: Chromium
+  describes its pages only when asked, and has to be asked again when another program switched that off.
 - Parts of a window that no element covers are compared with the picture once, so a canvas is pointed out instead of missed.
 
 ## Linux and Windows (`cross/`)
