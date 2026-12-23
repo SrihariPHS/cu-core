@@ -95,6 +95,8 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 
 - **Background is the default.** The app never comes to the front and the user's keys keep going to their own window.
   On macOS an app that puts itself in front while it is being opened is sent back at once, unless you went to it yourself.
+  On Windows and Linux a dialog can come up in front for a blink; your window has the front back at once, also when the dialog
+  opens up to six seconds after the agent's call.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
   own, and refuses to use the user's where the screen does not allow that; on Windows input is posted to the window it is meant for.
 - **`foreground: true`** brings the app up for one act and gives the screen back, for the rare app that insists.
