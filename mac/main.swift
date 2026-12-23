@@ -19,27 +19,44 @@ Thread.detachNewThread {
 }
 loopReady.wait()
 let sockPath = ProcessInfo.processInfo.environment["CU_SOCK"] ?? NSHomeDirectory() + "/.cu/core.sock"
-try? FileManager.default.createDirectory(atPath: (sockPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-unlink(sockPath)
-let server = socket(AF_UNIX, SOCK_STREAM, 0)
+func stop(_ why: String) -> Never { FileHandle.standardError.write(Data("cu-core: \(why)\n".utf8)); exit(1) }
+try? FileManager.default.createDirectory(atPath: (sockPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 var addr = sockaddr_un()
 addr.sun_family = sa_family_t(AF_UNIX)
+// Cut short it would be another path, and anybody could be there.
+guard sockPath.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else { stop("the socket path is too long: \(sockPath)") }
 _ = withUnsafeMutableBytes(of: &addr.sun_path) { strlcpy($0.baseAddress!.assumingMemoryBound(to: CChar.self), sockPath, $0.count) }
-let bound = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-guard bound == 0, listen(server, 32) == 0 else { FileHandle.standardError.write(Data("cu-core: cannot bind \(sockPath)\n".utf8)); exit(1) }
-chmod(sockPath, 0o600)
+func atSocket(_ call: (Int32, UnsafePointer<sockaddr>, socklen_t) -> Int32, _ fd: Int32) -> Int32 {
+    withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+}
+let server = socket(AF_UNIX, SOCK_STREAM, 0)
+var there = stat()
+if lstat(sockPath, &there) == 0 {
+    // Only a socket of ours that nobody answers on is left over from before.
+    guard there.st_mode & S_IFMT == S_IFSOCK, there.st_uid == getuid() else { stop("\(sockPath) is there already and is not a socket of mine") }
+    let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard atSocket(connect, probe) != 0 else { stop("already running at \(sockPath)") }
+    close(probe)
+    unlink(sockPath)
+}
+let mask = umask(0o177)  // nobody else's from the start
+let bound = atSocket(bind, server)
+umask(mask)
+guard bound == 0, listen(server, 32) == 0 else { stop("cannot bind \(sockPath)") }
 
 // Ask once (shows the system prompt naming CuCore when launched as the app).
 // Every AX call anywhere gives up after 0.5 s instead of macOS's default 6 s.
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
-_ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }  // or CuCore is not even in that list
+// CU_ASK=0: started by another app, whose name these questions would then carry, and which asks for itself.
+let mayAsk = ProcessInfo.processInfo.environment["CU_ASK"] != "0"
+_ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": mayAsk] as CFDictionary)
+if mayAsk, !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }  // or CuCore is not even in that list
 
 Thread.detachNewThread {
     var number = 0
     while true {
         let client = accept(server, nil, nil)
-        if client < 0 { continue }
+        if client < 0 { usleep(10000); continue }
         number += 1
         let n = number
         Thread.detachNewThread { serve(client, n) }

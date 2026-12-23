@@ -47,6 +47,7 @@ func postMouse(_ event: CGEvent?, _ p: CGPoint, _ pid: pid_t, _ window: AppWindo
 func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
     var flags: CGEventFlags = []
     var keyName = ""
+    if combo.count == 1, let c = combo.first, let key = keyOf(c) { return ([], key) }
     for part in combo.lowercased().split(separator: "+").map(String.init) {
         switch part {
         case "cmd", "command", "super_l": flags.insert(.maskCommand)
@@ -54,11 +55,14 @@ func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
         case "alt", "opt", "option", "alt_l": flags.insert(.maskAlternate)
         case "ctrl", "control", "control_l": flags.insert(.maskControl)
         case "fn": flags.insert(.maskSecondaryFn)
-        default: keyName = part
+        default: keyName = part.count == 1 ? keyOf(part.first!) ?? part : part
         }
     }
     return (flags, keyName)
 }
+
+/// The key a character is typed with that has a name of its own, however it was written.
+func keyOf(_ c: Character) -> String? { c.isNewline || c == "⏎" ? "return" : c == "\t" ? "tab" : c == " " ? "space" : nil }
 
 let namedCharacters = ["return": "\r", "enter": "\r", "tab": "\t", "space": " ", "escape": "\u{1b}", "esc": "\u{1b}",
                        "delete": "\u{7f}", "backspace": "\u{7f}"]
@@ -100,7 +104,7 @@ func keyTarget(_ pid: pid_t) -> (pid: pid_t, window: UInt32) {
 /// Answers with the menu command behind the shortcut when that is greyed out: the app then most likely ignored the key.
 @discardableResult
 func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
-    if combo.count == 1 { typeKeys(combo, pid); return nil }  // a character, exactly as written ("+", "A")
+    if combo.count == 1, keyOf(combo.first!) == nil { typeKeys(combo, pid); return nil }  // a character, exactly as written ("+", "A")
     let (flags, keyName) = parseCombo(combo)
     // Ctrl+End and cmd+End mean the end of the text everywhere else; on a Mac that is cmd+down, and End only scrolls.
     if keyName == "end" || keyName == "home", !flags.isDisjoint(with: [.maskCommand, .maskControl]), let f = focusedElement(pid), textRoles.contains(roleOf(f)) {

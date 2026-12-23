@@ -20,8 +20,13 @@ func shortcut(_ item: AXUIElement) -> String {
     if mods & 2 != 0 { s += "alt+" }
     if mods & 1 != 0 { s += "shift+" }
     if mods & 8 == 0 { s += "cmd+" }
-    return s + char.lowercased()
+    if isLetter(char) { return s + char.lowercased() }
+    let code = (attr(item, "AXMenuItemCmdVirtualKey") as? NSNumber)?.intValue
+    return keyCodes.filter { Int($0.value) == code && $0.key.count > 1 }.map(\.key).max().map { s + $0 } ?? ""
 }
+
+/// Function keys and the like come as characters from a range of their own, or as control characters.
+private func isLetter(_ char: String) -> Bool { char.unicodeScalars.allSatisfy { $0.value > 0x20 && $0.value != 0x7F && !(0xF700...0xF8FF).contains($0.value) } }
 
 /// Is there a menu of this name in the menu bar?
 func hasMenu(_ pid: pid_t, _ title: String) -> Bool {
@@ -99,20 +104,35 @@ func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
 func menuItemFor(_ combo: String, _ pid: pid_t) -> AXUIElement? {
     let (flags, key) = parseCombo(combo)
     guard flags.contains(.maskCommand) || flags.contains(.maskControl), key.count == 1 else { return nil }
+    return menuItems(for: combo, pid, first: true).first
+}
+
+/// The signs menus draw for keys without a letter, for the apps that name such a key in no other way.
+private let glyphs = ["return": [0x0B, 0x0C, 0x0D, 0x04], "enter": [0x0B, 0x0C, 0x0D, 0x04], "tab": [0x02, 0x03], "space": [0x09], "escape": [0x1B], "esc": [0x1B],
+                      "delete": [0x17], "backspace": [0x17], "forwarddelete": [0x0A], "left": [0x64], "right": [0x65], "up": [0x68], "down": [0x6A]]
+
+/// Every menu command this shortcut can give, whatever key it uses: cmd+return, F5, plain delete.
+func menuItems(for combo: String, _ pid: pid_t, first: Bool = false) -> [AXUIElement] {
+    let (flags, key) = parseCombo(combo)
+    let code = keyCodes[key].map(Int.init), signs = glyphs[key] ?? [], written = namedCharacters[key]
+    func uses(_ item: AXUIElement) -> Bool {
+        if let c = attrString(item, "AXMenuItemCmdChar"), !c.isEmpty, isLetter(c) || key.count == 1 || c == written || c == "\u{3}" { return key.count == 1 ? c.lowercased() == key : c == written || c == "\u{3}" && written == "\r" }
+        guard key.count > 1 else { return false }
+        if let v = (attr(item, "AXMenuItemCmdVirtualKey") as? NSNumber)?.intValue, v != 0, v == code { return true }
+        return (attr(item, "AXMenuItemCmdGlyph") as? NSNumber).map { signs.contains($0.intValue) } ?? false
+    }
     var want = flags.contains(.maskCommand) ? 0 : 8
     if flags.contains(.maskShift) { want |= 1 }
     if flags.contains(.maskAlternate) { want |= 2 }
     if flags.contains(.maskControl) { want |= 4 }
     let app = AXUIElementCreateApplication(pid)
-    guard let bar = attr(app, kAXMenuBarAttribute) else { return nil }
-    var found: AXUIElement?
+    guard let bar = attr(app, kAXMenuBarAttribute) else { return [] }
+    var found: [AXUIElement] = []
     func scan(_ node: AXUIElement, _ depth: Int) {
-        if found != nil || depth > 4 { return }
+        if depth > 4 { return }
         for item in menuChildren(node) {
-            if let ch = attr(item, "AXMenuItemCmdChar") as? String, ch.lowercased() == key,
-               ((attr(item, "AXMenuItemCmdModifiers") as? Int) ?? 0) == want {
-                found = item; return
-            }
+            if first, !found.isEmpty { return }
+            if uses(item), ((attr(item, "AXMenuItemCmdModifiers") as? Int) ?? 0) == want { found.append(item) }
             scan(item, depth + 1)
         }
     }

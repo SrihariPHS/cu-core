@@ -8,6 +8,7 @@ import json, os, re, socket, statistics, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
 LOG = os.path.join(tempfile.mkdtemp(), "log.json")
+if subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode == 0: sys.exit("not started: Calculator is open, and these tests use and quit it")
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
 
 def tool(name, **args):
@@ -17,6 +18,7 @@ def tool(name, **args):
     return r["content"][0]["text"], r["isError"], (time.perf_counter() - t) * 1000
 
 def act(*steps): return tool("act", app="CuFixture", steps=list(steps))
+def ask(what): p = os.path.join(os.path.dirname(LOG), what); open(p, "w").write(what); return p
 def log(): time.sleep(0.15); return json.load(open(LOG))
 def front(): return next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
 def check(ok, what, detail=""):
@@ -91,10 +93,33 @@ o = act({"double_click": "CANVAS TARGET"}); check("Row[" not in o[0] and o[2] < 
 o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0] and "Loaded" not in o[0], "a misspelt step is refused before anything runs", o)
 o = act({"click": "No Such Button"}, {"click": "Load Data"}); check(o[1] and "1 later step not run" in o[0] and "Load Data" in o[0], "a missing target stops the batch and lists what is there", o)
 o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2100, f"wait_for gives up on time ({o[2]:.0f} ms)", o)
+# Steps that are not what they seem are refused before anything runs.
+act({"set": "Full name", "value": "Alice"}, {"set": "Search items", "value": ""}, {"click": "Search items"})
+for bad, says in (({"type": "x", "into": 42}, "into"), ({"type": "x", "target": "Full name"}, "into"), ({"quit": False}, "quit"), ({"focus": "Full name"}, "click it"), ({"click": "Load Data", "type": "x"}, "one action per step"),
+                  ({"replace": "Notes", "find": "one", "with": ["x"]}, "with"), ({"set": "Full name", "value": ["x"]}, "value"), ({"click": "Load Data", "times": "often"}, "number"), ({"scroll": "Notes", "to": "end"}, "bottom")):
+    o = act({"set": "Full name", "value": "Changed"}, bad); d = log(); check(o[1] and "bad step" in o[0] and says in o[0] and d["name"] == "Alice" and d["search"] == "", f"refused: {json.dumps(bad)}", (o, d["name"], d["search"]))
+o = act({"type": "ok", "into": "Search items", "timeout": None, "note": "search"}); check(not o[1] and log()["search"] == "ok", "an empty field or a remark in a step does no harm", o)
+
+# Checks say what is there.
+act({"set": "Full name", "value": ""}); o = act({"expect": "Full name", "value": ""}); check(not o[1], "an empty field is empty", o)
+o = act({"expect": "Full name", "value": "Full name", "timeout": 0.3}); check(o[1] and "empty" in o[0], "and does not contain its own name", o)
+i = re.search(r'^(e\d+) \w+ "Load Data"', tool("state", app="CuFixture")[0], re.M).group(1)
+o = act({"expect_gone": i, "timeout": 0.3}); check(o[1], "an element is not gone while it is there, asked by its id", o)
+o = act({"wait_for": i, "timeout": 1}); check(not o[1], "and can be waited for by its id", o)
+o = tool("state", app="CuFixture", find="9223372036854775807"); check("CuFixture" in o[0], "a huge number to look for ends nothing", o)
+o = act({"type": "secret words", "into": "Search items"}); check("secret words" not in o[0].split("\n")[0] and "12 characters" in o[0], "what was typed is not repeated in the report", o)
+
+tool("open", app=ROOT + "/build/CuFixture.app", file=ask("traps")); time.sleep(0.5); act({"window": "Traps"}, {"click": "Start over"})
+o = act({"click": "Delete"}); two = re.findall(r'(e\d+) Button "Delete" \(after "(\w+)"\)', o[0]); check(o[1] and [w for _, w in two] == ["Alpha", "Beta"] and log()["deleted"] == "", "two buttons of one name: neither is pressed, and it says which is which", o)
+o = act({"click": two[1][0]}) if len(two) == 2 else ("", True); check(not o[1] and log()["deleted"] == "Beta", "the id presses the right one", (o, log()["deleted"]))
+o = act({"set": "Name", "value": "Ada"}, {"click": "Name"}, {"type": "x", "into": "Recipient"}, {"click": "Next"}); s = tool("state", app="CuFixture")[0]
+check(o[1] and "did not take the caret" in o[0] and log()["recipient"] == "" and "name is Ada" in s and "Next" in s, "a field that does not take the caret: nothing is typed into the one that has it, and the batch stops", (o, s))
+o = tool("act", app="CuFixture", return_state=False, steps=[{"set": "Fixed", "value": "new"}, {"click": "Next"}]); s = tool("state", app="CuFixture")[0]
+check(o[1] and "did not take it" in o[0] and log()["fixed"] == "as it was" and "Next" in s, "a field that refuses the text is an error, also in a short answer", (o, s))
+act({"click": "close window"}); act({"window": "CuFixture"})
 check(front() == "Finder", "Finder is still in front after everything")
 
 # Difficult apps: the fixture does what the file it opens says.
-def ask(what): p = os.path.join(os.path.dirname(LOG), what); open(p, "w").write(what); return p
 APP = ROOT + "/build/CuFixture.app"
 subprocess.run(["pkill", "-STOP", "-x", "CuFixture"]); o = act({"wait_gone": "Load Data", "timeout": 2}); subprocess.run(["pkill", "-CONT", "-x", "CuFixture"])
 check(o[1] and "is still" in o[0] and "not answering" in o[0], f"an app that is stuck does not count as gone ({o[2]:.0f} ms)", o)

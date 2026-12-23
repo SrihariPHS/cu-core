@@ -20,6 +20,8 @@ replacing, bold, PDF export, a booking wizard, paged invoices, a rich editor), o
 
 | | passed | time | calls | tokens read |
 |---|---|---|---|---|
+| Haiku, first contact | 11/12 | 19.1 s | 9.1 | 95k |
+| Luna, first contact | 7/12 | 24.9 s | 6.2 | 167k |
 | Haiku, morning | 10/12 | 22.1 s | 9.0 | 138k |
 | Luna, morning | 9/12 | 15.1 s | 3.8 | 112k |
 | **Haiku, 3.1** | **12/12** | **12.2 s** | **5.8** | **50k** |
@@ -29,13 +31,16 @@ The one miss at the end: Luna wrote what it was about to do and stopped. The sco
 from, so they show that the faults are gone, not how an unknown task will go; for that take the first contact. What went wrong and
 is fixed: menus of an app behind read as greyed out; a full path only worked in panels labelled "Save As:"; cards on web pages
 could not be carried; opening a folder was reported as an error; `⏎` was not understood; a drag that moved nothing passed as done.
-One of Luna's morning runs was first counted wrong by the test and is counted right here. The thirteen tasks below were not run again.
+One of Luna's morning runs was first counted wrong by the test and is counted right here (the raw file still says 8). In between,
+at midday, the same tasks gave 22/24 and 29/32. The invoice task only looked at the last reminder that was sent; it now wants
+exactly one. The thirteen tasks below were not run again. After these runs an independent review led to stricter checks (wrong
+fields, buttons of one name, presses that need a yes); see the git log.
 
 ## cu-core 3: whole tasks by real models (2026-12-22)
 
 Mac mini M4, macOS 26.6.2, other work running. Models: Claude Haiku 5.5 at medium effort and GPT-6 Luna, chosen because small
 models show a tool's faults first. Each got a task in plain words and only the cu tools. Scoring looks at the file, the page or
-the app afterwards, never at what the model says. Averages are per task and include the model's own time.
+the app afterwards; tasks that ask something (a sum, a definition, a setting) are scored by the answer. Averages are per task and include the model's own time.
 
 **Before and after, macOS** (13 tasks, one run each):
 
@@ -74,7 +79,7 @@ missed a rename in Finder, and its web task did not count for the tool (the test
 System Settings, which was not running, because the error did not say to open it; the error now does. An earlier 3.1 build scored
 11/13 with Luna: "×" was not found on a Calculator button called Multiply, which was then fixed, and a wrong spot on the canvas.
 Haiku's row is the first 3.1 build. The web task of Codex computer use was run again on its own, after two attempts that failed
-because of the test setup and not the tool.
+because of the test setup and not the tool. The raw records of this table were not kept, so unlike the others it cannot be recounted.
 
 **Linux** (6 tasks, one run each: Mousepad, Galculator, Firefox, Chromium, and one across three apps):
 

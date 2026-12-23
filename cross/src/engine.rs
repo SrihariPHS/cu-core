@@ -134,7 +134,7 @@ impl<P: Platform> Engine<P> {
         for (i, (s, r)) in found.into_iter().enumerate() {
             let c = r.center();
             out.push(Entry { id: format!("t{}", i + 1), text: format!("Text \"{}\"", clip(&s, 160)), role: "Text", label: s, value: String::new(),
-                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], enabled: true });
+                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], enabled: true, focused: false });
         }
         let known = &mut self.apps.entry(app.pid).or_default().ids.known;
         known.retain(|k, _| !k.starts_with('t'));
@@ -184,10 +184,35 @@ impl<P: Platform> Engine<P> {
 
     fn open(&mut self, a: &Value) -> Res<Reply> {
         let app = self.launch(arg(a, "app").unwrap_or(""), arg(a, "file").or(arg(a, "url")))?;
+        let shown = arg(a, "file").filter(|f| !f.contains("://")).and_then(|f| self.show_document(&app, f));
         // A window can be there before anything in it is.
         let end = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < end && !stopped() && self.read(&app, None, false)?.entries.iter().filter(|e| !e.is_note()).count() < 3 { sleep(60); }
-        self.state(&serde_json::json!({"app": app.pid.to_string()}))
+        let mut r = self.state(&serde_json::json!({"app": app.pid.to_string()}))?;
+        if let Some(note) = shown { r.text = format!("note: {note}\n{}", r.text); }
+        Ok(r)
+    }
+
+    /// Work in the window that shows this file. Windows give only a title, so a window that was there before may show
+    /// another file of the same name: then it says so.
+    fn show_document(&mut self, app: &AppInfo, file: &str) -> Option<String> {
+        let name = file.rsplit(['/', '\\']).next()?.to_lowercase();
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0).to_string();
+        let folder = file.rsplit(['/', '\\']).nth(1).unwrap_or("").to_lowercase();
+        let end = Instant::now() + Duration::from_millis(1500);
+        loop {
+            let all = self.p.windows(app).ok()?;
+            let own = self.apps.get(&app.pid).and_then(|m| m.window);
+            let fit: Vec<_> = all.iter().filter(|w| !w.popup && !stem.is_empty() && w.title.to_lowercase().contains(&stem)).collect();
+            let best = fit.iter().find(|w| Some(w.key) == own).or_else(|| fit.iter().find(|w| !folder.is_empty() && w.title.to_lowercase().contains(&folder))).or(if fit.len() == 1 { fit.first() } else { None });
+            if let Some(w) = best {
+                let (key, opened) = (w.key, Some(w.key) == own);
+                self.apps.entry(app.pid).or_default().window = Some(key);
+                return if opened { None } else { Some(format!("\"{}\" was open already and is taken for this file by its title: check that it is", w.title)) };
+            }
+            if Instant::now() >= end || stopped() { return Some(format!("no window is called {name}: check that what follows is that file")); }
+            sleep(60);
+        }
     }
 
     /// At most `longest` pixels on its long side. Remembers how its pixels map to the screen, so {click:[x,y]} can
@@ -213,6 +238,10 @@ impl<P: Platform> Engine<P> {
     fn switch(&mut self, app: &AppInfo, title: &str) -> Res<()> {
         let q = title.to_lowercase();
         let all = self.p.windows(app)?;
+        // Part of a title that fits several windows does not say which one is meant.
+        let mut fit: Vec<&str> = all.iter().map(|w| w.title.as_str()).filter(|t| t.to_lowercase().contains(&q)).collect();
+        fit.sort(); fit.dedup();
+        if fit.len() > 1 && !fit.iter().any(|t| t.to_lowercase() == q) { return Err(format!("\"{title}\" fits several windows, give the whole title: {}", fit.join(", "))); }
         let w = all.iter().find(|w| w.title.to_lowercase() == q).or_else(|| all.iter().find(|w| w.title.to_lowercase().contains(&q)))
             .ok_or_else(|| format!("no window \"{title}\"; have: {}", all.iter().map(|w| w.title.as_str()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ")))?;
         self.apps.entry(app.pid).or_default().window = Some(w.key);
@@ -277,9 +306,13 @@ impl<P: Platform> Engine<P> {
         if let Some(c) = cell { return e.cells.get(c.wrapping_sub(1)).cloned().map(Target::El).ok_or_else(|| format!("{id} has {} columns", e.cells.len())); }
         if let Some(Target::El(el)) = &e.target {
             if !self.p.alive(el) {
-                // The app rebuilt this part of its UI: find the element that took its place.
+                // The app rebuilt this part of its UI: find the element that took its place. One of several with that name may
+                // be the wrong one, also when it is the only one left.
+                let alike = |n: &&Entry<P::El>| n.role == e.role && !e.label.is_empty() && n.label == e.label;
+                let were = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).map_or(0, |s| s.entries.iter().filter(alike).count());
                 let screen = self.reread(act, None)?;
-                return screen.entries.iter().find(|n| n.id == id).or_else(|| screen.entries.iter().find(|n| n.role == e.role && !e.label.is_empty() && n.label == e.label))
+                let are = screen.entries.iter().filter(alike).count();
+                return screen.entries.iter().find(|n| n.id == id).or_else(|| if were <= 1 && are == 1 { screen.entries.iter().find(alike) } else { None })
                     .and_then(|n| n.target.clone()).ok_or_else(|| format!("{id} ({}) is gone from the screen", e.text));
             }
         }
@@ -300,11 +333,15 @@ impl<P: Platform> Engine<P> {
             match find(name, &screen.entries) {
                 Match::One(hit) => return Ok(hit.target.clone().unwrap()),
                 Match::Many(all) => {
-                    if all.iter().all(|e| e.label == all[0].label) {
-                        act.notes.push(format!("\"{name}\" matches {} ({}); used the first", all.len(), all.iter().take(5).map(|e| e.id.as_str()).collect::<Vec<_>>().join(", ")));
-                        return Ok(all[0].target.clone().unwrap());
+                    // A link and the words in it, both of the same name: whichever is pressed, it is the same press.
+                    let places: Vec<Option<Rect>> = all.iter().map(|e| if let Some(Target::El(x)) = &e.target { self.p.rect(x) } else { None }).collect();
+                    if let Some(Some(big)) = places.iter().max_by(|a, b| a.map_or(0.0, |r| r.w * r.h).total_cmp(&b.map_or(0.0, |r| r.w * r.h))) {
+                        let same_role = all.iter().all(|e| e.role == all[0].role);
+                        let inside = |r: &Rect| r.w > 0.0 && r.x >= big.x - 2.0 && r.y >= big.y - 2.0 && r.x + r.w <= big.x + big.w + 2.0 && r.y + r.h <= big.y + big.h + 2.0
+                            && (!same_role || (r.center().x - big.center().x).abs() < 3.0 && (r.center().y - big.center().y).abs() < 3.0);
+                        if places.iter().all(|p| p.as_ref().is_some_and(inside)) { return Ok(all[0].target.clone().unwrap()); }
                     }
-                    return Err(format!("\"{name}\" is ambiguous: {}", all.iter().take(8).map(|e| e.line()).collect::<Vec<_>>().join("; ")));
+                    return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries)));
                 }
                 Match::None => {}
             }
@@ -329,7 +366,7 @@ impl<P: Platform> Engine<P> {
     fn holder(&mut self, act: &mut Act, r: &Ref, find: &str) -> Res<Option<P::El>> {
         let Ref::Name(name) = r else { return Ok(None) };
         if !(find.contains(name.as_str()) || name.contains(find)) || self.apps.get(&act.app.pid).is_some_and(|m| m.ids.known.contains_key(name)) { return Ok(None); }
-        let fields: Vec<_> = self.reread(act, None)?.entries.into_iter().filter(|e| matches!(e.role, "TextArea" | "TextField")).filter_map(|e| if let Some(Target::El(x)) = e.target { Some((e.text.contains("*focused"), x)) } else { None }).collect();
+        let fields: Vec<_> = self.reread(act, None)?.entries.into_iter().filter(|e| matches!(e.role, "TextArea" | "TextField")).filter_map(|e| if let Some(Target::El(x)) = e.target { Some((e.focused, x)) } else { None }).collect();
         let mut hits: Vec<_> = fields.into_iter().filter(|(_, x)| self.p.text(x).contains(find)).collect();
         if hits.len() > 1 { hits.retain(|h| h.0); }
         Ok((hits.len() == 1).then(|| hits.remove(0).1))
@@ -438,7 +475,7 @@ impl<P: Platform> Engine<P> {
             }
             Step::Set(on, v) => { let e = self.element(act, on)?; self.set(act, &e, v)?; }
             Step::Type(s, into) => {
-                if let Some(r) = into { let t = self.resolve(act, r)?; self.click(act, &t, false, 1, Mods::default())?; }
+                if let Some(r) = into { let t = self.resolve(act, r)?; self.click(act, &t, false, 1, Mods::default())?; self.confirm_moved(act, &t)?; }
                 let w = self.enter(act)?;
                 if !self.p.insert_text(&w, s) { self.with_input(act, |x, w| x.p.type_text(w, s))?; }
             }
@@ -474,7 +511,7 @@ impl<P: Platform> Engine<P> {
                 if let Some(f) = find.as_ref().filter(|_| found.is_empty()) { return Err(format!("\"{}\" not found in text", clip(f, 60))); }
                 let (start, len) = match (found.first(), &words) { (Some(at), Some(w)) => (*at, w.chars().count()), _ => (0, whole.chars().count()) };
                 self.click(act, &Target::El(e.clone()), false, 1, Mods::default())?;
-                if !self.p.select_text(&e, start, len) { return Err("the app does not let words be selected this way: drag over them, or click and use shift with the arrow keys".into()); }
+                if !self.p.select_text(&e, start, len) && !self.select_with_keys(act, &e, &whole, start, len)? { return Err("the app does not let words be selected this way: drag over them, or click and use shift with the arrow keys".into()); }
                 if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; selected the first (a longer piece of the text picks another)", clip(words.as_deref().unwrap_or(""), 40), found.len())); }
             }
             Step::Menu(path) => self.menu(act, path)?,
@@ -502,6 +539,43 @@ impl<P: Platform> Engine<P> {
             _ => unreachable!("handled in run"),
         }
         Ok(())
+    }
+
+    /// As a person would: to the start, along, and on with shift held. True if that is then what the app says is selected.
+    fn select_with_keys(&mut self, act: &mut Act, e: &P::El, whole: &str, start: usize, len: usize) -> Res<bool> {
+        if start + len > 2000 { return Ok(false); }
+        let area = self.entry(act, e).is_some_and(|x| x.role == "TextArea");
+        // The click that put the caret here can come so soon after another one that it chooses a word: let that pass first.
+        sleep(60);
+        self.p.quiet(&act.app, 300);
+        self.with_input(act, |x, w| {
+            x.p.key(w, "home", Mods { ctrl: area, ..Mods::default() })?;
+            for _ in 0..start { x.p.key(w, "right", Mods::default())?; }
+            for _ in 0..len { x.p.key(w, "right", Mods { shift: true, ..Mods::default() })?; }
+            Ok(())
+        })?;
+        let want = format!("(selected \"{}\")", clip(&whole.chars().skip(start).take(len).collect::<String>(), 60));
+        for i in 0..6 {
+            if i > 0 { sleep(80); }
+            if self.reread(act, None)?.entries.iter().any(|x| x.text.contains(&want) && matches!(&x.target, Some(Target::El(t)) if t == e)) { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    /// The caret is still in another field than the one that was clicked: what is typed next would go there.
+    fn confirm_moved(&mut self, act: &mut Act, to: &Target<P::El>) -> Res<()> {
+        let held = |s: &Screen<P::El>| s.entries.iter().find(|e| e.focused && e.is_text()).and_then(|e| if let Some(Target::El(x)) = &e.target { Some((x.clone(), e.label.clone())) } else { None });
+        let Some((was, name)) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).and_then(held) else { return Ok(()) };
+        if matches!(to, Target::El(e) if *e == was) { return Ok(()); }
+        let Some(there) = self.p.rect(&was) else { return Ok(()) };
+        let at = match to { Target::Spot(p) => Some(*p), Target::El(e) => self.p.rect(e).map(|r| r.center()) };
+        if at.is_some_and(|p| p.x >= there.x && p.x <= there.x + there.w && p.y >= there.y && p.y <= there.y + there.h) { return Ok(()); }
+        let end = Instant::now() + Duration::from_millis(400);
+        loop {
+            if held(&self.reread(act, None)?).is_none_or(|now| now.0 != was) { return Ok(()); }
+            if Instant::now() >= end || stopped() { return Err(format!("this did not take the caret, which is still in \"{}\"; nothing was typed", clip(&name, 40))); }
+            sleep(40);
+        }
     }
 
     fn scroll_point(&mut self, act: &mut Act, on: &Option<Ref>) -> Res<Point> {
@@ -553,7 +627,7 @@ impl<P: Platform> Engine<P> {
         }
         if matches!(role, "PopUpButton" | "MenuButton") { let w = self.enter(act)?; return self.p.choose(&w, e, &s); }
         if matches!(role, "Slider" | "Stepper") {
-            let want: f64 = s.trim_matches([' ', '%']).parse().map_err(|_| "needs a number")?;
+            let want: f64 = s.trim_matches([' ', '%']).parse().ok().filter(|n: &f64| n.is_finite()).ok_or("needs a number")?;
             let (_, lo, hi) = self.p.number(e).ok_or("it does not report a value")?;
             if want < lo || want > hi { return Err(format!("range is {lo}..{hi}")); }
             let near = ((hi - lo) * 0.004).max(1e-6);
@@ -585,12 +659,32 @@ impl<P: Platform> Engine<P> {
         if self.p.set_text(e, &s) && self.until(300, |x| x.p.text(e) == s) {
             // The next key belongs in this field.
             let w = self.enter(act)?;
+            if !matches!(role, "TextField" | "TextArea" | "SearchField" | "ComboBox") { return Ok(()); }
             return if self.p.focus(&w, e) { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) };
         }
+        // Clicking anything else would press it.
+        if !matches!(role, "TextField" | "TextArea" | "SearchField" | "ComboBox") { return Err(format!("{} cannot be given a value: click it, or name the field you mean", if role.is_empty() { "this" } else { role })); }
         // The app ignores set values: select everything and type over it.
+        let old = self.p.text(e);
         self.click(act, &Target::El(e.clone()), false, 1, Mods::default())?;
         self.with_input(act, |x, w| { x.p.key(w, "a", Mods { ctrl: true, ..Mods::default() })?; if s.is_empty() { x.p.key(w, "delete", Mods::default()) } else { x.p.type_text(w, &s) } })?;
-        if !self.until(400, |x| x.p.text(e).trim_end() == s.trim_end()) { let now = self.p.text(e); act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60))); }
+        if !self.until(400, |x| x.p.text(e).trim_end() == s.trim_end()) {
+            let mut now = self.p.text(e);
+            // Some apps (GTK 4) say late what is in a field, and only to somebody who reads the window again.
+            let late = Instant::now() + Duration::from_millis(1200);
+            while !took(&now, &s) && Instant::now() < late && !stopped() {
+                let screen = self.reread(act, None)?;
+                if let Some(x) = screen.entries.iter().find(|x| matches!(&x.target, Some(Target::El(t)) if t == e)) { now = x.value.clone(); }
+                if !took(&now, &s) { sleep(60); now = self.p.text(e); }
+            }
+            if now.trim_end() == s.trim_end() { return Ok(()); }
+            let mut signs = now.chars();
+            let hidden = signs.next().is_some_and(|c| matches!(c, '•' | '●' | '*') && signs.all(|d| d == c)); // a password
+            if hidden && now.chars().count() == s.chars().count() { return Ok(()); }
+            // An empty field can show its hint as if it were its text.
+            if !took(&now, &s) && !(s.is_empty() && now != old) { return Err(format!("the field did not take it: it reads \"{}\"", clip(&now, 60))); }
+            act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60)));
+        }
         Ok(())
     }
 
@@ -599,14 +693,28 @@ impl<P: Platform> Engine<P> {
     fn wait_for(&mut self, act: &mut Act, wanted: &str, gone: bool, timeout: f64) -> Res<()> {
         let q = wanted.to_lowercase();
         let end = act.end.min(Instant::now() + Duration::from_secs_f64(timeout));
+        // An id is that element, not text that happens to read "e1".
+        let known = self.apps.get(&act.app.pid).and_then(|m| m.ids.known.get(wanted)).cloned();
         loop {
-            // While waiting for something to go, the window itself may be what goes.
-            let there = match self.read(&act.app.clone(), None, false) { Ok(s) => s.entries.iter().any(|e| !e.is_bare_canvas() && e.text.to_lowercase().contains(&q)), Err(e) => if gone { false } else { return Err(e) } };
-            if there != gone { return Ok(()); }
+            // While waiting for something to go, the window itself may be what goes. An app that does not answer, or not in
+            // time, shows nothing, which does not mean that it is gone.
+            let (there, sure) = match self.read(&act.app.clone(), None, false) {
+                Ok(s) => (s.entries.iter().any(|e| if known.is_some() { e.id == wanted } else { !e.is_bare_canvas() && e.text.to_lowercase().contains(&q) }), !s.partial),
+                Err(e) if gone => (false, self.closed(&act.app, &e)),
+                Err(e) => return Err(e),
+            };
+            // A row can be scrolled out of view and still be there.
+            let there = there || gone && matches!(&known, Some(Entry { role: "Row", target: Some(Target::El(e)), .. }) if self.p.alive(e));
+            if there != gone && (sure || !gone) { return Ok(()); }
             if stopped() { return Err("stopped".into()); }
             if Instant::now() >= end { return Err(format!("\"{wanted}\" {} on screen after {timeout} s", if gone { "is still" } else { "did not appear" })); }
             sleep(60);
         }
+    }
+
+    /// Has the app ended, or closed its last window? Not known if the system does not say.
+    fn closed(&mut self, app: &AppInfo, _why: &str) -> bool {
+        match self.p.apps() { Ok(all) if !all.iter().any(|a| a.pid == app.pid) => true, Ok(_) => self.p.windows(app).is_ok_and(|w| w.is_empty()), Err(_) => false }
     }
 
     /// A check: true now or within `timeout`, else the act stops here and says what was there instead.
@@ -618,15 +726,22 @@ impl<P: Platform> Engine<P> {
         let mut was = None;
         loop {
             let screen = self.read(&act.app.clone(), None, false)?;
-            let entry = screen.entries.iter().find(|e| &e.id == name).or_else(|| if let Match::One(e) = find(name, &screen.entries) { Some(e) } else { None });
-            if let Some((Some(Target::El(e)), label, shown)) = entry.map(|e| (e.target.clone(), e.label.clone(), e.value.clone())) {
-                let now = match (value, self.p.checked(&e)) { (Value::Bool(_), Some(c)) => c.to_string(), _ => { let t = if shown.is_empty() { self.p.text(&e) } else { shown }; if t.is_empty() { label } else { t } } };
+            let entry = match screen.entries.iter().find(|e| &e.id == name) {
+                Some(e) => Some(e),
+                None => match find(name, &screen.entries) {
+                    Match::One(e) => Some(e), Match::None => None,
+                    Match::Many(all) => { if Instant::now() < end && !stopped() { sleep(50); continue; } return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))); }
+                },
+            };
+            if let Some((Some(Target::El(e)), label, shown, holds)) = entry.map(|e| (e.target.clone(), e.label.clone(), e.value.clone(), e.is_text())) {
+                // An empty field is empty, whatever it is called.
+                let now = match (value, self.p.checked(&e)) { (Value::Bool(_), Some(c)) => c.to_string(), _ => { let t = if shown.is_empty() { self.p.text(&e) } else { shown }; if t.is_empty() && !holds { label } else { t } } };
                 let same = now.to_lowercase() == want.to_lowercase() || matches!((now.parse::<f64>(), want.parse::<f64>()), (Ok(a), Ok(b)) if (a - b).abs() < 1e-6);
                 if same { return Ok(()); }
                 was = Some(now);
             }
             if stopped() { return Err("stopped".into()); }
-            if Instant::now() >= end { return Err(match was { Some(w) => format!("expected {name} to be \"{want}\" but it is \"{}\"", clip(&w, 120)), None => format!("expected {name} to be \"{want}\" but it is not on screen") }); }
+            if Instant::now() >= end { return Err(match was { Some(w) if w.is_empty() => format!("expected {name} to be \"{want}\" but it is empty"), Some(w) => format!("expected {name} to be \"{want}\" but it is \"{}\"", clip(&w, 120)), None => format!("expected {name} to be \"{want}\" but it is not on screen") }); }
             sleep(50);
         }
     }
@@ -679,7 +794,10 @@ impl<P: Platform> Engine<P> {
             }
             done.push(said);
         }
-        if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) { return if failed { Err(out) } else { Ok("ok".to_string().into()) }; }
+        if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) {
+            let notes: String = act.notes.iter().map(|n| format!("note: {n}\n")).collect();
+            return if failed { Err(out + &notes) } else { Ok(if notes.is_empty() { "ok".to_string() } else { format!("ok\n{notes}") }.into()) };
+        }
         match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
         for n in &act.notes { out += &format!("note: {n}\n"); }
 
@@ -697,7 +815,7 @@ impl<P: Platform> Engine<P> {
                     wants_picture = true;
                 } else if !says {
                     // The steps may well have worked and ended where they began (the same sum again), so show what is there.
-                    let there: Vec<String> = after.entries.iter().filter(|e| e.role == "Text" || e.text.contains("*focused")).take(8).map(|e| e.line()).collect();
+                    let there: Vec<String> = after.entries.iter().filter(|e| e.role == "Text" || e.focused).take(8).map(|e| e.line()).collect();
                     out += &format!("{}{}", if change.is_empty() { "(looks the same as before" } else { "\n(nothing else changed" }, if there.is_empty() { ")".into() } else { format!("; now on screen:)\n{}", there.join("\n")) });
                 }
             }
@@ -728,8 +846,9 @@ impl<P: Platform> Engine<P> {
             Step::Click { on, right, count, times, .. } => format!("{}{}{}", if *right { "right-click " } else if *count > 1 { "double-click " } else { "click " }, name(on), if *times > 1 { format!(" x{times}") } else { String::new() }),
             Step::Hover(r) => format!("hover {}", name(r)),
             Step::Drag { from, to, .. } => format!("drag {} to {}", name(from), name(to)),
-            Step::Set(r, v) => format!("set {} to \"{}\"", name(r), clip(&v.as_str().map(String::from).unwrap_or_else(|| v.to_string()), 40)),
-            Step::Type(s, _) => format!("type \"{}\"", clip(s, 40)),
+            // Not what was typed: it can be a password, and this line ends up in logs. What a field reads now is in the change.
+            Step::Set(r, _) => format!("set {}", name(r)),
+            Step::Type(s, into) => { let n = s.chars().count(); format!("type {n} character{}{}", if n == 1 { "" } else { "s" }, into.as_ref().map(|r| format!(" into {}", name(r))).unwrap_or_default()) }
             Step::Key(k, n) => format!("key {}{}", k.iter().map(|(k, m)| format!("{}{}{}{}{k}", if m.ctrl { "ctrl+" } else { "" }, if m.alt { "alt+" } else { "" }, if m.shift { "shift+" } else { "" }, if m.meta { "win+" } else { "" })).collect::<Vec<_>>().join(" "), if *n > 1 { format!(" x{n}") } else { String::new() }),
             Step::Replace { on, .. } => format!("replace in {}", name(on)),
             Step::Select(on, f) => format!("select {}{}", f.as_ref().map_or(String::new(), |f| format!("\"{}\" in ", clip(f, 40))), name(on)),
@@ -776,6 +895,34 @@ impl<P: Platform> Engine<P> {
         }
         lines.push(format!("{} of {} passed in {:.1} s", tests.len() - failures, tests.len(), start.elapsed().as_secs_f64()));
         if failures > 0 { Err(lines.join("\n")) } else { Ok(lines.join("\n").into()) }
+    }
+}
+
+/// The field took the text, perhaps in its own way of writing it: 1000 as 1,000, a name completed.
+fn took(now: &str, want: &str) -> bool {
+    let letters = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let (a, b) = (letters(now), letters(want));
+    if b.is_empty() { return if want.is_empty() { now.is_empty() } else { now.contains(want.trim()) }; }
+    let sorted = |s: &str| { let mut v: Vec<char> = s.chars().collect(); v.sort(); v };
+    a.contains(&b) || b.chars().all(|c| c.is_ascii_digit()) && sorted(&a) == sorted(&b)
+}
+
+/// What several things of one name are next to, which is how a person tells them apart.
+fn choices<E>(all: &[&Entry<E>], entries: &[Entry<E>]) -> String {
+    let alike = all.iter().all(|e| e.label == all[0].label);
+    let said = all.iter().take(8).map(|e| {
+        let before = entries.iter().position(|x| x.id == e.id).filter(|_| alike).and_then(|i| entries[..i].iter().rev().find(|x| !x.is_note() && !x.label.is_empty() && x.label != e.label));
+        e.line() + &before.map(|b| format!(" (after \"{}\")", clip(&b.label, 40))).unwrap_or_default()
+    }).collect::<Vec<_>>().join("; ");
+    said + &if all.len() > 8 { format!(" and {} more", all.len() - 8) } else { String::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_field_may_write_things_its_own_way_but_not_drop_them() {
+        for (now, want) in [("1,000", "1000"), ("24/12/2026", "2026-12-24"), ("New York", "new yo"), ("", ""), ("(555) 123", "555123")] { assert!(super::took(now, want), "{now} {want}"); }
+        for (now, want) in [("", "Ada"), ("hel", "hello"), ("old", "new"), ("old", "")] { assert!(!super::took(now, want), "{now} {want}"); }
     }
 }
 

@@ -53,7 +53,8 @@ struct Raw { el: El, role: u32, name: String, states: States, faces: Vec<String>
 pub struct Linux { bus: Bus, x: Option<X>, apps: HashMap<Rc<str>, Rc<App>>, focus: HashMap<u32, El>, turn: Option<std::fs::File>, watching: bool, guard: Guard,
     /// Ctrl+A was the last input. X lets only one app at a time keep text highlighted, so another agent's app may have
     /// cleared it by the time we type over it.
-    all_selected: bool,
+    /// The window where ctrl+a was the last thing done: its app may not say yet that everything is selected.
+    all_selected: Option<u64>,
     /// Windows of the app that uses our pointer as its own at the moment.
     adopted: Vec<u32>,
     /// Firefox processes that have been asked for everything once (see `warm`).
@@ -79,7 +80,7 @@ impl Linux {
         let events = ["object:children-changed", "object:state-changed", "object:text-changed", "object:property-change", "window:"];
         let calls: Vec<Call> = events.iter().map(|e| Call { to: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/registry".into(), interface: "org.a11y.atspi.Registry", member: "RegisterEvent", args: vec![Arg::S(e.to_string())] }).collect();
         bus.batch(&calls, 1000);
-        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), all_selected: false, adopted: vec![], warm: vec![] })
+        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), all_selected: None, adopted: vec![], warm: vec![] })
     }
 
     fn x(&mut self) -> Res<&mut X> { self.x.as_mut().ok_or_else(|| "keys, mouse and pictures need X11 or XWayland; here use click, set and menu on ids".into()) }
@@ -295,6 +296,7 @@ impl Platform for Linux {
     }
 
     fn press(&mut self, e: &El) -> Res<bool> {
+        self.all_selected = None;
         if e.bus.is_empty() || e.grid.is_some() { return Ok(false); }
         // Menus opened this way would grab the user's keyboard and mouse; opened with our own pointer they grab ours.
         let v = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![])]);
@@ -319,6 +321,7 @@ impl Platform for Linux {
     }
 
     fn focus(&mut self, w: &Window<El>, e: &El) -> bool {
+        self.all_selected = None;
         if self.states(e).has(state::FOCUSED) { return true; }
         // GTK 3 answers a focus request by raising its window over the user's: click instead.
         if self.gtk(e, "3") || e.grid.is_some() { return false; }
@@ -388,6 +391,7 @@ impl Platform for Linux {
     fn set_text(&mut self, e: &El, text: &str) -> bool { !e.bus.is_empty() && self.ask(e.call(EDITABLE, "SetTextContents", vec![Arg::S(text.into())])).is_some_and(|v| v.yes()) }
 
     fn insert_text(&mut self, w: &Window<El>, text: &str) -> bool {
+        let all_selected = self.all_selected.take() == Some(w.key);
         let Some(app) = self.app_of(&w.el) else { return false };
         // Web pages listen for real key presses.
         if !app.toolkit.eq_ignore_ascii_case("gtk") && !app.toolkit.eq_ignore_ascii_case("qt") { return false; }
@@ -400,7 +404,7 @@ impl Platform for Linux {
         let said = self.asks(&[e.get(TEXT, "CaretOffset"), e.get(TEXT, "CharacterCount"), e.call(TEXT, "GetSelection", vec![Arg::I(0)])]);
         let (mut caret, mut count) = (said[0].int() as i32, said[1].int());
         let (mut a, mut b) = (said[2].at(0).int() as i32, said[2].at(1).int() as i32);
-        if std::mem::take(&mut self.all_selected) { (a, b) = (0, count as i32); }
+        if all_selected { (a, b) = (0, count as i32); }
         if b > a { if !self.ask(e.call(EDITABLE, "DeleteText", vec![Arg::I(a), Arg::I(b)])).is_some_and(|v| v.yes()) { return false; } caret = a; count -= (b - a) as i64; }
         let n = text.chars().count() as i64;
         // The interface is documented in characters but GTK counts bytes.
@@ -420,7 +424,7 @@ impl Platform for Linux {
 
     fn select_text(&mut self, e: &El, start: usize, len: usize) -> bool {
         let (a, b) = (start as i32, (start + len) as i32);
-        self.all_selected = false;
+        self.all_selected = None;
         // The first call changes a selection there already is, the second makes one.
         let _ = self.ask(e.call(TEXT, "SetSelection", vec![Arg::I(0), Arg::I(a), Arg::I(b)]));
         let there = |x: &mut Self| x.ask(e.call(TEXT, "GetSelection", vec![Arg::I(0)])).is_some_and(|v| (v.at(0).int(), v.at(1).int()) == (a as i64, b as i64));
@@ -512,13 +516,13 @@ impl Platform for Linux {
         // An open menu or suggestion list would close if its window lost the keyboard.
         if let Some(x) = self.x.as_mut() { if !x.windows().iter().any(|w| w.popup) { x.unfocus(); } }
     }
-    fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> { let key = w.key as u32; self.all_selected = false;
+    fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> { let key = w.key as u32; self.all_selected = None;
         // A covered window is lifted for a moment: two agents doing that at once could click into each other's.
-        let _alone = lock("pointer", 2000);
+        let _alone = lock("pointer", 5000).ok_or("another agent kept the pointer busy; try again")?;
         self.x()?.mouse(key, at, what, mods)
     }
-    fn key(&mut self, w: &Window<El>, key: &str, mods: Mods) -> Res<()> { let at = w.key as u32; self.all_selected = key == "a" && mods == Mods { ctrl: true, ..Mods::default() }; self.x()?.key(at, key, mods) }
-    fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> { let at = w.key as u32; self.x()?.type_text(at, text) }
+    fn key(&mut self, w: &Window<El>, key: &str, mods: Mods) -> Res<()> { let at = w.key as u32; self.all_selected = (key == "a" && mods == Mods { ctrl: true, ..Mods::default() }).then_some(w.key); self.x()?.key(at, key, mods) }
+    fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> { let at = w.key as u32; self.all_selected = None; self.x()?.type_text(at, text) }
 
     fn turn(&self, name: &str, ms: u64) -> Option<std::fs::File> { lock(&on_this_screen(name), ms) }
     fn front(&mut self) -> Option<u64> { self.x.as_ref().map(|x| x.active() as u64).filter(|w| *w != 0) }

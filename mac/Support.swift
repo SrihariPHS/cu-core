@@ -87,6 +87,7 @@ func frame(_ element: AXUIElement) -> CGRect? {
     var point = CGPoint.zero, size = CGSize.zero
     AXValueGetValue(p as! AXValue, .cgPoint, &point)
     AXValueGetValue(s as! AXValue, .cgSize, &size)
+    guard [point.x, point.y, size.width, size.height].allSatisfy({ abs($0) < 1e7 }) else { return nil }  // also false for what is no number
     return CGRect(origin: point, size: size)
 }
 
@@ -96,6 +97,19 @@ func attrElement(_ element: AXUIElement, _ name: String) -> AXUIElement? {
 }
 
 func attrList(_ element: AXUIElement, _ name: String) -> [AXUIElement] { (attr(element, name) as? [AXUIElement]) ?? [] }
+
+/// The app's windows. While they are all on another desktop, as they are when the user has a full-screen app in front, an app
+/// lists none, but still says which one is its main one.
+func windowList(_ app: AXUIElement) -> [AXUIElement] { orMain(attrList(app, kAXWindowsAttribute), app) }
+func orMain(_ listed: [AXUIElement], _ app: AXUIElement) -> [AXUIElement] {
+    guard listed.isEmpty else { return listed }
+    var out: [AXUIElement] = []
+    for name in [kAXMainWindowAttribute, kAXFocusedWindowAttribute] {
+        if let w = topWindow(attrElement(app, name)), roleOf(w) == "Window", !out.contains(where: { same($0, w) }) { out.append(w) }
+    }
+    return out
+}
+
 func attrString(_ element: AXUIElement, _ name: String) -> String? { attr(element, name) as? String }
 func attrBool(_ element: AXUIElement, _ name: String) -> Bool { (attr(element, name) as? Bool) == true }
 func roleOf(_ element: AXUIElement) -> String { (attrString(element, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "") }

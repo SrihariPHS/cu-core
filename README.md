@@ -12,7 +12,7 @@ state Calculator
   e40 Button "1"
   ...
 act Calculator [{"click":"All Clear"},{"type":"12345*6789"},{"key":"return"}]
-  did: click "All Clear"; type "12345*6789"; key return
+  did: click "All Clear"; type 10 characters; key return
   ~ e1 Text "83,810,205"
 ```
 
@@ -28,7 +28,7 @@ The slow part of computer use is not the click, it is the model turn after it. S
 
 ## Results
 
-Whole tasks done by small models on a Mac mini, scored by what ended up on disk or in the app:
+Whole tasks done by small models on a Mac mini. Work is scored by what ended up on disk or in the app, a question by the answer:
 
 | 13 tasks | cu-core 2 | cu-core 3 |
 |---|---|---|
@@ -37,7 +37,7 @@ Whole tasks done by small models on a Mac mini, scored by what ended up on disk 
 
 Three more runs of the last build: 75 of 78. Linux: 12 of 12. Next to Codex's own computer use, with GPT-6 Luna: both 12 of 13,
 at 13.5 s a task against 24.9 s (one run). On twenty other tasks 3.1 passed 55 of 56 runs; on first contact with the
-last eight it was 12 of 16, and what it stumbled over is fixed. Details and limits: [BENCHMARKS.md](BENCHMARKS.md).
+last eight it was 12 of 16: that is the number to expect on something new. What it stumbled over is fixed. Details and limits: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Install
 
@@ -49,8 +49,11 @@ make install          # CuCore.app into ~/Applications, `cu` into ~/.local/bin
 claude mcp add cu -- ~/.local/bin/cu mcp
 ```
 
-The first call starts CuCore. macOS asks once for **Accessibility** (to read and press) and, if you use pictures,
-**Screen Recording**. Both belong to CuCore itself, not to each terminal or agent.
+The first call starts CuCore. macOS asks for **Accessibility** (to read and press) and **Screen Recording** (for pictures and
+the words in them; the rest works without). Both belong to CuCore itself, not to each terminal or agent.
+
+Coming from 2.0: restart your agents after installing, because the old `cu` they still run does not find the new CuCore by itself.
+The answers read differently too, so a program that takes them apart has to be adapted; see [Inside your own app](#inside-your-own-app).
 
 If you build it often: macOS forgets those permissions when the signature changes, which without a certificate is every build.
 Make one once, in Keychain Access → Certificate Assistant → Create a Certificate, named `CuCore Local Signing`, type *Code
@@ -93,7 +96,7 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 - **Background is the default.** The app never comes to the front and the user's keys keep going to their own window.
   On macOS an app that puts itself in front while it is being opened is sent back at once, unless you went to it yourself.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
-  own; on Windows input is posted to the window it is meant for.
+  own, and refuses to use the user's where the screen does not allow that; on Windows input is posted to the window it is meant for.
 - **`foreground: true`** brings the app up for one act and gives the screen back, for the rare app that insists.
 - **Agents do not get in each other's way.** Each keeps its own window in an app; in one app they take turns, in different
   apps they work at the same moment. An agent that dies frees everything it held.
@@ -113,11 +116,18 @@ sees nor controls them:
 - **`data`** adds `structuredContent` to the reply: the window, whether a dialog is open, what has the keys, and every element
   with its id, role, label and value; with `frames` also its place on the screen. Nothing has to be read out of the text.
 - **`stop_before`** stops the batch before a button, menu command, drop-down option or shortcut whose name fits, however the
-  agent went about it: by id, by part of its name, by its spot, with Return, or in a dialog that opened half-way. The reply says
-  `needs_yes: {step, label}` and nothing was pressed. Send the rest without it once the user has said yes. It goes by names, so
-  it does not see what a button without one does, or a key an app handles itself, such as Return in a chat.
+  agent went about it: by id, by part of its name, by its spot, with Return or Space, by dragging on it, or in a dialog that opened
+  half-way; and each time a press is repeated. The reply says `needs_yes: {step, label}` and nothing was pressed. Where it
+  cannot be known what a key will press, every button it could be counts, so it sometimes asks once too often.
+- **`allow`** is how to go on after a yes: send the steps from that one on, with `stop_before` still there and
+  `"allow": "<the label>"`. It lets that one press of the first step by, and the stop holds for everything after it.
 
-`notifications/cancelled` stops a running act between two steps.
+It goes by names. It does not see what a button without one does, a key an app handles itself (Return in a chat's text box, a
+single letter as a shortcut on a web page), or a button that changes its name in the instant between the look and the press. For
+what must never happen, keep a check of your own as well.
+
+`notifications/cancelled` stops a running act between two steps, and a long search or wait at once. If you ship CuCore inside your
+app, start it with `CU_ASK=0`, or macOS asks for its permissions in your app's name, and with a `CU_SOCK` of its own.
 
 ## As a test tool
 
@@ -142,7 +152,7 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 |---|---|
 | macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; web forms with dates, drop-downs and cards; four agents at once; real models |
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
-| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window never loses the front. WPF, WinUI and browsers have not been tried yet |
+| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. WPF, WinUI and browsers have not been tried yet |
 
 Cards on web pages and files can only be dragged with `foreground: true`: the system carries them and follows the real pointer,
 which is borrowed for about a second. Safari and Intel Macs have not been tried.

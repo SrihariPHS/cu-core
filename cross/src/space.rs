@@ -54,7 +54,7 @@ pub fn enter(args: &[String]) -> Result<i32, String> {
     std::fs::DirBuilder::new().create(&dir).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| e.to_string())?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let inside = |c: &mut Command| { c.env("DISPLAY", &display).env_remove("WAYLAND_DISPLAY").env("XDG_RUNTIME_DIR", &dir).env("XDG_SESSION_TYPE", "x11").env("GDK_BACKEND", "x11").env("QT_QPA_PLATFORM", "xcb").env_remove("DBUS_SESSION_BUS_ADDRESS"); };
+    let inside = |c: &mut Command| { c.env("CU_SPACE", "1").env("DISPLAY", &display).env_remove("WAYLAND_DISPLAY").env("XDG_RUNTIME_DIR", &dir).env("XDG_SESSION_TYPE", "x11").env("GDK_BACKEND", "x11").env("QT_QPA_PLATFORM", "xcb").env_remove("DBUS_SESSION_BUS_ADDRESS"); };
     let _manager = ["openbox", "xfwm4", "metacity", "icewm", "fluxbox"].iter().find_map(|m| { let mut c = Command::new(m); inside(&mut c); start(c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), m).ok() });
     let mut c = Command::new("dbus-run-session");
     // After "--" comes any command, for example an app's whole test suite.

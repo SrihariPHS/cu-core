@@ -217,6 +217,8 @@ impl X {
                 let keys = find(&infos, "XTEST keyboard").unwrap_or(keyboard);
                 Device { pointer, keyboard, keys, own: true }
             }
+            // The user's own keyboard and pointer would do instead, but only where there is no user.
+            _ if std::env::var_os("CU_SPACE").is_none() => return Err("this screen does not let me have a keyboard and pointer of my own, and I will not take the user's: run on a private screen instead (cu --space ...). Buttons, menus and fields that can be used without them still work".into()),
             _ => {
                 let master = |t| infos.iter().find(|d| d.type_ == t).map(|d| d.deviceid);
                 let keyboard = master(xinput::DeviceType::MASTER_KEYBOARD).unwrap_or(3);

@@ -9,15 +9,21 @@ typealias AppWindow = (id: CGWindowID, bounds: CGRect, parked: Bool)
 /// The app's windows that are on screen, front to back. Positions come from the app itself: Stage Manager parks
 /// background windows as small thumbnails, and the window server then reports the thumbnail's place, not the window's.
 func appWindows(_ pid: pid_t) -> [AppWindow] {
-    let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+    var list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
     var frames: [CGWindowID: CGRect] = [:]
-    for w in attrList(appElement(pid), kAXWindowsAttribute) {
+    for w in windowList(appElement(pid)) {
         var id: UInt32 = 0
         if axGetWindow?(w, &id) == 0, let f = frame(w) { frames[id] = f }
     }
+    // On another desktop none of them is on screen, and they can be read, pictured and worked all the same.
+    func ours(_ w: [String: Any]) -> Bool { (w[kCGWindowOwnerPID as String] as? pid_t) == pid }
+    if !frames.isEmpty, !list.contains(where: { ours($0) && ($0[kCGWindowLayer as String] as? Int) == 0 }) {
+        let all = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        list = all.filter { ours($0) && ($0[kCGWindowNumber as String] as? CGWindowID).map { frames[$0] != nil } == true }
+    }
     // A dialog that hangs on a window is a window of its own on screen, but not in that list.
     if list.contains(where: { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowNumber as String] as? CGWindowID).map { frames[$0] == nil } == true }) {
-        for w in attrList(appElement(pid), kAXWindowsAttribute) {
+        for w in windowList(appElement(pid)) {
             for sheet in attrList(w, kAXChildrenAttribute) where roleOf(sheet) == "Sheet" {
                 var id: UInt32 = 0
                 if axGetWindow?(sheet, &id) == 0, let f = frame(sheet) { frames[id] = f }

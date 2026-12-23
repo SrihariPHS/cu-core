@@ -22,10 +22,11 @@ final class Model: ObservableObject {
     var rowDouble = -1 { didSet { save() } }
     var activations = 0 { didSet { save() } }
     var wheel = 0.0 { didSet { save() } }
+    var deleted = "" { didSet { save() } }
     func save() {
         let d: [String: Any] = ["name": name, "search": search, "notes": notes, "agree": agree, "size": size, "volume": volume, "count": count,
                                 "status": status, "sheet": sheet, "sheetText": sheetText, "canvas": canvas, "row": row, "rows": rows, "rowDouble": rowDouble,
-                                "activations": activations, "wheel": wheel]
+                                "activations": activations, "wheel": wheel, "deleted": deleted, "recipient": Traps.recipient.stringValue, "fixed": Traps.fixed.stringValue]
         try? JSONSerialization.data(withJSONObject: d).write(to: URL(fileURLWithPath: logPath), options: .atomic)
     }
 }
@@ -102,6 +103,41 @@ struct Main: View {
     }
 }
 
+/// Things that go wrong quietly: two buttons of one name, a button that becomes another one, fields that do not take what they are given.
+final class Unreachable: NSTextField {
+    override var acceptsFirstResponder: Bool { false }
+    override func becomeFirstResponder() -> Bool { false }
+    override func mouseDown(with e: NSEvent) {}
+}
+final class Fixed: NSTextField {
+    override var stringValue: String { get { super.stringValue } set { super.stringValue = "as it was" } }
+    override func textDidChange(_ n: Notification) { currentEditor()?.string = "as it was" }
+}
+struct Plain: NSViewRepresentable { let view: NSTextField; func makeNSView(context: Context) -> NSTextField { view }; func updateNSView(_ v: NSTextField, context: Context) {} }
+struct Traps: View {
+    static let recipient: NSTextField = { let f = Unreachable(string: ""); f.setAccessibilityLabel("Recipient"); return f }()
+    static let fixed: NSTextField = { let f = Fixed(string: "as it was"); f.setAccessibilityLabel("Fixed"); return f }()
+    static var window: NSWindow?
+    @ObservedObject var m = model
+    @State var last = false
+    @State var name = ""
+    var body: some View {
+        VStack(alignment: .leading) {
+            ForEach(["Alpha", "Beta"], id: \.self) { w in HStack { Text(w); Button("Delete") { m.deleted += w } } }
+            Button(last ? "Send" : "Next") { if last { m.status = "Sent" } else { last = true } }
+            Button("Start over") { last = false; m.status = "Idle"; m.deleted = "" }
+            TextField("Name", text: $name)
+            Plain(view: Traps.recipient)
+            Plain(view: Traps.fixed)
+            Text(name.isEmpty ? "no name" : "name is \(name)")
+        }.padding(16).frame(width: 260)
+    }
+    static func show() {
+        let w = NSWindow(contentRect: NSRect(x: 80, y: 300, width: 260, height: 260), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Traps"; w.isReleasedWhenClosed = false; w.contentView = NSHostingView(rootView: Traps()); w.orderBack(nil); window = w
+    }
+}
+
 /// What older apps still do. Unlike NSApp.activate, macOS does not refuse it from behind.
 func takeFront() {
     typealias Call = @convention(c) (UnsafeMutableRawPointer) -> Int32
@@ -119,6 +155,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
         for url in urls {
             switch (try? String(contentsOf: url, encoding: .utf8)) ?? "" {
             case "activate": takeFront(); model.status = "Activated"
+            case "traps": Traps.show()
             default: model.status = "Opened \(url.lastPathComponent)"
             }
         }
@@ -126,5 +163,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
 }
 @main struct FixtureApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) var d
-    var body: some Scene { Window("CuFixture", id: "main") { Main() }.windowResizability(.contentSize) }
+    var body: some Scene { Window("CuFixture", id: "main") { Main() }.windowResizability(.contentSize).commands {
+        CommandMenu("Message") {
+            Button("Send Message") { model.status = "Message sent" }.keyboardShortcut(.return, modifiers: .command)
+            Button("Send Later") { model.status = "Sent later" }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF5FunctionKey)!)), modifiers: [])
+        }
+    } }
 }

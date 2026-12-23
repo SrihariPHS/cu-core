@@ -23,6 +23,8 @@ struct Entry {
     var target: Target?
     var cells: [AXUIElement] = []  // rows only: e12c2 is column 2 of row e12
     var enabled = true
+    var value = ""             // as the app gives it, whole
+    var focused = false, selected = false
     var place: CGRect?  // on screen, when asked for: never part of `text`, or a mere read would look like a change
     var line: String { id.map { "\($0) \(text)" } ?? text }
     var isControl: Bool { actionable.contains(role) }
@@ -31,7 +33,7 @@ struct Entry {
 final class Snapshot {
     var entries: [Entry] = []
     var partial = false        // the app was too slow to read in time
-    var unanswered = false     // the app did not answer at all: nothing here says what is on screen
+    var unanswered = false     // the app did not answer, or not in time: what is missing here can still be on screen
     var busy = false           // a spinner, or a page still loading
     var hasWebContent = false
     var narrowed = false       // read while searching a table: its rows are the hits, not what is in view
@@ -188,24 +190,25 @@ private func inView(_ items: [AXUIElement], of list: AXUIElement) -> [AXUIElemen
 /// "Item 640" is most often row 640: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.
 private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limit: Double) -> (hits: [AXUIElement], searched: Int) {
     // A row is printed as "first | second": look for its first column.
-    let stop = CACurrentMediaTime() + limit, q = query.lowercased().components(separatedBy: " | ")[0]
+    let session = Session.current, stop = CACurrentMediaTime() + limit, q = query.lowercased().components(separatedBy: " | ")[0]
     let wanted = [kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
     nonisolated(unsafe) var exact = false  // only ever set to true while rows are read side by side
     func contains(_ e: AXUIElement, _ depth: Int) -> Bool {
+        if CACurrentMediaTime() > stop + 0.5 { return false }  // an app that answers slowly takes half a second for each question
         var raw: CFArray?  // all three in one request: most of the time goes into the number of requests
         guard AXUIElementCopyMultipleAttributeValues(e, wanted, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return false }
         if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { let s = s.lowercased(); if s == q { exact = true }; return s.contains(q) }
         return depth < 5 && ((v[2] as? [AXUIElement]) ?? []).contains { contains($0, depth + 1) }
     }
     var hits: [AXUIElement] = [], searched = 0
-    if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }) {
+    if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }), n < items.count + 2 {
         for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { hits = [items[i]]; break } }
         if first, !hits.isEmpty { return (hits, items.count) }
     }
     let likely = hits.first
     exact = false
     for start in stride(from: 0, to: items.count, by: 60) {
-        if hits.count >= 20 || CACurrentMediaTime() > stop || (!hits.isEmpty && CACurrentMediaTime() > stop - limit * 0.8) { break }
+        if hits.count >= 20 || CACurrentMediaTime() > stop || session.isCancelled || (!hits.isEmpty && CACurrentMediaTime() > stop - limit * 0.8) { break }
         let batch = Array(items[start..<min(items.count, start + 60)])
         var found = [Bool](repeating: false, count: batch.count)
         found.withUnsafeMutableBufferPointer { out in
@@ -236,7 +239,7 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
             }
         }
         seen += level.count
-        if CACurrentMediaTime() > deadline || seen > 6000 { return false }
+        if CACurrentMediaTime() > deadline || seen > 6000 || Session.current.isCancelled { return false }
         level = level.flatMap(\.children)
         depth += 1
     }
@@ -357,7 +360,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if node.submenu { key += " (submenu)" }
             let enabled = (node[.enabled] as? Bool) != false
             if !enabled { key += " (disabled)" }
-            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled, place: options.frames ? frame(element) : nil))
+            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled, value: text(node[.value]),
+                                      focused: isFocused, selected: (node[.selected] as? Bool) == true, place: options.frames ? frame(element) : nil))
             lastLabel = label.isEmpty ? value : label
         }
 
@@ -381,10 +385,12 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line
                 snap.entries[slot].label = joined
+                snap.entries[slot].selected = (r[.selected] as? Bool) == true
                 // A row that only wraps one control (a settings sidebar) is that control: one line, not two.
                 if joined.isEmpty, snap.entries.count == slot + 2, snap.entries[slot + 1].id != nil, snap.entries[slot + 1].isControl {
                     let state = line.dropFirst("Row[r\(number)]".count)
                     if !snap.entries[slot + 1].text.contains(" *selected") || !state.contains("*selected") { snap.entries[slot + 1].text += state }
+                    if snap.entries[slot].selected { snap.entries[slot + 1].selected = true }
                     snap.entries.remove(at: slot)
                 } else if joined.isEmpty, snap.entries.count == slot + 1, (r[.selected] as? Bool) != true {
                     snap.entries.removeLast()  // a gap between groups
@@ -400,7 +406,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if role == "Browser" { chosenBefore = [] }
         // In column view a choice in a further column is the one that counts; the folders on the way there are only open.
         if role == "List", !node.chosen.isEmpty {
-            for i in chosenBefore { snap.entries[i].text = snap.entries[i].text.replacingOccurrences(of: " *selected", with: "") }
+            for i in chosenBefore { snap.entries[i].text = snap.entries[i].text.replacingOccurrences(of: " *selected", with: ""); snap.entries[i].selected = false }
             chosenBefore = []
         }
         for child in sheets.isEmpty ? node.children : sheets {
@@ -408,21 +414,21 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             show(child, cell: cell, row: row)
             // Finder can say of every file that it is not selected while its list has them right.
             guard node.chosen.contains(where: { same($0, child.element) }), let i = snap.entries.indices.dropFirst(from).first(where: { snap.entries[$0].id != nil }) else { continue }
-            if !snap.entries[i].text.contains(" *selected") { snap.entries[i].text += " *selected" }
+            if !snap.entries[i].selected { snap.entries[i].text += " *selected"; snap.entries[i].selected = true }
             if role == "List" { chosenBefore.append(i) }
         }
     }
 
     func walk(_ element: AXUIElement) {
         let root = Node(element)
-        if !fetch(root, options, deadline) { snap.partial = true }
+        if !fetch(root, options, deadline) { snap.partial = true; if CACurrentMediaTime() > deadline { snap.unanswered = true } }
         if root.values.isEmpty { snap.unanswered = true }
         show(root)
     }
 
     // Main window first: helper windows (e.g. Writing Tools) must not come first.
     let main = attrElement(app, kAXMainWindowAttribute)
-    var allWindows = ((list as? [AXUIElement]) ?? []).sorted { a, b in same(a, main) && !same(b, main) }
+    var allWindows = orMain((list as? [AXUIElement]) ?? [], app).sorted { a, b in same(a, main) && !same(b, main) }
     // By default read only the window the user/agent is working in plus any dialogs: far fewer
     // tokens and AX calls than every window. Others are named so the agent can ask for them.
     let focusedWindow = attrElement(app, kAXFocusedWindowAttribute)
@@ -471,7 +477,7 @@ func isOverlay(_ w: AXUIElement) -> Bool {
 // MARK: Documents in tabs. macOS lists only the front tab of a window as a window ("Prefer tabs when opening documents:
 // Always" makes that every document). The others still exist: they can be read, and brought to the front of their tabs.
 
-private func windowsOf(_ pid: pid_t) -> [AXUIElement] { attrList(appElement(pid), kAXWindowsAttribute) }
+private func windowsOf(_ pid: pid_t) -> [AXUIElement] { windowList(appElement(pid)) }
 func title(_ e: AXUIElement) -> String { attrString(e, kAXTitleAttribute) ?? "" }
 
 /// The tab buttons of a window. They sit near the top of the tree; a web page's own tabs are not looked at.
@@ -511,8 +517,11 @@ func window(titled wanted: String, _ pid: pid_t) throws -> AXUIElement {
     let q = wanted.lowercased()
     func best(_ list: [AXUIElement]) -> AXUIElement? { list.first { title($0).lowercased() == q } ?? list.first { title($0).lowercased().contains(q) } }
     let all = windowsOf(pid)
-    if let w = best(all) { return w }
     let inTabs = all.map { ($0, tabButtons($0)) }
+    // Part of a title that fits several windows does not say which one is meant.
+    let titles = Set((all + inTabs.flatMap(\.1)).map { title($0) }), fit = titles.filter { $0.lowercased().contains(q) }
+    if !titles.contains(where: { $0.lowercased() == q }), fit.count > 1 { throw CUError("\"\(wanted)\" fits several windows, give the whole title: " + fit.sorted().joined(separator: ", ")) }
+    if let w = best(all) { return w }
     for (w, list) in inTabs {
         guard let tab = best(list), perform(tab, kAXPressAction) else { continue }
         let stop = Date().addingTimeInterval(1)
@@ -552,6 +561,10 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         if mem.targets.count > 20000 { mem.idOf = [:]; mem.targets = [:] }
         // An app that rebuilds its elements adds new keys for the same ids on every read.
         if mem.idOf.count > 20000 { mem.idOf = mem.idOf.filter { claimed.contains($0.value) } }
+        // Lines that read the same ("Delete", three times) can only be told apart by their order, and that says nothing once
+        // there are more or fewer of them.
+        let counts = Dictionary(pending.map { (snap.entries[$0].text, 1) }, uniquingKeysWith: +)
+        for (text, ids) in byText where ids.count != counts[text] ?? 0 && (ids.count > 1 || counts[text] ?? 0 > 1) { byText[text] = nil }
         for i in pending {
             let id: String
             if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }

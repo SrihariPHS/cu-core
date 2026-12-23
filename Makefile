@@ -1,4 +1,6 @@
-SWIFTFLAGS = -O -whole-module-optimization -swift-version 5
+# The oldest macOS that is meant to work, as Info.plist says.
+MACOS = 13.0
+SWIFTFLAGS = -O -whole-module-optimization -swift-version 5 -target $(shell uname -m)-apple-macos$(strip $(MACOS))
 PREFIX ?= $(HOME)/.local
 APPDIR ?= $(HOME)/Applications
 
@@ -18,7 +20,7 @@ build/cu-core: $(SOURCES)
 
 build/cu: cu.c
 	@mkdir -p build
-	clang -O2 -Wall cu.c -o $@
+	clang -O2 -Wall -mmacosx-version-min=$(strip $(MACOS)) cu.c -o $@
 	strip -x $@
 
 app: build/cu-core

@@ -5,11 +5,12 @@
 
 Documents are tested in a private copy of TextEdit, never next to real ones.
 """
-import json, os, re, shutil, socket, subprocess, sys, time
+import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
-DIR = os.path.expanduser("~/cu-background-test"); shutil.rmtree(DIR, ignore_errors=True); os.makedirs(DIR + "/inner")
+if subprocess.run(["pgrep", "-x", "Calculator"], capture_output=True).returncode == 0: sys.exit("not started: Calculator is open, and these tests use and quit it")
+DIR = tempfile.mkdtemp(prefix="cu-background-test-", dir=os.path.expanduser("~")); os.makedirs(DIR + "/inner")  # a new one each time: it is deleted at the end
 
 def tool(name, **args):
     global n; n += 1

@@ -25,7 +25,7 @@ let tools: [[String: Any]] = [
         {click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T} (a card on a web page, or a file: with foreground:true)
         {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
         Save or Export panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
-        {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n; files are moved with cmd+c, then alt+cmd+v in the other folder) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
+        {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n; files are moved with cmd+c, then alt+cmd+v in the other folder, which uses the user's clipboard) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}
         {wait_for:"text"} {wait_gone:"text"} (+timeout seconds, default 5) {expect:"text"} or {expect:T,value:V} fail unless true, {expect_gone:"text"} {window:"title"} switch window {app:"Name"} continue in another app
         {move:[x,y]} {size:[w,h]} {quit:true} {focus:true} bring to front, only if truly needed
@@ -76,7 +76,12 @@ func perform(_ tool: String, _ args: [String: Any]) -> (Bool, Reply) {
         switch tool {
         case "ping": return (true, Reply(text: "pong"))
         case "apps", "ax.apps": return (true, Reply(text: apps()))
-        default: return (true, try call(tool, args))
+        default:
+            // Behind the lock screen every app answers with nothing but itself, over and over, and slowly.
+            if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true {
+                throw CUError("the screen is locked: apps show nothing and take nothing until the user unlocks it; nothing was done")
+            }
+            return (true, try call(tool, args))
         }
     } catch { return (false, Reply(text: "\(error)")) }
 }

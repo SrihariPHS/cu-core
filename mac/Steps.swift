@@ -42,58 +42,103 @@ enum Step {
 
     static let help = "steps: click, right_click, double_click, hover, drag+to, set+value, type, key, replace+find+with(+all), select(+find), menu, scroll+dy, scroll_to, wait_for, wait_gone, wait, expect(+value), expect_gone, window, app, move, size, focus, quit"
 
+    /// What can go with each action. Anything else is refused: a word that is passed over in silence ("target" for "into")
+    /// ends with text in the wrong field.
+    private static let extras: [String: [String]] = [
+        "click": ["times", "mods", "count", "button"], "right_click": ["mods"], "double_click": ["mods"], "hover": [], "drag": ["to", "mods"],
+        "set": ["value"], "type": ["into", "in"], "key": ["times"], "replace": ["find", "with", "all"], "select": ["find", "text", "value", "option"],
+        "menu": [], "scroll": ["dx", "dy", "to"], "scroll_to": [], "wait_for": [], "wait_gone": [], "wait": [], "expect": ["value"], "expect_gone": [],
+        "window": [], "app": [], "move": [], "size": [], "focus": [], "quit": [],
+    ]
+    private static let remarks: Set<String> = ["timeout", "comment", "note", "description", "reason", "why"]  // change nothing where they do not belong
+
     /// Line ends are shown as ⏎, and models copy what they are shown.
     init(_ said: [String: Any]) throws {
-        var s = said
+        var s = said.filter { !($0.value is NSNull) }  // some clients send every field they know, empty
         for k in ["find", "with", "type", "value", "replace", "select", "text"] { if let t = s[k] as? String, t.contains("⏎") { s[k] = t.replacingOccurrences(of: "⏎", with: "\n") } }
-        func fail(_ m: String) -> CUError { CUError("bad step \(json(s)): \(m)") }
+        if let c = s.removeValue(forKey: "click_count") { s["count"] = c }
+        func fail(_ m: String) -> CUError { CUError("bad step \(json(said)): \(m)") }
         func ref(_ k: String) throws -> Ref { guard let r = Ref(s[k]) else { throw fail("\"\(k)\" takes an id, a label or [x,y]") }; return r }
-        func number(_ k: String) -> Double? { ((s[k] as? NSNumber)?.doubleValue ?? (s[k] as? String).flatMap(Double.init)).map(sane) }
-        func string(_ k: String) -> String? { s[k] as? String ?? (s[k] as? NSNumber)?.stringValue }
-        let mods = parseCombo((string("mods") ?? "") + "+").flags
-        let given = number("timeout") ?? 5
+        func isTrue(_ v: Any?) -> Bool { (v as? NSNumber)?.boolValue ?? ((v as? String)?.lowercased() == "true") }
+        func number(_ k: String) throws -> Double? {
+            guard let v = s[k] else { return nil }
+            guard let n = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init), n.isFinite else { throw fail("\"\(k)\" takes a number") }
+            return sane(n)
+        }
+        func string(_ k: String) throws -> String? {
+            guard let v = s[k] else { return nil }
+            guard let t = v as? String ?? (v as? NSNumber)?.stringValue else { throw fail("\"\(k)\" takes text") }
+            return t
+        }
+        func name(_ k: String) throws -> String { guard let t = try string(k), !t.isEmpty else { throw fail("\"\(k)\" takes text") }; return t }
+        func pair(_ k: String) throws -> (Double, Double) {
+            guard let xy = s[k] as? [NSNumber], xy.count == 2, xy.allSatisfy({ $0.doubleValue.isFinite }) else { throw fail("\"\(k)\" takes two numbers, like [100,80]") }
+            return (sane(xy[0].doubleValue), sane(xy[1].doubleValue))
+        }
+
+        var said = s.keys.filter { Step.extras[$0] != nil }.sorted()
+        if said.isEmpty, s["dy"] != nil || s["dx"] != nil { said = ["scroll"] }
+        guard let action = said.first else { throw fail(Step.help) }
+        guard said.count == 1 else { throw fail("one action per step: send " + said.map { "{\"\($0)\":…}" }.joined(separator: ", ") + " as separate steps, in the order you want") }
+        let fits = Step.extras[action]!
+        if let odd = s.keys.first(where: { $0 != action && !fits.contains($0) && !Step.remarks.contains($0) }) {
+            throw fail("\"\(odd)\" does not go with \"\(action)\"" + (fits.isEmpty ? ", which stands alone" : ", which takes " + fits.map { "\"\($0)\"" }.joined(separator: ", ")))
+        }
+
+        var mods: CGEventFlags = []
+        if let m = s["mods"] {
+            let words = (m as? [String]) ?? (m as? String)?.split(whereSeparator: { "+, ".contains($0) }).map(String.init) ?? ["?"]
+            for w in words { let f = parseCombo(w); guard f.key.isEmpty, !f.flags.isEmpty else { throw fail("\"mods\" takes \"cmd\", \"shift\", \"alt\" or \"ctrl\"") }; mods.insert(f.flags) }
+        }
+        let limit = try number("timeout"), given = limit ?? 5
         let seconds = min(25, max(0, given > 60 ? given / 1000 : given))  // agents send both seconds and milliseconds
-        let times = min(100, max(1, Int(number("times") ?? 1)))
-        if s["click"] != nil {
-            let count = min(3, max(1, Int(number("count") ?? 1)))
-            self = .click(try ref("click"), right: string("button") == "right", count: count, times: times, mods: mods)
-        } else if s["right_click"] != nil { self = .click(try ref("right_click"), right: true, count: 1, times: 1, mods: mods) }
-        else if s["double_click"] != nil { self = .click(try ref("double_click"), right: false, count: 2, times: 1, mods: mods) }
-        else if s["hover"] != nil { self = .hover(try ref("hover")) }
-        else if s["drag"] != nil { self = .drag(try ref("drag"), to: try ref("to"), mods: mods) }
-        else if s["set"] != nil {
-            guard let v = s["value"], !(v is NSNull) else { throw fail("set needs \"value\"") }
-            self = .set(try ref("set"), v)
-        } else if let t = string("type") { self = .type(t, into: Ref(s["into"] ?? s["in"])) }
-        else if let k = string("key") {
+        let times = min(100, max(1, Int(try number("times") ?? 1)))
+        switch action {
+        case "click":
+            let button = try string("button") ?? "left"
+            guard ["left", "right"].contains(button) else { throw fail("\"button\" is \"left\" or \"right\"") }
+            self = .click(try ref("click"), right: button == "right", count: min(3, max(1, Int(try number("count") ?? 1))), times: times, mods: mods)
+        case "right_click": self = .click(try ref(action), right: true, count: 1, times: 1, mods: mods)
+        case "double_click": self = .click(try ref(action), right: false, count: 2, times: 1, mods: mods)
+        case "hover": self = .hover(try ref(action))
+        case "drag": self = .drag(try ref(action), to: try ref("to"), mods: mods)
+        case "set":
+            guard let v = s["value"], v is String || v is NSNumber else { throw fail("set needs \"value\": text, a number, or true/false") }
+            self = .set(try ref(action), v)
+        case "type":
+            let into = s["into"] != nil ? "into" : s["in"] != nil ? "in" : nil
+            self = .type(try string(action)!, into: try into.map(ref))
+        case "key":
+            let k = try name(action)
             for part in k.split(separator: " ") where k.count > 1 && keyCodes[parseCombo(String(part)).key] == nil { throw fail("unknown key \"\(part)\"") }
             self = .key(k, times: times)
-        } else if s["replace"] != nil {
+        case "replace":
             // {replace:"Tuesday", with:"Friday"} names the text itself.
-            guard let f = string("find") ?? string("replace"), !f.isEmpty, s["with"] != nil else { throw fail("replace needs \"find\" and \"with\"") }
-            self = .replace(try ref("replace"), find: f, with: string("with") ?? "", all: (s["all"] as? NSNumber)?.boolValue ?? (string("all") == "true"))
-        } else if s["select"] != nil {
+            guard let f = try string("find") ?? string(action), !f.isEmpty, let with = try string("with") else { throw fail("replace needs \"find\" and \"with\"") }
+            self = .replace(try ref(action), find: f, with: with, all: isTrue(s["all"]))
+        case "select":
             // {select:"Size", value:"Large"} can only mean the option of a popup.
-            if let v = s["value"] ?? s["option"], !(v is NSNull) { self = .set(try ref("select"), v) }
-            else { self = .select(try ref("select"), find: string("find") ?? string("text")) }
-        } else if let m = string("menu") { self = .menu(m) }
-        else if s["scroll_to"] != nil { self = .scrollTo(try ref("scroll_to")) }
-        else if s["scroll"] != nil || s["dy"] != nil || s["dx"] != nil {
-            let end: [String: Double] = ["top": 0, "bottom": 1]
-            let to = (s["to"] as? String).flatMap { end[$0] } ?? number("to")
-            self = .scroll(Ref(s["scroll"]), to.map { .to(min(1, max(0, $0))) } ?? .by(dx: Int32(number("dx") ?? 0), dy: Int32(number("dy") ?? (s["dx"] == nil ? -5 : 0))))
-        } else if let t = string("wait_for") { self = .waitFor(t, gone: false, timeout: seconds) }
-        else if let t = string("wait_gone") { self = .waitFor(t, gone: true, timeout: seconds) }
-        else if s["expect"] != nil { self = .expect(try ref("expect"), s["value"], gone: false, timeout: number("timeout") == nil ? 2 : seconds) }
-        else if s["expect_gone"] != nil { self = .expect(try ref("expect_gone"), nil, gone: true, timeout: number("timeout") == nil ? 2 : seconds) }
-        else if let ms = number("wait") { self = .wait(min(ms, 10000) / 1000) }
-        else if let w = string("window") { self = .window(w) }
-        else if let a = string("app") { self = .app(a) }
-        else if let m = s["move"] as? [NSNumber], m.count == 2 { self = .move(CGPoint(x: m[0].doubleValue, y: m[1].doubleValue)) }
-        else if let z = s["size"] as? [NSNumber], z.count == 2 { self = .size(CGSize(width: z[0].doubleValue, height: z[1].doubleValue)) }
-        else if s["focus"] != nil { self = .focus }
-        else if s["quit"] != nil { self = .quit }
-        else { throw fail(Step.help) }
+            if let v = s["value"] ?? s["option"] { guard v is String || v is NSNumber else { throw fail("\"value\" takes an option's name") }; self = .set(try ref(action), v) }
+            else { self = .select(try ref(action), find: try string("find") ?? string("text")) }
+        case "menu": self = .menu(try name(action))
+        case "scroll_to": self = .scrollTo(try ref(action))
+        case "scroll":
+            var to: Double?
+            if let t = s["to"] { to = ["top": 0, "bottom": 1][t as? String ?? ""]; if to == nil { to = try? number("to") }; if to == nil { throw fail("\"to\" is \"top\", \"bottom\" or a number from 0 to 1") } }
+            let dx = try number("dx"), dy = try number("dy")
+            self = .scroll(s[action] == nil ? nil : try ref(action), to.map { .to(min(1, max(0, $0))) } ?? .by(dx: Int32(dx ?? 0), dy: Int32(dy ?? (dx == nil ? -5 : 0))))
+        case "wait_for": self = .waitFor(try name(action), gone: false, timeout: seconds)
+        case "wait_gone": self = .waitFor(try name(action), gone: true, timeout: seconds)
+        case "expect": self = .expect(try ref(action), s["value"], gone: false, timeout: limit == nil ? 2 : seconds)
+        case "expect_gone": self = .expect(try ref(action), nil, gone: true, timeout: limit == nil ? 2 : seconds)
+        case "wait": self = .wait(min(max(0, try number(action)!), 10000) / 1000)
+        case "window": self = .window(try name(action))
+        case "app": self = .app(try name(action))
+        case "move": let (x, y) = try pair(action); self = .move(CGPoint(x: x, y: y))
+        case "size": let (w, h) = try pair(action); self = .size(CGSize(width: w, height: h))
+        case "focus": guard isTrue(s[action]) else { throw fail("{\"focus\":true} brings the app to the front, seldom needed; to put the caret in a field click it") }; self = .focus
+        default: guard isTrue(s[action]) else { throw fail("{\"quit\":true} quits the app") }; self = .quit
+        }
     }
 
     /// Accepts a list, a single step, or either as a JSON string (some clients stringify nested arguments).

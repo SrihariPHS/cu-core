@@ -15,14 +15,17 @@ pub struct Entry<E> {
     pub target: Option<Target<E>>,
     pub cells: Vec<E>,
     pub enabled: bool,
+    pub focused: bool,
 }
 impl<E> Entry<E> {
-    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], enabled: true } }
+    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], enabled: true, focused: false } }
     pub fn is_note(&self) -> bool { self.role.is_empty() }
     pub fn line(&self) -> String { if self.is_note() { self.text.clone() } else { format!("{} {}", self.id, self.text) } }
     /// Its line explains what it is; that is not text on the screen.
     pub fn is_bare_canvas(&self) -> bool { self.role == "Canvas" && self.label.is_empty() }
     pub fn is_control(&self) -> bool { is_control(self.role) }
+    /// Holds text of its own that can be empty, whatever it is called.
+    pub fn is_text(&self) -> bool { matches!(self.role, "TextField" | "TextArea" | "SearchField" | "ComboBox") }
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +106,7 @@ impl<E: Clone> Printer<E> {
             match n.expanded { Some(true) => t += " (expanded)", Some(false) if n.role != "MenuItem" && n.role != "PopUpButton" => t += " (collapsed)", _ => {} }
             if !n.enabled { t += " (disabled)"; }
             self.last = shown.clone();
-            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], enabled: n.enabled });
+            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], enabled: n.enabled, focused: n.focused });
         }
         for c in &n.children { self.node(c, cell, row); }
     }
@@ -120,7 +123,7 @@ impl<E: Clone> Printer<E> {
     fn row(&mut self, r: &Node<E>, number: usize) {
         let slot = self.screen.entries.len();
         self.screen.entries.push(Entry { id: "?".into(), text: String::new(), role: "Row", label: String::new(), value: String::new(),
-            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), enabled: r.enabled });
+            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), enabled: r.enabled, focused: r.focused });
         let mut columns = Some(vec![]);
         for (i, c) in r.children.iter().enumerate() { self.node(c, &format!("[r{number},c{}]", i + 1), &mut columns); }
         let mut joined = columns.unwrap_or_default().join(" | ");
@@ -148,6 +151,11 @@ impl<E: Clone + Eq + Hash> Ids<E> {
         }
         let mut by_text: HashMap<&str, Vec<&str>> = HashMap::new();
         for e in before.iter().flat_map(|b| b.entries.iter()).filter(|e| !e.is_note() && !claimed.contains(&e.id)).rev() { by_text.entry(&e.text).or_default().push(&e.id); }
+        // Lines that read the same ("Delete", three times) can only be told apart by their order, and that says nothing once
+        // there are more or fewer of them.
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for i in &pending { *counts.entry(screen.entries[*i].text.clone()).or_default() += 1; }
+        by_text.retain(|t, ids| { let n = counts.get(*t).copied().unwrap_or(0); ids.len() == n || (ids.len() <= 1 && n <= 1) });
         if self.known.len() > 20000 { self.of.clear(); self.known.clear(); }
         for i in pending {
             let e = &mut screen.entries[i];
@@ -251,6 +259,17 @@ mod tests {
         assert_eq!(lines(&b), ["e1 TextField \"Name\" = \"Ada\"", "e2 Button \"Go\""]);
         assert_eq!(diff(&a, &b), "~ e1 TextField \"Name\" = \"Ada\"");
         assert_eq!(diff(&b, &b), "");
+    }
+
+    #[test]
+    fn one_of_several_that_look_alike_is_not_taken_for_another() {
+        let mut ids = Ids::default();
+        let buttons = |els: &[u32]| els.iter().map(|e| node(*e, "Button", "Delete", "")).collect::<Vec<_>>();
+        let a = screen(&mut ids, None, buttons(&[1, 2, 3]));
+        let b = screen(&mut ids, Some(&a), buttons(&[11, 12, 13]));
+        assert_eq!(lines(&a), lines(&b)); // rebuilt as they were
+        let c = screen(&mut ids, Some(&b), buttons(&[21, 22])); // one is gone, and nothing says which
+        assert!(c.entries.iter().all(|e| b.entries.iter().all(|o| o.id != e.id)));
     }
 
     #[test]

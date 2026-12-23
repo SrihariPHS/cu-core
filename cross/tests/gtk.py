@@ -75,6 +75,15 @@ act({"scroll": at(100, 100), "dy": -5}); check(log()["wheel"] == -5, "scroll", l
 o = act({"click": "Load Data"}, {"clik": "x"}); check(o[1] and "bad step" in o[0], "a misspelt step is refused before anything runs", o)
 o = act({"click": "No Such Button"}, {"click": "Load Data"}); check(o[1] and "1 later step not run" in o[0] and "Load Data" in o[0], "a missing target stops the batch and lists what is there", o)
 o = act({"wait_for": "never", "timeout": 1}); check(o[1] and o[2] < 2500, "wait_for gives up on time", o)
+act({"set": "Full name", "value": "Alice"}, {"set": "Search items", "value": ""}, {"click": "Search items"})
+for bad, says in (({"type": "x", "into": 42}, "into"), ({"type": "x", "target": "Full name"}, "into"), ({"quit": False}, "quit"), ({"click": "Load Data", "type": "x"}, "one action per step"), ({"set": "Full name", "value": ["x"]}, "value")):
+    o = act({"set": "Full name", "value": "Changed"}, bad); l = log(); check(o[1] and "bad step" in o[0] and says in o[0] and l["name"] == "Alice" and l["search"] == "", f"refused before anything runs: {json.dumps(bad)}", (o, l["name"], l["search"]))
+act({"set": "Full name", "value": ""}); o = act({"expect": "Full name", "value": ""}); check(not o[1], "an empty field is empty", o)
+o = act({"expect": "Full name", "value": "Full name", "timeout": 0.3}); check(o[1] and "empty" in o[0], "and does not contain its own name", o)
+i = re.search(r'^(e\d+) \w+ "Load Data"', a.tool("state", app="CuFixture")[0], re.M).group(1); o = act({"expect_gone": i, "timeout": 0.3}); check(o[1], "an element is not gone while it is there, asked by its id", o)
+was = log()["status"]; o = act({"set": "Open Sheet", "value": "x"}); check(o[1] and "Confirm Sheet" not in a.tool("state", app="CuFixture")[0] and log()["status"] == was, "a value given to a button does not press it", o)
+act({"set": "Full name", "value": "keep me"}); o = act({"click": "Search items"}, {"key": "ctrl+a"}, {"click": "Full name"}, {"key": "end"}, {"type": "!"}); check(log()["name"] == "keep me!", "ctrl+a in one field does not count in the next", (o, log()["name"]))
+o = act({"type": "secret words", "into": "Search items"}); check("secret words" not in o[0].split("\n")[0] and "12 characters" in o[0], "what was typed is not repeated in the report", o)
 
 typing = False; t.join(); time.sleep(0.2); u = user()
 check(u["text"] == "x" * typed, f"all {typed} keys the user typed meanwhile arrived, and nothing else did", (typed, u["text"]))

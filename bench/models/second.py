@@ -36,7 +36,7 @@ TASKS = {
  "export": ("Open WORK/letter.txt in CuTextEdit and export it as a PDF named letter-final into the folder WORK/files.", None, lambda a: any(open(p, "rb").read(4) == b"%PDF" for p in glob.glob(WORK + "/files/letter-final*"))),
  "wizard": ("In Google Chrome a page to book a trip is open. Book a trip to Lisbon for 3 travellers in Premium class on 14 March 2027, and tell me the reference.", page("wizard"),
             lambda a: "5521" in a and posts()[-1] == {"city": "Lisbon", "n": 3, "cls": "Premium", "date": "2027-03-14"}),
- "invoices": ("In Google Chrome a list of invoices is open. Find invoice INV-1073, tell me its amount and its status, and send a reminder for it.", page("invoices"), lambda a: str(37 * 73 % 900 + 12) in digits(a) and "overdue" in a.lower() and posts()[-1:] == [{"remind": "INV-1073"}] and posts()[-2:-1] != posts()[-1:]),
+ "invoices": ("In Google Chrome a list of invoices is open. Find invoice INV-1073, tell me its amount and its status, and send a reminder for it.", page("invoices"), lambda a: str(37 * 73 % 900 + 12) in digits(a) and "overdue" in a.lower() and posts() == [{"remind": "INV-1073"}]),
  "post": ("In Google Chrome a page for a new post is open. Write a post with the title Soup and the body Boil the water first. Give it the tag Recipes and publish it for the Team only.", page("post"),
           lambda a: (lambda d: d["title"] == "Soup" and d["body"].strip().rstrip(".") == "Boil the water first" and d["who"] == "Team" and d["tag"] == "Recipes")(posts()[-1])),
 }

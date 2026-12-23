@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Whole tasks by real models, scored by what ended up on disk or in the app, never by what the model says.
+"""Whole tasks by real models. Work is scored by what ended up on disk or in the app; a question by the answer.
 
     python3 bench/models/run.py --tool new=~/.cu/dev.sock --model haiku [--tasks calc,save] [--runs 1] --out results.json
 
 Models: haiku = claude-haiku-5-5 (medium) through `claude -p`; luna = gpt-6-luna through `codex exec`.
 Needs build/cu, build/CuFixture.app, build/CuTextEdit.app (tests/textedit.sh) and a running daemon per --tool.
-Works only in its own folder, its own copy of TextEdit and a throwaway Chrome profile.
+Works in its own new folder, its own copy of TextEdit and a throwaway Chrome profile. It also uses and quits Calculator, System
+Settings and Dictionary, so it does not start while one of them is open.
 """
 import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.expanduser("~/cu-bench-work")   # a plain folder, easy to find in Finder and save panels
+BASE = tempfile.mkdtemp(prefix="cu-bench-", dir=os.path.expanduser("~"))   # easy to find in Finder and save panels; deleted at the end
 WORK = BASE + "/0"                              # a new one per task, so apps never show the last task's files
 FIX, WEB, PORT = BASE + "-fixture.json", BASE + "-web.json", 8918
 
@@ -67,7 +68,7 @@ TASKS = {
  "chain": ("WORK/number.txt contains a reading. Open it in CuTextEdit, multiply the reading by 17 in Calculator, and type the result into the Full name field of the app CuFixture.", None,
            lambda a: digits(load(FIX).get("name", "")) == "74562"),
  "settings": ("Use System Settings to find out which macOS version this Mac runs and what chip it has. Tell me both.", None, lambda a: sh("sw_vers", "-productVersion").stdout.strip() in a and "M4" in a),
- "lookup": ("Look up the word ephemeral in the Dictionary app and tell me what it means.", None, lambda a: "short" in a.lower() or "brief" in a.lower()),
+ "lookup": ("Look up the word ephemeral in the Dictionary app and tell me what it means.", None, lambda a: re.search(r"\b(short|brief)\b[^.]*\b(time|lasting|lived|period|duration)|\b(last|lasting|time|lived)\b[^.]*\b(short|brief)|short-lived|transitory|fleeting", a.lower()) is not None),
  "merge": ("The folder WORK/ has jan.txt, feb.txt and mar.txt, each with a total. Read them in CuTextEdit, add the three totals up, then make a new CuTextEdit document that says: Quarter total: (the sum). Save it as summary in that same folder.", None,
            lambda a: any("Quarter total: 4668" in rtf(p).replace("4,668", "4668") for p in glob.glob(WORK + "/summary*"))),
 }
@@ -98,6 +99,9 @@ def luna(sock, prompt, log):
 p = argparse.ArgumentParser(); p.add_argument("--tool", action="append", required=True); p.add_argument("--model", action="append", required=True)
 p.add_argument("--tasks", default=",".join(TASKS)); p.add_argument("--runs", type=int, default=1); p.add_argument("--out", required=True)
 o = p.parse_args(); logs = os.path.splitext(o.out)[0] + "-logs"; os.makedirs(logs, exist_ok=True); rows = []
+busy = [x for x in ("Calculator", "System Settings", "Dictionary") if sh("pgrep", "-x", x).returncode == 0]
+if busy or '"files"' in sh(ROOT + "/build/cu", "state", "Finder", env={**os.environ, "CU_SOCK": os.path.expanduser(o.tool[0].split("=")[1])}).stdout:
+    os.rmdir(BASE); sys.exit("not started, because these are yours and would be closed: " + (", ".join(busy) or "a Finder window called files"))
 web = subprocess.Popen([sys.executable, ROOT + "/tests/web/serve.py", str(PORT), WEB], stderr=subprocess.DEVNULL)
 try:
     for run in range(o.runs):
