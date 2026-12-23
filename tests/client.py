@@ -42,6 +42,15 @@ rest = [json.loads(p.stdout.readline()) for _ in ids[10:]]
 assert sorted(map(str, (r["id"] for r in rest))) == sorted(map(str, ids[10:])) and all(r["result"]["isError"] for r in rest); print("ok   90 open calls with awkward ids are each answered once")
 conn = server.accept()[0]; f = conn.makefile("rw"); ask("last"); answer(f); assert json.loads(p.stdout.readline())["id"] == "last"
 p.stdin.close(); assert p.wait(3) == 0; print("ok   exits when the client leaves")
+# A client that pipes its calls in and closes its end still gets the answers; one that is gone altogether is not waited for.
+def piped(out): return subprocess.Popen([ROOT + "/build/cu", "mcp"], env={**os.environ, "CU_SOCK": path}, stdin=subprocess.PIPE, stdout=out, text=True)
+q = piped(subprocess.PIPE); c = server.accept()[0]; f = c.makefile("rw")
+q.stdin.write('{"id":1,"params":{"t":"a"}}\n{"id":2,"params":{"t":"ab"}}'); q.stdin.close(); got = [json.loads(f.readline())["id"] for _ in range(2)]; time.sleep(0.7)
+for i in got: f.write(json.dumps({"id": i, "result": i}) + "\n")
+f.flush(); assert [json.loads(l)["result"] for l in q.stdout] == [1, 2] and q.wait(3) == 0; print("ok   answers still come after the input has ended")
+q = piped(subprocess.PIPE); c = server.accept()[0]; f = c.makefile("rw"); q.stdin.write('{"id":1,"params":{"t":"a"}}\n'); q.stdin.flush(); f.readline(); q.stdin.close(); q.stdout.close()
+assert q.wait(3) == 0; print("ok   a client that is gone is not waited for")
+r = subprocess.run([ROOT + "/build/cu", "--help"], capture_output=True, text=True, timeout=3); assert r.returncode == 0 and "cu act" in r.stdout; print("ok   --help")
 
 # One call from a shell whose daemon goes away without an answer is not a success.
 q = subprocess.Popen([ROOT + "/build/cu", "state", "X"], env={**os.environ, "CU_SOCK": path}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

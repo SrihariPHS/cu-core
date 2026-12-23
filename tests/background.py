@@ -44,6 +44,21 @@ o = tool("state", app="CuTextEdit", menu="File"); check("Export as PDF…\n" in 
 o = act("CuTextEdit", {"click": "Format > Make Rich Text"}); check(not o[1] and "is a menu" not in o[0], "a menu path given to click is a menu command", o); act("CuTextEdit", {"click": "Format > Make Plain Text"}, {"wait": 200}); act("CuTextEdit", {"click": "OK"})
 o = act("CuTextEdit", {"click": "Format"}); check(o[1] and '{menu:"Format > ...' in o[0], "a menu's name alone says how to use it", o)
 act("CuTextEdit", {"key": "cmd+w"})
+# What was just typed counts as a change: closing asks about it.
+kept = []
+for i in range(6):
+    o = act("CuTextEdit", {"key": "cmd+n"}, {"type": f"note {i}"}, {"key": "cmd+w"}); t = tool("state", app="CuTextEdit")[0]; kept.append("Delete" in t and "Save" in t)
+    if kept[-1]: act("CuTextEdit", {"click": "Delete"}, {"wait": 200})
+check(all(kept), "a new document closed right after typing asks whether to save it", kept)
+# Another agent left its Save panel open.
+other = socket.socket(socket.AF_UNIX); other.connect(SOCK); g = other.makefile("rw")
+def theirs(*steps):
+    g.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "act", "arguments": {"app": "CuTextEdit", "steps": list(steps)}}}) + "\n"); g.flush(); return json.loads(g.readline())["result"]["content"][0]["text"]
+theirs({"key": "cmd+n"}, {"type": "their text"}, {"key": "cmd+s"}, {"wait_for": "Save As"})
+o = act("CuTextEdit", {"key": "cmd+n"}, {"type": "my text"}, {"key": "cmd+s"}, {"set": "Save As:", "value": f"{DIR}/inner/mine"}, {"click": "Save"}); time.sleep(0.6); mine = read(f"{DIR}/inner/mine.rtf")
+check(mine is None and o[1] or mine and mine.strip() == "my text", "another agent's Save panel is never filled in for one's own document", (o, mine))
+theirs({"click": "Cancel"}, {"wait": 300}, {"key": "cmd+w"}, {"wait": 300}); theirs({"click": "Delete"})
+if mine: act("CuTextEdit", {"key": "cmd+w"})
 # A folder with far more files than are in view, in a list, by names that say nothing about where they are.
 many = DIR + "/many"; os.mkdir(many); words = "amber birch cedar delta ember fjord grove hazel iris jade kelp lilac maple north ocean pearl quartz river stone tulip".split()
 names = sorted(f"{a} {b} {c}.txt" for a in words for b in words for c in words[:4]); [open(f"{many}/{x}", "w").close() for x in names]
@@ -52,6 +67,11 @@ for i in (200, 900, 1500): o = act("Finder", {"click": names[i]}); took.append(o
 check(sorted(took)[1] < 1000, "without looking at every one of them", took)
 o = act("Finder", {"wait_for": names[1100]}, {"click": names[1100]}, {"click": names[400], "mods": "cmd"}); check(not o[1] and "2 of 1,600 selected" in o[0].replace("1600", "1,600") and o[2] < 4000, f"wait for one, choose it and add another ({o[2]:.0f} ms)", o)
 o = act("Finder", {"click": "stone tulip"}); check(o[1] and "fits" in o[0] and "stone tulip amber" in o[0], "a name that fits several is still an error that lists them", o)
+act("Finder", {"key": "cmd+w"})
+yard = DIR + "/yard"; os.makedirs(yard + "/bin"); [open(f"{yard}/{x}.txt", "w").close() for x in ("one", "two", "three")]
+tool("open", app="Finder", file=yard); act("Finder", {"key": "cmd+2"}, {"wait": 900})
+o = tool("act", app="Finder", foreground=True, steps=[{"drag": "two.txt", "to": "bin"}]); time.sleep(0.8); check(os.listdir(yard + "/bin") == ["two.txt"], f"a file dragged into a folder in list view ({o[2]:.0f} ms)", (o, os.listdir(yard), os.listdir(yard + "/bin")))
+o = act("Finder", {"key": "cmd+shift+n"}, {"type": "party 🎉\n"}); time.sleep(0.8); check("party 🎉" in os.listdir(yard), "a folder with an emoji in its name", (o, os.listdir(yard)))
 act("Finder", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
 for i, name in enumerate(("one", "two")):

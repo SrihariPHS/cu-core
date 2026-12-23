@@ -24,6 +24,13 @@ impl<E> Entry<E> {
     /// Its line explains what it is; that is not text on the screen.
     pub fn is_bare_canvas(&self) -> bool { self.role == "Canvas" && self.label.is_empty() }
     pub fn is_control(&self) -> bool { is_control(self.role) }
+    /// Its line, or the whole of a text the line has to cut short. `q` is in small letters, a line end written \n or as shown, ⏎.
+    pub fn says(&self, q: &str) -> bool {
+        if self.is_note() || self.is_bare_canvas() { return false; }
+        let flat = |s: &str| s.to_lowercase().replace("\r\n", "\n").replace('⏎', "\n");
+        let q = flat(q);
+        flat(&self.text).contains(&q) || flat(&self.label).contains(&q) || flat(&self.value).contains(&q)
+    }
     /// Holds text of its own that can be empty, whatever it is called.
     pub fn is_text(&self) -> bool { matches!(self.role, "TextField" | "TextArea" | "SearchField" | "ComboBox") }
 }
@@ -213,7 +220,12 @@ pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>]) -> Match<'a, E> {
         let usable: Vec<_> = controls.iter().copied().filter(|e| e.enabled).collect();
         if !usable.is_empty() { usable } else if !controls.is_empty() { controls } else { list }
     };
-    let exact = best(named.iter().copied().filter(|e| e.label.to_lowercase() == q || e.text.to_lowercase() == q || (!e.label.is_empty() && trim(&e.label) == trim(name))).collect());
+    let mut exact = best(named.iter().copied().filter(|e| e.label.to_lowercase() == q || e.text.to_lowercase() == q || (!e.label.is_empty() && trim(&e.label) == trim(name))).collect());
+    // A row is called what its first column says: "Bin" beside a list and "bin | Today | Folder" in it are two of one name.
+    fn first<E>(e: &Entry<E>) -> &str { if e.role == "Row" { e.label.split(" | ").next().unwrap_or("") } else { &e.label } }
+    if exact.iter().any(|e| e.role == "Row") { let more: Vec<_> = named.iter().copied().filter(|r| r.role == "Row" && first(r).to_lowercase() == q && !exact.iter().any(|e| e.id == r.id)).collect(); exact.extend(more); }
+    // Written exactly like one of them is reason enough to take that one.
+    if exact.len() > 1 { let written: Vec<_> = exact.iter().copied().filter(|e| first(e) == name).collect(); if written.len() == 1 { exact = written; } }
     match exact.len() { 0 => {} 1 => return Match::One(exact[0]), _ => return Match::Many(exact) }
     // A key drawn as "×" is often called "Multiply by", and the other way round.
     for names in SAME_NAME.iter().filter(|names| names.contains(&q.as_str())) {
@@ -242,6 +254,12 @@ mod tests {
     fn a_caption_becomes_the_name_of_the_control_after_it() {
         let s = screen(&mut Ids::default(), None, vec![node(1, "Text", "Size:", ""), node(2, "PopUpButton", "", "Small"), node(3, "Text", "Idle", "")]);
         assert_eq!(lines(&s), ["e1 PopUpButton \"Size\" = \"Small\"", "e2 Text \"Idle\""]);
+    }
+
+    #[test]
+    fn a_long_text_says_what_its_line_leaves_out() {
+        let s = screen(&mut Ids::default(), None, vec![node(1, "TextArea", "Notes", &format!("{}\nThe End", "x ".repeat(400)))]);
+        assert!(!s.entries[0].text.contains("End") && s.entries[0].says("the end") && s.entries[0].says("x ⏎the end") && s.entries[0].says("x \nthe end") && !s.entries[0].says("the end x"));
     }
 
     #[test]
@@ -289,5 +307,10 @@ mod tests {
         assert!(matches!(find("open", &s.entries), Match::Many(v) if v.len() == 2));
         assert!(matches!(find("Export", &s.entries), Match::One(_)));
         assert!(matches!(find("nothing", &s.entries), Match::None));
+        let row = |el: u32, first: &str, rest: &[&str]| { let mut r = node(el, "Row", "", ""); r.children = std::iter::once(first).chain(rest.iter().copied()).enumerate().map(|(i, t)| { let mut c = node(el * 10 + i as u32, "Cell", "", ""); c.children = vec![node(el * 100 + i as u32, "Text", t, "")]; c }).collect(); r };
+        let s = screen(&mut Ids::default(), None, vec![row(1, "Bin", &[]), row(2, "bin", &["Today", "Folder"]), row(3, "src", &["Today", "Folder"])]);
+        assert!(matches!(find("bin", &s.entries), Match::One(e) if e.id == "e2"));
+        assert!(matches!(find("Bin", &s.entries), Match::One(e) if e.id == "e1"));
+        assert!(matches!(find("BIN", &s.entries), Match::Many(v) if v.len() == 2));
     }
 }

@@ -23,7 +23,7 @@ let tools: [[String: Any]] = [
     ["name": "act", "description": """
         Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the window's picture (screenshot). Steps:
         {click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T} (a card on a web page, or a file: with foreground:true)
-        {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
+        {set:T,value:V} text field (replaces all), checkbox (true/false), a branch that opens and closes (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
         Save or Export panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
         {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n; files are moved with cmd+c, then alt+cmd+v in the other folder, which uses the user's clipboard) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}

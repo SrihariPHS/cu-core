@@ -128,6 +128,9 @@ func actions(_ element: AXUIElement) -> [String] {
 
 /// Perform an action. "Cannot complete" means the app took the message but is now busy inside it (a modal
 /// dialog or an open menu does exactly this), so it counts as done: repeating it would press twice.
+/// Known at once: the list of running apps is brought up to date a little later.
+func hasQuit(_ app: NSRunningApplication) -> Bool { app.isTerminated || kill(app.processIdentifier, 0) != 0 && errno == ESRCH }
+
 func perform(_ element: AXUIElement, _ action: String) -> Bool {
     let r = AXUIElementPerformAction(element, action as CFString)
     return r == .success || r == .cannotComplete

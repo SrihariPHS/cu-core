@@ -717,6 +717,10 @@ impl Platform for Windows {
         }
     }
 
+    fn expand(&mut self, el: &El, open: bool) -> bool {
+        el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { if open { p.Expand() } else { p.Collapse() } }.is_ok())
+    }
+
     fn focus(&mut self, w: &Window<El>, el: &El) -> bool {
         let top = window_of(w.key);
         if let Some(h) = el.hwnd().filter(|h| *h != top) {

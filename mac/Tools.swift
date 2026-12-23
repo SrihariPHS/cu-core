@@ -28,9 +28,9 @@ func state(_ args: [String: Any]) throws -> Reply {
     // An app that is only just starting has no window yet.
     let starting = (app.launchDate ?? .distantPast).addingTimeInterval(3)
     while Date() < starting, snap.elementCount == 0 { Thread.sleep(forTimeInterval: 0.08); snap = snapshot(pid, options) }
-    let loading = Date().addingTimeInterval(4)
-    while snap.busy && Date() < loading { Thread.sleep(forTimeInterval: 0.15); snap = snapshot(pid, options) }
-    func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.text.lowercased().contains(find) } }
+    let loading = CACurrentMediaTime() + 4
+    snap = loaded(pid, snap, by: loading) { snapshot(pid, options) }
+    func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.says(find) } }
     // Words drawn in a picture are found much sooner than the end of a long table, so look there first.
     var spots: [Entry]?
     if !find.isEmpty && hits().isEmpty { spots = try? withTurn(pid) { try ocr(pid) } }
@@ -38,10 +38,16 @@ func state(_ args: [String: Any]) throws -> Reply {
     // Text typed into a search field is not what was asked for.
     if !drawn, !find.isEmpty && hits().allSatisfy({ ["TextField", "SearchField"].contains($0.role) }) { options.search = find; options.budget = 7; snap = snapshot(pid, options) }
 
+    if options.frames { Session.current.screenPixel = nil }  // the places given now are of this app's picture
     let place = options.frames ? pixels(pid) : nil
     func line(_ e: Entry) -> String {
-        guard let r = e.place.flatMap({ f in place.map { $0(f) } }) else { return e.line }
-        return e.line + " @\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width))x\(Int(r.height))"
+        // Found past where the line is cut short: show it with some of what is around it.
+        var said = e.line
+        if !find.isEmpty, !e.text.lowercased().contains(find), let r = [e.value, e.label].lazy.compactMap({ s in s.range(of: find.replacingOccurrences(of: "⏎", with: "\n"), options: .caseInsensitive).map { (s, $0) } }).first {
+            said += " (has \"" + String(r.0[(r.0.index(r.1.lowerBound, offsetBy: -40, limitedBy: r.0.startIndex) ?? r.0.startIndex)..<(r.0.index(r.1.upperBound, offsetBy: 40, limitedBy: r.0.endIndex) ?? r.0.endIndex)]).replacingOccurrences(of: "\n", with: "⏎") + "\")"
+        }
+        guard let r = e.place.flatMap({ f in place.map { $0(f) } }) else { return said }
+        return said + " @\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width))x\(Int(r.height))"
     }
     var lines = (find.isEmpty ? snap.entries : snap.entries.filter { $0.text.hasPrefix("# window") } + hits()).map(line)
     if (args["ocr"] as? Bool) == true || (find.isEmpty && snap.elementCount < 3 && !snap.entries.contains { $0.text.hasPrefix("# sheet") }) || (!find.isEmpty && hits().isEmpty) {
@@ -68,6 +74,7 @@ func state(_ args: [String: Any]) throws -> Reply {
 /// Everything written in one element (a document, a message list, a web page), not clipped to a line.
 func fullText(_ pid: pid_t, _ id: String) throws -> String {
     if memory(pid).latest == nil { _ = snapshot(pid) }
+    let asked = id.split(separator: "+"), skip = asked.count == 2 ? max(0, Int(asked[1]) ?? 0) : 0, id = String(asked.first ?? "")
     guard case .element(let e) = try Act(NSRunningApplication(processIdentifier: pid)!).resolve(.name(id)) else { throw CUError("\(id) is a spot on screen") }
     var out: [String] = []
     if let s = attrString(e, kAXValueAttribute), !s.isEmpty { out = [s] } else {
@@ -83,7 +90,9 @@ func fullText(_ pid: pid_t, _ id: String) throws -> String {
         walk(e, 0)
     }
     let all = out.joined(separator: "\n")
-    return all.isEmpty ? "(no text in \(id))" : (all.count > 40000 ? String(all.prefix(40000)) + "\n(cut at 40000 of \(all.count) characters)" : all)
+    if all.isEmpty { return "(no text in \(id))" }
+    let from = min(skip, all.count), part = all.dropFirst(from).prefix(40000), end = from + part.count
+    return part + (end < all.count ? "\n(characters \(from)-\(end) of \(all.count); read \"\(id)+\(end)\" goes on from there)" : "")
 }
 
 // MARK: - act
@@ -123,8 +132,13 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
 
 func act(_ args: [String: Any]) throws -> Reply {
     let steps = try Step.parse(args["steps"])
+    if steps.count == 1, case .quit = steps[0], let name = args["app"] as? String, !name.isEmpty, runningApp(name) == nil { return Reply(text: "\(name) is not running") }
     let app = try launch(args["app"] as? String ?? "", nil)
-    return (args["foreground"] as? Bool) == true ? try inFront(app) { try act(app, steps, args) } : try act(app, steps, args)
+    if (args["foreground"] as? Bool) == true { return try inFront(app) { try act(app, steps, args) } }
+    // Behind means behind: a browser comes to the front by itself when its page asks something.
+    if !isFront(app.processIdentifier), let url = app.bundleURL { frontGuard.keepBehind(url, 30, start: true) }
+    defer { if let url = app.bundleURL { frontGuard.keepBehind(url, 3, start: false) } }
+    return try act(app, steps, args)
 }
 
 private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: Any]) throws -> Reply {
@@ -159,8 +173,9 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     if let warning = neighbours(pid) { out += warning + "\n" }
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
-    if run.app.isTerminated { out += "\(run.app.localizedName ?? "app") has quit" } else {
-        let after = run.settle(comparedTo: pid == first ? before : Snapshot())
+    let quit = "\(run.app.localizedName ?? "app") has quit"
+    let after = hasQuit(run.app) ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
+    if hasQuit(run.app) { out += quit } else {
         var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {
@@ -264,8 +279,8 @@ private func shows(_ w: AXUIElement, _ document: String, local: Bool) -> Bool? {
     return path(url.path) == path((document as NSString).expandingTildeInPath)
 }
 
-private func open(_ app: String, _ document: String?, _ before: [AXUIElement]) throws -> (NSRunningApplication, note: String) {
-    let app = try launch(app, document), pid = app.processIdentifier
+private func open(_ name: String, _ document: String?, _ before: [AXUIElement]) throws -> (NSRunningApplication, note: String) {
+    let asked = name, app = try launch(name, document), pid = app.processIdentifier
     if let document {
         // The document's own window becomes this agent's, even if the app was busy with others.
         waitQuiet(pid, atMost: 1)
@@ -291,6 +306,8 @@ private func open(_ app: String, _ document: String?, _ before: [AXUIElement]) t
             Thread.sleep(forTimeInterval: 0.05)
         }
         memory(pid).window = found
+        // Two copies of an app that run side by side are one to the system, which opens things in the one it likes.
+        if let wanted = pid_t(asked), wanted != pid { return (app, "note: this opened in another running copy of the app, pid \(pid), and not in \(wanted)\n") }
         if !note.isEmpty { return (app, note) }
         if found == nil, local {
             return (app, "note: no window shows \(URL(fileURLWithPath: document).lastPathComponent) yet, and what follows is another one: call state again\n")

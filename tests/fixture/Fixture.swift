@@ -173,6 +173,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         CommandMenu("Message") {
             Button("Send Message") { model.status = "Message sent" }.keyboardShortcut(.return, modifiers: .command)
             Menu("Send As") { Button("Plain Text") { model.status = "Sent plain" } }
+            Button("Remove All Items") { model.status = "Removed all" }
+            Button("Remove Selected Item") { model.status = "Removed one" }
             Button("Send Later") { model.status = "Sent later" }.keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF5FunctionKey)!)), modifiers: [])
         }
     } }

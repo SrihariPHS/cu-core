@@ -119,6 +119,7 @@ func picture(_ pid: pid_t?, longest: CGFloat = 1280) throws -> Picture {
     guard let scaled = ctx.makeImage(),
           let data = NSBitmapImageRep(cgImage: scaled).representation(using: .jpeg, properties: [.compressionFactor: 0.75]) else { throw CUError("cannot encode picture") }
     if let pid { memory(pid).shotScale = (id ?? 0, origin, 1 / scale) }
+    Session.current.screenPixel = pid == nil ? 1 / scale : nil
     return Picture(jpeg: data, width: w, height: h)
 }
 private func pictureScale(_ points: CGSize, _ longest: CGFloat = 1280) -> CGFloat { min(1, longest / max(points.width, points.height, 1)) }

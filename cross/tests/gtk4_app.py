@@ -23,7 +23,7 @@ def start(app):
     def say(s): status.set_text(s); save(status=s)
     menus = Gio.Menu()
     def command(name): a = Gio.SimpleAction.new(name.lower().replace(" ", "-").replace("…", ""), None); a.connect("activate", lambda *_: say("Menu " + name)); app.add_action(a); return Gio.MenuItem.new(name, "app." + a.get_name())
-    f, fmt, table = Gio.Menu(), Gio.Menu(), Gio.Menu(); f.append_item(command("New")); f.append_item(command("Save As…")); fmt.append_item(command("Bold")); [table.append_item(command(n)) for n in ("Insert Row", "Delete Row")]
+    f, fmt, table = Gio.Menu(), Gio.Menu(), Gio.Menu(); f.append_item(command("New")); f.append_item(command("Save As…")); fmt.append_item(command("Bold")); [table.append_item(command(n)) for n in ("Insert Row", "Insert Column", "Delete Row")]
     fmt.append_submenu("Table", table); menus.append_submenu("File", f); menus.append_submenu("Format", fmt)
 
     def field(name, key, e=None):

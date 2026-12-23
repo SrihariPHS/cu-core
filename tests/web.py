@@ -16,6 +16,14 @@ def tool(name, meta=None, **args):
     return r["content"][0]["text"], r["isError"], (time.perf_counter() - t) * 1000
 def log(): time.sleep(0.2); return json.load(open(LOG))
 def front(): return next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
+def switch_off(pid):
+    from ctypes import CDLL, c_void_p, c_int, c_char_p, c_uint32
+    ax = CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"); cf = CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ax.AXUIElementCreateApplication.restype = cf.CFStringCreateWithCString.restype = c_void_p; ax.AXUIElementCreateApplication.argtypes = [c_int]
+    cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]; ax.AXUIElementSetAttributeValue.argtypes = [c_void_p] * 3
+    if not ax.AXIsProcessTrusted(): return False
+    ax.AXUIElementSetAttributeValue(ax.AXUIElementCreateApplication(pid), cf.CFStringCreateWithCString(None, b"AXEnhancedUserInterface", 0x08000100), c_void_p.in_dll(cf, "kCFBooleanFalse"))
+    return True
 def check(ok, what, detail=""):
     global failed
     print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:900])); failed += not ok
@@ -38,6 +46,18 @@ try:
     o = act({"set": "Delivery day", "value": "soon"}); check(o[1] and "2027-03-14" in o[0], "what is no date is an error that shows how to write one", o)
     o = act({"click": "Day Delivery day"}, {"type": "21"}); check(log().get("day") == "2026-11-21", "click the day and type over it", (o, log().get("day")))
     o = act({"click": "Load price"}, {"wait_for": "Price is"}, {"click": "Place order"}, {"wait_for": "Order placed"}); check(not o[1] and log().get("submitted"), "wait for a slow answer, then send", o)
+    o = act({"set": "Seats", "value": 7}); check(not o[1] and log().get("seats") == "7", f"a number field ({o[2]:.0f} ms)", (o, log().get("seats")))
+    o = act({"set": "Seats", "value": "many"}); check(o[1] and log().get("seats") == "7", "takes nothing else", (o, log().get("seats")))
+    o = act({"set": "Comments", "value": "red and red"}, {"replace": "Comments", "find": "red", "with": "blue", "all": True}); check(not o[1] and log().get("comments") == "blue and blue", f"replace in a text box ({o[2]:.0f} ms)", (o, log().get("comments")))
+    o = act({"click": "Name"}, {"key": "cmd+a"}, {"type": "Zoë 🎉"}); check(log().get("name") == "Zoë 🎉", "emoji typed as keys", (o, log().get("name")))
+    o = act({"click": "Seat 640"}, {"expect": "Seat 641"}); check(not o[1] and log().get("seat") == 640, f"one of 700 buttons side by side ({o[2]:.0f} ms)", (o, log().get("seat")))
+    away = []; watching = [True]
+    def look():
+        while watching[0]: away.append(subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()); time.sleep(0.05)
+    import threading; t = threading.Thread(target=look); t.start()
+    o = act({"click": "Ask me"}, {"wait_for": "Really?"}, {"click": "OK"}, {"wait_gone": "Really?"}); time.sleep(0.5); watching[0] = False; t.join()
+    check(not o[1] and log().get("asked") is True, f"a question of the page is answered ({o[2]:.0f} ms)", (o, log().get("asked")))
+    check(front() == "Finder" and sum(a != away[0] for a in away) <= 3, f"without Chrome in front ({sum(a != away[0] for a in away)} of {len(away)} looks)", away)
     # A list of commands that is searched: the keys stay in the text, an option is lit up.
     NO = {"stop_before": "^(archive|remove)"}
     o = act({"click": "Find a command"}, {"type": "a"}, {"key": "down"}, {"key": "return"}, meta=NO); check(o[1] and "Archive" in o[0] and "yes" in o[0] and not log().get("command"), "Return on a command that needs a yes is held", (o, log().get("command")))
@@ -47,6 +67,9 @@ try:
     check(front() == "Finder", "Finder stayed in front", front())
     o = tool("act", app=str(page.pid), foreground=True, steps=[{"drag": "Red card", "to": "Tray"}]); check(not o[1] and log().get("tray") and "Red card" in o[0], f"carried in front, with the real pointer ({o[2]:.0f} ms)", (o, log()))
     check(front() == "Finder", "and Finder is back in front", front())
+    # Another program (a window manager, another agent's tool) switches the page's accessibility off again.
+    if switch_off(page.pid):
+        time.sleep(4); o = tool("state", app=str(page.pid)); check("Order form" in o[0], f"the page is found again after another program hid it ({o[2]:.0f} ms)", o[0][:300])
 finally:
     page.terminate(); server.terminate(); page.wait(10); time.sleep(0.5); shutil.rmtree(D, ignore_errors=True)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)

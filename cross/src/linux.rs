@@ -320,6 +320,14 @@ impl Platform for Linux {
         }
     }
 
+    fn expand(&mut self, e: &El, _open: bool) -> bool {
+        // In a table the cell knows how, not the row.
+        let e = El { grid: None, ..e.clone() };
+        let names: Vec<String> = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null).list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
+        let Some(i) = ["expand or contract", "expand", "toggle", "activate"].iter().find_map(|w| names.iter().position(|n| n == w)) else { return false };
+        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes())
+    }
+
     fn focus(&mut self, w: &Window<El>, e: &El) -> bool {
         self.all_selected = None;
         if self.states(e).has(state::FOCUSED) { return true; }

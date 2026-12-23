@@ -13,6 +13,7 @@ jobs:
       - run: cargo test --release && cargo build --release && echo "CU=$PWD/target/release/cu" >> "$GITHUB_ENV"
       - run: $CU --space -- /usr/bin/python3 tests/gtk.py
       - run: $CU --space -- /usr/bin/python3 tests/gtk.py gtk4
+      - run: $CU --space -- /usr/bin/python3 tests/tree.py
       - run: $CU --space -- /usr/bin/python3 tests/agents.py
   windows:
     runs-on: windows-latest

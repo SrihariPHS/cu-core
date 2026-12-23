@@ -163,10 +163,10 @@ impl<P: Platform> Engine<P> {
         while (screen.busy && loading.elapsed() < Duration::from_secs(4) || first && count(&screen) == 0 && loading.elapsed() < Duration::from_millis(2500)) && !stopped() { sleep(120); screen = self.read(&app, None, everything)?; }
         let mut lines: Vec<String>;
         if let Some(find) = arg(a, "find").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty()) {
-            let hits = |s: &Screen<P::El>| s.entries.iter().filter(|e| if e.is_note() { e.text.starts_with("# window") } else { !e.is_bare_canvas() && e.text.to_lowercase().contains(&find) }).map(|e| e.line()).collect::<Vec<_>>();
+            let hits = |s: &Screen<P::El>| s.entries.iter().filter(|e| if e.is_note() { e.text.starts_with("# window") } else { e.says(&find) }).map(|e| e.line()).collect::<Vec<_>>();
             lines = hits(&screen);
             // Text typed into a search field is not what was asked for.
-            if screen.entries.iter().filter(|e| !e.is_note() && !e.is_bare_canvas() && e.text.to_lowercase().contains(&find)).all(|e| e.role == "TextField") { screen = self.read(&app, Some(&find), everything)?; lines = hits(&screen); }
+            if screen.entries.iter().filter(|e| e.says(&find)).all(|e| e.role == "TextField") { screen = self.read(&app, Some(&find), everything)?; lines = hits(&screen); }
             if lines.iter().all(|l| l.starts_with('#')) {
                 if let Ok(s) = self.spots(&app) { lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())); }
             }
@@ -327,6 +327,7 @@ impl<P: Platform> Engine<P> {
         }
         // Not there yet: the previous step may still be opening it.
         let end = act.end.min(Instant::now() + Duration::from_millis(if act.stale { 2500 } else { 600 }));
+        let mut settled = !act.stale;
         loop {
             self.p.quiet(&act.app, 300);
             let screen = self.reread(act, None)?;
@@ -345,12 +346,22 @@ impl<P: Platform> Engine<P> {
                 }
                 Match::None => {}
             }
+            // Nothing is on its way, and a table goes on out of view: a row that is called exactly this is no reason to wait.
+            if std::mem::take(&mut settled) && screen.entries.iter().any(|e| e.text.starts_with("# rows ")) {
+                let q = name.to_lowercase();
+                let row = |e: &&Entry<P::El>| { let l = e.label.to_lowercase(); e.role == "Row" && (l == q || l.split(" | ").next() == Some(&q)) };
+                if let Some(t) = self.reread(act, Some(name))?.entries.iter().find(row).and_then(|e| e.target.clone()) { return Ok(t); }
+            }
             if Instant::now() >= end || stopped() { break; }
             sleep(50);
         }
         // Scrolled out of view, or drawn without an accessibility element.
         let screen = self.reread(act, Some(name))?;
-        if let Match::One(hit) = find(name, &screen.entries) { return Ok(hit.target.clone().unwrap()); }
+        match find(name, &screen.entries) {
+            Match::One(hit) => return Ok(hit.target.clone().unwrap()),
+            Match::Many(all) => return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))),
+            Match::None => {}
+        }
         if let Ok(spots) = self.spots(&act.app.clone()) {
             if let Match::One(hit) = find(name, &spots) { act.notes.push(format!("\"{name}\" found by reading the picture")); return Ok(hit.target.clone().unwrap()); }
         }
@@ -593,12 +604,15 @@ impl<P: Platform> Engine<P> {
             let q = part.to_lowercase();
             let clean = |s: &str| s.to_lowercase().trim_end_matches(['…', '.']).to_string();
             let hit = loop {
+                // The whole name, or a beginning that only one of them has.
                 let screen = self.reread(act, None)?;
                 let items: Vec<_> = screen.entries.iter().filter(|e| matches!(e.role, "MenuItem" | "MenuButton")).collect();
-                if let Some(e) = items.iter().find(|e| clean(&e.label) == clean(&q)).or_else(|| items.iter().find(|e| e.label.to_lowercase().starts_with(&q))) { break (*e).clone(); }
-                if Instant::now() > end || stopped() {
+                let begin: Vec<_> = items.iter().filter(|e| e.label.to_lowercase().starts_with(&q)).collect();
+                if let Some(e) = items.iter().find(|e| clean(&e.label) == clean(&q)).or(if begin.len() == 1 { Some(begin[0]) } else { None }) { break (*e).clone(); }
+                if Instant::now() > end || stopped() || begin.len() > 1 {
                     // Leave no half-open menu behind.
                     for _ in 0..i { let _ = self.with_input(act, |s, w| s.p.key(w, "escape", Mods::default())); }
+                    if begin.len() > 1 { return Err(format!("\"{part}\" fits several menu items: {}", begin.iter().map(|e| e.label.as_str()).collect::<Vec<_>>().join(", "))); }
                     return Err(format!("no menu item \"{part}\"; have: {}", items.iter().map(|e| e.label.as_str()).filter(|l| !l.is_empty()).take(30).collect::<Vec<_>>().join(", ")));
                 }
                 sleep(40);
@@ -619,6 +633,13 @@ impl<P: Platform> Engine<P> {
     fn set(&mut self, act: &mut Act, e: &P::El, v: &Value) -> Res<()> {
         let role = self.entry(act, e).map(|x| x.role).unwrap_or("");
         let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        if let (Some(open), false) = (v.as_bool(), matches!(role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem")) {
+            let is = |x: &mut Self, act: &mut Act| x.reread(act, None).ok().and_then(|s| s.entries.iter().find(|n| matches!(&n.target, Some(Target::El(t)) if t == e)).and_then(|n| if n.text.contains(" (expanded)") { Some(true) } else if n.text.contains(" (collapsed)") { Some(false) } else { None }));
+            if let Some(now) = is(self, act) {
+                if now == open || self.p.expand(e, open) && (0..20).any(|_| { sleep(50); is(self, act) == Some(open) }) { return Ok(()); }
+                return Err(format!("it did not {}", if open { "open" } else { "close" }));
+            }
+        }
         if let (true, Some(now)) = (matches!(role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem"), self.p.checked(e)) {
             let on = match s.trim().to_lowercase().as_str() { "1" | "true" | "on" | "yes" | "checked" => true, "0" | "false" | "off" | "no" | "unchecked" => false, _ => return Err(format!("this is on or off: give true or false, not \"{}\"", clip(&s, 40))) };
             if now == on { return Ok(()); }
@@ -695,11 +716,18 @@ impl<P: Platform> Engine<P> {
         let end = act.end.min(Instant::now() + Duration::from_secs_f64(timeout));
         // An id is that element, not text that happens to read "e1".
         let known = self.apps.get(&act.app.pid).and_then(|m| m.ids.known.get(wanted)).cloned();
+        let begun = Instant::now();
+        let mut searched = false;
         loop {
             // While waiting for something to go, the window itself may be what goes. An app that does not answer, or not in
             // time, shows nothing, which does not mean that it is gone.
             let (there, sure) = match self.read(&act.app.clone(), None, false) {
-                Ok(s) => (s.entries.iter().any(|e| if known.is_some() { e.id == wanted } else { !e.is_bare_canvas() && e.text.to_lowercase().contains(&q) }), !s.partial),
+                Ok(s) => {
+                    let there = s.entries.iter().any(|e| if known.is_some() { e.id == wanted } else { e.says(&q) });
+                    // A table goes on out of view. That it is gone from all of it is looked up each time, that it is there once.
+                    let look = !there && known.is_none() && s.entries.iter().any(|e| e.text.starts_with("# rows ")) && (gone || !searched && begun.elapsed() > Duration::from_millis(500));
+                    if look { searched = true; let far = self.read(&act.app.clone(), Some(wanted), false)?; (far.entries.iter().any(|e| e.says(&q)), !far.partial) } else { (there, !s.partial) }
+                }
                 Err(e) if gone => (false, self.closed(&act.app, &e)),
                 Err(e) => return Err(e),
             };

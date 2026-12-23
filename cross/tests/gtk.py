@@ -54,11 +54,18 @@ o = act({"set": "Count", "value": 3}); check(log()["count"] == 3, "set a number 
 o = act({"click": "Load Data"}, {"wait_for": "Loaded"}); check(not o[1] and "Loaded 42 records" in o[0], f"wait_for a slow result ({o[2]:.0f} ms)", o)
 o = act({"click": "Open Sheet"}, {"set": "Sheet field", "value": "hi"}, {"click": "Confirm Sheet"}, {"wait_gone": "Confirm Sheet"}); check(log()["status"] == "Confirmed hi", f"one batch opens a dialog, fills it and confirms ({o[2]:.0f} ms)", o)
 o = act({"menu": "Format > Table > Insert Row"}); check(log()["status"] == "Menu Insert Row", f"nested menu ({o[2]:.0f} ms)", o)
+# A GTK 4 menu takes the user's keyboard for a moment each time it opens: once above is enough there.
+if not four: o = act({"menu": "Format > Table > Insert"}); check(o[1] and "Insert Column" in o[0] and log()["status"] == "Menu Insert Row", "a menu name that fits two commands presses neither", (o, log()["status"]))
+if not four: o = act({"menu": "Format > Table > Del"}); check(not o[1] and log()["status"] == "Menu Delete Row", "a part that fits one will do", (o, log()["status"]))
+o = act({"set": "Full name", "value": "word " * 100 + "THE END"}, {"expect": "THE END"}); check(not o[1], "words far into a long text are there", o)
+o = act({"wait_gone": "THE END", "timeout": 1}); check(o[1], "and are not gone", o); act({"set": "Full name", "value": "Alice"})
 o = act({"right_click": "Context Area"}, {"click": "Archive"}); check(log()["status"] == "Archived", "context menu", o)
 o = act({"double_click": "Item 5"}); l = log(); check(l["row"] == 5 and l["rowDouble"] == 5, "double-click a table row", (o, l["row"], l["rowDouble"]))
 # GTK 4 only tells about rows in view, so there the agent has to scroll.
 far = [{"scroll": "Item 5", "to": "bottom"}, {"wait_for": "Item 2000"}] if four else []; row = 2000 if four else 200
 o = act(*far, {"click": f"Item {row}"}); check(log()["row"] == row, f"select a row far out of view ({o[2]:.0f} ms)", (o, log()["row"]))
+if not four: o = act({"click": "Item 1500"}); check(log()["row"] == 1500, f"and another ({o[2]:.0f} ms)", (o, log()["row"]))
+if not four: o = act({"wait_gone": "Item 1900", "timeout": 1}); check(o[1], "a row out of view is not gone", o); o = act({"wait_gone": "Item 9900", "timeout": 3}); check(not o[1], "one that is not there is", o)
 
 pic, err, ms = a.tool("screenshot", app="CuFixture"); check(not err, f"picture of the covered window ({ms:.0f} ms)", pic)
 found = a.tool("state", app="CuFixture", find="CANVAS"); check("CANVAS TARGET" in found[0], f"text inside a picture is found ({found[2]:.0f} ms)", found)

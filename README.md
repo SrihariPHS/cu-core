@@ -41,7 +41,7 @@ last eight it was 12 of 16: that is the number to expect on something new. What 
 
 ## Install
 
-**macOS** (13 or later)
+**macOS** (13 or later, with Apple's command line tools: `xcode-select --install`)
 
 ```bash
 git clone https://github.com/SrihariPHS/cu-core && cd cu-core
@@ -49,7 +49,7 @@ make install          # CuCore.app into ~/Applications, `cu` into ~/.local/bin
 claude mcp add cu -- ~/.local/bin/cu mcp
 ```
 
-The first call starts CuCore. macOS asks for **Accessibility** (to read and press) and **Screen Recording** (for pictures and
+To type `cu` yourself, put `~/.local/bin` on your `PATH`. The first call starts CuCore. macOS asks for **Accessibility** (to read and press) and **Screen Recording** (for pictures and
 the words in them; the rest works without). Both belong to CuCore itself, not to each terminal or agent.
 
 Coming from 2.0: restart your agents after installing, because the old `cu` they still run does not find the new CuCore by itself.
@@ -79,13 +79,13 @@ Other MCP clients: run `cu mcp` as a stdio server.
 |---|---|
 | `apps` | running apps |
 | `open(app, file?)` | start an app in the background, or open a file or url in it; returns its state |
-| `state(app, find?, read?, window?)` | the app's UI, one line per element. `find` filters and searches rows out of view; `read` gives the full text of an element |
+| `state(app, find?, read?, window?)` | the app's UI, one line per element. `find` filters and searches rows out of view; `read` gives the full text of an element, `"e5+40000"` a very long one from there on |
 | `act(app, steps, foreground?, screenshot?)` | run steps, return what changed |
 | `screenshot(app?)` | picture of a window, covered or not; its pixels can be used as targets |
 
 Steps take an id, a label, or `[x,y]` in the last screenshot:
 
-`click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
+`click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, a branch that opens, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
 `replace`+`find`+`with` (+`all:true`) · `select`+`find` (words, to format or copy) · `menu:"Format > Bold"` · `scroll` `scroll_to` · `wait_for` `wait_gone` · `expect` `expect_gone` ·
 `window` `app` `move` `size` `focus` `quit`
 
@@ -93,8 +93,9 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 
 ## Background, foreground, many agents
 
-- **Background is the default.** The app never comes to the front and the user's keys keep going to their own window.
-  On macOS an app that puts itself in front while it is being opened is sent back at once, unless you went to it yourself.
+- **Background is the default.** cu-core never brings an app to the front by itself, and the user's keys keep going to their own window.
+  Some apps do it on their own, while they open or when a browser shows a question of a page. On macOS such an app is sent back
+  within a fraction of a second, unless you went to it yourself.
   On Windows and Linux a dialog can come up in front for a blink; your window has the front back at once, also when the dialog
   opens up to six seconds after the agent's call.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
@@ -153,7 +154,7 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 
 | | how |
 |---|---|
-| macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; web forms with dates, drop-downs and cards; four agents at once; real models |
+| macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; two kinds of document app, a window full of controls and a WebKit page built to be unfamiliar, with no English in their menus; web forms with dates, drop-downs and cards; four agents at once; real models |
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
 | Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. WPF, WinUI and browsers have not been tried yet |
 

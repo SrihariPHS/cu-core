@@ -186,10 +186,16 @@ static int forward(struct lines *l, const char *buf, size_t n, int to, int sent)
 static int pipe_mcp(int sock) {
     struct lines in = {0}, out = {0};
     char *buf = need(malloc(1 << 16));
+    int said_all = 0;
     signal(SIGPIPE, SIG_IGN);
     for (;;) {
-        struct pollfd fds[2] = {{.fd = 0, .events = POLLIN}, {.fd = sock, .events = POLLIN}};
-        if (poll(fds, 2, -1) < 0) return 1;
+        // A client that has said all it wants to say still gets its answers, as long as it is there to read them.
+        if (said_all) {
+            struct pollfd reader = {.fd = 1, .events = POLLOUT};
+            if (open_count == 0 || (poll(&reader, 1, 0) > 0 && (reader.revents & (POLLHUP | POLLERR | POLLNVAL)))) return 0;
+        }
+        struct pollfd fds[2] = {{.fd = said_all ? -1 : 0, .events = POLLIN}, {.fd = sock, .events = POLLIN}};
+        if (poll(fds, 2, said_all ? 500 : -1) < 0) return 1;
         if (fds[1].revents) {
             ssize_t n = read(sock, buf, 1 << 16);
             if (n <= 0) { out.len = 0; if ((sock = reconnect(sock)) < 0) return 1; continue; }
@@ -197,18 +203,23 @@ static int pipe_mcp(int sock) {
         }
         if (fds[0].revents) {
             ssize_t n = read(0, buf, 1 << 16);
-            if (n <= 0) return 0;
+            if (n <= 0) { said_all = 1; if (in.len == 0) continue; buf[0] = '\n'; n = 1; }  // the last line may lack its end
             if ((sock = forward(&in, buf, (size_t)n, sock, 1)) < 0) return 1;
         }
     }
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
-        fprintf(stderr, "usage: cu mcp | cu ping | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
-                        "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu quit <app>\n"
-                        "       cu test <flow.json>   run UI tests in the background, exit 1 if any fails\n");
-        return 2;
+    int asked = argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "help") == 0);
+    if (argc < 2 || asked) {
+        fprintf(asked ? stdout : stderr,
+                "usage: cu mcp | cu ping | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
+                "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu quit <app>\n"
+                "       cu test <flow.json>   run UI tests in the background, exit 1 if any fails\n"
+                "\n"
+                "       cu state Calculator\n"
+                "       cu act Calculator '[{\"type\":\"12*34\"},{\"key\":\"return\"}]'\n");
+        return asked ? 0 : 2;
     }
     int sock = connect_daemon();
     if (sock < 0) return 1;

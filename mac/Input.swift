@@ -48,6 +48,7 @@ func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
     var flags: CGEventFlags = []
     var keyName = ""
     if combo.count == 1, let c = combo.first, let key = keyOf(c) { return ([], key) }
+    if combo.count > 1, combo.hasSuffix("++") { return parseCombo(combo.dropLast() + "plus") }  // cmd++
     for part in combo.lowercased().split(separator: "+").map(String.init) {
         switch part {
         case "cmd", "command", "super_l": flags.insert(.maskCommand)
@@ -55,6 +56,11 @@ func parseCombo(_ combo: String) -> (flags: CGEventFlags, key: String) {
         case "alt", "opt", "option", "alt_l": flags.insert(.maskAlternate)
         case "ctrl", "control", "control_l": flags.insert(.maskControl)
         case "fn": flags.insert(.maskSecondaryFn)
+        case "arrowleft", "arrowright", "arrowup", "arrowdown": keyName = String(part.dropFirst(5))
+        case "pgup", "page_up": keyName = "pageup"
+        case "pgdn", "pgdown", "page_down": keyName = "pagedown"
+        case "del": keyName = "delete"
+        case "plus": keyName = "="; flags.insert(.maskShift)
         default: keyName = part.count == 1 ? keyOf(part.first!) ?? part : part
         }
     }
@@ -113,8 +119,14 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
     // 1. A menu shortcut: press the menu item itself (works in the background, any app).
     //    Not while a system panel has the keys: cmd+shift+g there means "go to folder", not the app's Find Previous.
     let to = keyTarget(pid)
+    // With an Open or Save panel up, a new document, another save or a close can only be meant for the app. The first is the menu's
+    // to give; after the others, what is typed next would end up in whatever that panel belongs to.
+    let new = flags == .maskCommand && keyName == "n"
+    if to.pid != pid, !new, flags == .maskCommand, ["o", "s", "p", "t", "w", "q"].contains(keyName) {
+        throw CUError("an Open or Save panel is open in this window and has the keys, so \(combo) would not reach the app; nothing was pressed. Answer the panel or cancel it first, or go to another window with {window:\"title\"}")
+    }
     var greyed: String?
-    if to.pid == pid, let item = menuItemFor(combo, pid) {
+    if to.pid == pid || new, let item = menuItemFor(combo, pid) {
         if try pressMenuItem({ menuItemFor(combo, pid) }) { return nil }
         if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
     }
@@ -135,7 +147,18 @@ func insertText(_ string: String, into e: AXUIElement) -> Bool {
     var settable = DarwinBoolean(false)
     return textRoles.contains(roleOf(e))
         && AXUIElementIsAttributeSettable(e, kAXSelectedTextAttribute as CFString, &settable) == .success && settable.boolValue
-        && setAttr(e, kAXSelectedTextAttribute, string as CFString)
+        && write(e, kAXSelectedTextAttribute, string)
+}
+
+/// Put text into a control through accessibility. An app takes note that a document has changed when it is done with an event,
+/// and this is none: closed before the next one, the document is gone without a question. So an event that means nothing follows.
+func write(_ e: AXUIElement, _ attribute: String, _ string: String) -> Bool {
+    guard setAttr(e, attribute, string as CFString) else { return false }
+    var pid: pid_t = 0
+    if AXUIElementGetPid(e, &pid) == .success {
+        post(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent, pid)
+    }
+    return true
 }
 
 /// Type at the caret. Fields get real keystrokes when the app can receive them (search and autocomplete need
@@ -152,8 +175,24 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
     typeKeys(string, pid)
 }
 
+/// Keys are on their way for a while, and a press through accessibility would overtake them. So watch them arrive: until the field
+/// has got as much longer as it should, or has stopped changing (it may leave letters out), or shows nothing of them at all.
+private func arrived(_ string: String, in field: AXUIElement, after before: String, replacing picked: Int) {
+    let want = (before as NSString).length - picked + (string as NSString).length, began = CACurrentMediaTime()
+    var last = before, since = began
+    while CACurrentMediaTime() - began < 2 {
+        guard let now = attrString(field, kAXValueAttribute) else { return }
+        if now != last { last = now; since = CACurrentMediaTime() }
+        if now != before, (now as NSString).length >= want { return }
+        if CACurrentMediaTime() - since > 0.4 { return }
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+}
+
 func typeKeys(_ string: String, _ pid: pid_t) {
-    let to = keyTarget(pid)
+    let to = keyTarget(pid), field = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
+    let before = field.flatMap { attrString($0, kAXValueAttribute) }, picked = field.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
+    defer { if let field, let before, !string.contains(where: \.isNewline) { arrived(string, in: field, after: before, replacing: (picked as NSString).length) } }
     for (i, ch) in string.enumerated() {
         if ch.isNewline { postKey(36, [], to, chars: "\r") }
         else if ch == "\t" { postKey(48, [], to, chars: "\t") }
@@ -176,6 +215,8 @@ func postKey(_ code: CGKeyCode, _ flags: CGEventFlags, _ to: (pid: pid_t, window
                                      windowNumber: Int(to.window), context: nil, characters: c, charactersIgnoringModifiers: c,
                                      isARepeat: false, keyCode: UInt16(code)), let cg = ns.cgEvent {
             if !flags.isEmpty { cg.flags = flags }
+            // An event made from a sign of more than one unit, such as an emoji, forgets it.
+            if c.utf16.count > 1 { let units = Array(c.utf16); cg.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units) }
             post(cg, to.pid)
         }
     }
@@ -274,14 +315,20 @@ func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags =
         if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
         e?.post(tap: .cghidEventTap)
     }
+    // What is carried by the system (a file, a card on a page) is put on the drag pasteboard once the app has understood that a
+    // drag begins, and until then it must not be let go. A slider or a drawing never does that.
+    let carried = NSPasteboard(name: .drag), before = carried.changeCount
     send(.mouseMoved, a); Thread.sleep(forTimeInterval: 0.05)
     send(.leftMouseDown, a); Thread.sleep(forTimeInterval: 0.12)
+    let way = hypot(b.x - a.x, b.y - a.y), begin = CACurrentMediaTime()
+    var t: CGFloat = 0, taken = false
     for i in 1...20 {
-        let t = CGFloat(i) / 20
+        t = CGFloat(i) / 20
         send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)); Thread.sleep(forTimeInterval: 0.012)
+        if !taken, t * way > 12 { while !taken, CACurrentMediaTime() - begin < 0.4 { taken = carried.changeCount != before; if !taken { Thread.sleep(forTimeInterval: 0.02) } } }
     }
     Thread.sleep(forTimeInterval: 0.12)  // the place to drop on has to notice
-    send(.leftMouseDragged, b); Thread.sleep(forTimeInterval: 0.05)
+    send(.leftMouseDragged, b); Thread.sleep(forTimeInterval: taken ? 0.25 : 0.05)
     send(.leftMouseUp, b); Thread.sleep(forTimeInterval: 0.08)
     if let home { CGWarpMouseCursorPosition(home); CGAssociateMouseAndMouseCursorPosition(1) }
 }

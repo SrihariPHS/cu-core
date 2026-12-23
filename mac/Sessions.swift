@@ -12,6 +12,7 @@ final class Session {
     var memories: [pid_t: AppMemory] = [:]
     var postedEvents = false
     var asked = false                  // for the front (foreground:true), so the real pointer may be used
+    var screenPixel: CGFloat?          // the last picture was of the whole screen: how many points one of its pixels is
     var host: Host?                     // what the program behind this call asked for
     private var stopped = Set<String>(), closed = false, running = ""
     private let guardLock = NSLock()
@@ -38,6 +39,10 @@ final class Session {
 func memory(_ pid: pid_t) -> AppMemory {
     let session = Session.current
     if let m = session.memories[pid] { return m }
+    // Numbers of apps that have quit are given out again.
+    func quit(_ pid: pid_t) -> Bool { kill(pid, 0) != 0 && errno == ESRCH }
+    for old in session.memories.keys where quit(old) { session.memories[old] = nil }
+    sharedLock.withLock { for old in chromium.keys where quit(old) { chromium[old] = nil; webSwitch[old] = nil } }
     let m = AppMemory(); session.memories[pid] = m
     return m
 }

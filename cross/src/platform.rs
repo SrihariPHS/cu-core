@@ -96,6 +96,8 @@ pub trait Platform {
     /// Select part of a text, counted in characters. False if it cannot.
     fn select_text(&mut self, e: &Self::El, start: usize, len: usize) -> bool;
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
+    /// Open or close a branch of a tree, or anything else that says it can be. False if it did not take it.
+    fn expand(&mut self, _e: &Self::El, _open: bool) -> bool { false }
     /// Value, lowest, highest.
     fn number(&mut self, e: &Self::El) -> Option<(f64, f64, f64)>;
     fn set_number(&mut self, e: &Self::El, v: f64) -> bool;
