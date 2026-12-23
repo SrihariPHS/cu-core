@@ -1023,7 +1023,8 @@ impl Platform for Windows {
         self.guard.arm(app.pid, "", Duration::from_secs(30));
         true
     }
-    fn leave(&mut self) { self.turn = None; self.guard.arm(0, "", Duration::from_millis(400)); }
+    /// A busy app can open the window that was asked for, and put it in front, well after the act is over.
+    fn leave(&mut self) { self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
 }
 
 // ---- keys
