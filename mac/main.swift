@@ -33,6 +33,7 @@ chmod(sockPath, 0o600)
 // Every AX call anywhere gives up after 0.5 s instead of macOS's default 6 s.
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
 _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }  // or CuCore is not even in that list
 
 Thread.detachNewThread {
     var number = 0
