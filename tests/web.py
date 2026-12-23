@@ -38,7 +38,10 @@ try:
     o = act({"set": "Delivery day", "value": "soon"}); check(o[1] and "2027-03-14" in o[0], "what is no date is an error that shows how to write one", o)
     o = act({"click": "Day Delivery day"}, {"type": "21"}); check(log().get("day") == "2026-11-21", "click the day and type over it", (o, log().get("day")))
     o = act({"click": "Load price"}, {"wait_for": "Price is"}, {"click": "Place order"}, {"wait_for": "Order placed"}); check(not o[1] and log().get("submitted"), "wait for a slow answer, then send", o)
+    o = act({"drag": "Red card", "to": "Tray"}); check(o[1] and "foreground:true" in o[0] and not log().get("tray"), "a card that cannot be carried from behind is an error that says how to", o)
     check(front() == "Finder", "Finder stayed in front", front())
+    o = tool("act", app=str(page.pid), foreground=True, steps=[{"drag": "Red card", "to": "Tray"}]); check(not o[1] and log().get("tray"), f"carried in front, with the real pointer ({o[2]:.0f} ms)", (o, log()))
+    check(front() == "Finder", "and Finder is back in front", front())
 finally:
     page.terminate(); server.terminate(); page.wait(10); time.sleep(0.5); shutil.rmtree(D, ignore_errors=True)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)

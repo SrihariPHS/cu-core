@@ -111,7 +111,7 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
     let to = keyTarget(pid)
     var greyed: String?
     if to.pid == pid, let item = menuItemFor(combo, pid) {
-        if pressMenuItem(item) { return nil }
+        if try pressMenuItem({ menuItemFor(combo, pid) }) { return nil }
         if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
     }
     // 2. When key events cannot reach the app: the focused element's own confirm/cancel action. Only then,
@@ -234,6 +234,36 @@ func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = [
     }
     Thread.sleep(forTimeInterval: 0.04)
     mouse(.leftMouseUp, b, pid, window, clicks: 1, flags: flags)
+}
+
+/// The same with the real pointer, which is put back afterwards. The system itself carries a card of a web page or a file
+/// and follows nothing else. Only for an act that asked for the front.
+func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = []) throws {
+    func onTop(_ p: CGPoint) -> Bool {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let top = all.first { w in
+            (w[kCGWindowLayer as String] as? Int) == 0 && ((w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(p) ?? false)
+        }
+        return (top?[kCGWindowOwnerPID as String] as? pid_t) == pid
+    }
+    guard isFront(pid), onTop(a) else { throw CUError("another window covers the place to drag from") }
+    let home = CGEvent(source: nil)?.location
+    func send(_ type: CGEventType, _ p: CGPoint) {
+        let e = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: type, mouseCursorPosition: p, mouseButton: .left)
+        e?.flags = flags
+        if type != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+        e?.post(tap: .cghidEventTap)
+    }
+    send(.mouseMoved, a); Thread.sleep(forTimeInterval: 0.05)
+    send(.leftMouseDown, a); Thread.sleep(forTimeInterval: 0.12)
+    for i in 1...20 {
+        let t = CGFloat(i) / 20
+        send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)); Thread.sleep(forTimeInterval: 0.012)
+    }
+    Thread.sleep(forTimeInterval: 0.12)  // the place to drop on has to notice
+    send(.leftMouseDragged, b); Thread.sleep(forTimeInterval: 0.05)
+    send(.leftMouseUp, b); Thread.sleep(forTimeInterval: 0.08)
+    if let home { CGWarpMouseCursorPosition(home); CGAssociateMouseAndMouseCursorPosition(1) }
 }
 
 func scrollAt(_ p: CGPoint, _ pid: pid_t, dx: Int32, dy: Int32) {

@@ -10,6 +10,7 @@
 <label>Quantity <input id=qty type=range min=0 max=10 value=1></label>
 <div id=rich contenteditable aria-label="Rich note" role=textbox style="border:1px solid;min-height:30px"></div>
 <button id=later>Load price</button> <span id=price aria-live=polite></span>
+<p><span id=card draggable=true style="border:1px solid #88a;padding:10px">Red card</span> &nbsp; <span id=tray style="border:1px dashed #888;padding:10px 60px">Tray</span></p>
 <canvas id=c width=300 height=120></canvas>
 <div id=tall></div>
 <label>Delivery day <input id=day type=date></label>
@@ -28,5 +29,7 @@ $('later').onclick=()=>{$('price').textContent='Loading';setTimeout(()=>{$('pric
 const x=$('c').getContext('2d');x.font='24px sans-serif';x.fillText('HIT ME',90,70);
 for(const t of['mousedown','mouseup','contextmenu','dblclick'])$('c').addEventListener(t,e=>{state.events.push([t,Math.round(e.offsetX),Math.round(e.offsetY)]);send();if(t==='contextmenu')e.preventDefault()});
 $('submit').onclick=()=>{state.submitted=true;send();$('out').textContent='Order placed for '+(state.name||'nobody')};
+$('tray').addEventListener('dragover',e=>e.preventDefault());
+$('tray').addEventListener('drop',e=>{e.preventDefault();$('tray').append($('card'));state.tray=true;send()});
 send();
 </script>

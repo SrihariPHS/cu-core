@@ -11,6 +11,7 @@ final class Session {
     let queue: DispatchQueue            // calls of one agent run in order; different agents run in parallel
     var memories: [pid_t: AppMemory] = [:]
     var postedEvents = false
+    var asked = false                  // for the front (foreground:true), so the real pointer may be used
     var host: Host?                     // what the program behind this call asked for
     private var stopped = Set<String>(), closed = false, running = ""
     private let guardLock = NSLock()

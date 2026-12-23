@@ -39,6 +39,9 @@ act("CuTextEdit", {"key": "cmd+a"}, {"type": "alpha BETA gamma\nthe end"}, {"key
 check(open(DIR + "/doc.txt").read() == "alpha BETA gamma\nthe end", "typing the same text over itself does not double it", open(DIR + "/doc.txt").read())
 o = act("CuTextEdit", {"key": "right"}, {"key": "cmd+x"}); check("greyed out" in o[0] and "Cut" in o[0], "a shortcut that is greyed out is not passed off as done", o)
 o = act("CuTextEdit", {"key": "cmd+a"}); check("selected" in o[0], "cmd+a selects in a background window", o)
+o = tool("state", app="CuTextEdit", menu="File"); check("Export as PDF…\n" in o[0] and "Save  (cmd+s)" in o[0] and front() == "Finder", f"a menu listed in the background does not call its commands disabled ({o[2]:.0f} ms)", o)
+o = act("CuTextEdit", {"click": "Format > Make Rich Text"}); check(not o[1] and "is a menu" not in o[0], "a menu path given to click is a menu command", o); act("CuTextEdit", {"click": "Format > Make Plain Text"}, {"wait": 200}); act("CuTextEdit", {"click": "OK"})
+o = act("CuTextEdit", {"click": "Format"}); check(o[1] and '{menu:"Format > ...' in o[0], "a menu's name alone says how to use it", o)
 act("CuTextEdit", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
 for i, name in enumerate(("one", "two")):
@@ -57,6 +60,8 @@ for i in range(2):
     act("CuTextEdit", {"window": "other.txt"}, {"key": "cmd+w"})
     o = act("CuTextEdit", {"window": "doc.txt"}, {"key": "cmd+o"}, {"wait": 800}, {"key": "cmd+shift+g"}, {"type": DIR + "/inner/other.txt"}, {"key": "return"}, {"wait": 500}, {"click": "Open"}, {"wait_for": "opened through the panel"})
     doc = tool("state", app="CuTextEdit", window="doc.txt")[0]; check(not o[1] and DIR not in doc.split("TextArea", 1)[-1][:200], f"open a file through the Open panel ({o[2]:.0f} ms)", (o, doc[:300]))
+o = act("CuTextEdit", {"window": "doc.txt"}, {"menu": "File > Export as PDF…"}, {"set": "Export As:", "value": f"{DIR}/inner/sheet"}, {"click": "Save"}, {"wait_gone": "Save As"}); time.sleep(0.6)
+check(os.path.exists(DIR + "/inner/sheet.pdf"), f"export into a folder in one batch ({o[2]:.0f} ms)", (o, os.listdir(DIR + "/inner")))
 act("CuTextEdit", {"window": "Untitled"}, {"key": "cmd+w"}, {"click": "Delete"})  # or it is back at the next start
 for w in ("other.txt", "doc.txt"): act("CuTextEdit", {"window": w}, {"key": "cmd+w"})
 check(front() == "Finder", "Finder stayed in front")

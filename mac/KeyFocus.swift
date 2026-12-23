@@ -169,5 +169,8 @@ func inFront<T>(_ app: NSRunningApplication, within seconds: Double = 20, _ body
     defer {
         if let before, before != pid, isFront(pid), let previous = NSRunningApplication(processIdentifier: before), !previous.isTerminated { _ = bringToFront(previous) }
     }
+    let asked = session.asked
+    session.asked = true
+    defer { session.asked = asked }
     return try body()
 }

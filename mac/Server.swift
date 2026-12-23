@@ -22,9 +22,9 @@ let tools: [[String: Any]] = [
         "frames": ["type": "boolean", "description": "add @x,y,WxH to each line: its place in the window's picture, the same [x,y] that act takes"]]]],
     ["name": "act", "description": """
         Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the window's picture (screenshot). Steps:
-        {click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
+        {click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T} (a card on a web page, or a file: with foreground:true)
         {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
-        Save panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
+        Save or Export panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
         {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}
         {wait_for:"text"} {wait_gone:"text"} (+timeout seconds, default 5) {expect:"text"} or {expect:T,value:V} fail unless true, {expect_gone:"text"} {window:"title"} switch window {app:"Name"} continue in another app

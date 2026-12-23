@@ -13,7 +13,7 @@ private let sameName: [Set<String>] = [
     ["%", "per cent", "percent", "percentage"], ["±", "+/-", "+/−", "⁺⁄₋", "change sign", "plus minus", "positive negative", "negate"],
     ["(", "open bracket", "open parenthesis", "left parenthesis"], [")", "close bracket", "close parenthesis", "right parenthesis"],
     [".", "decimal", "point", "decimal point", "decimal separator"], ["√", "square root"], ["c", "ac", "clear", "all clear"],
-    ["×", "✕", "x", "close"], ["…", "⋯", "•••", "more", "more options"], ["←", "‹", "back"], ["→", "›", "forward"],
+    ["×", "✕", "x", "close"], ["…", "⋯", "•••", "more", "more options"], ["←", "‹", "back"], ["save as", "save as:", "export as", "export as:"], ["→", "›", "forward"],
 ]
 
 /// What does something when it is pressed; a row or a field is only chosen.
@@ -273,6 +273,9 @@ final class Act {
             }
         } catch { hint = " (\(error))" }
         if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, first: true, budget: 7)).entries, setting: setting), let t = hit.target { return t }
+        if hasMenu(pid, name) {
+            throw CUError("\"\(name)\" is a menu of the app: use {menu:\"\(name) > ...\"} in one step; state with menu:\"\(name)\" lists what is in it")
+        }
         let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(40).map { "\($0.id!) \($0.label.prefix(30))" }
         throw CUError("nothing labelled \"\(name)\" on screen. Controls here: " + near.joined(separator: ", ") + hint)
     }
@@ -348,6 +351,9 @@ final class Act {
         guard CACurrentMediaTime() < deadline else { throw CUError("out of time (\(Int(actBudget)) s per act)") }
         guard !session.isCancelled else { throw CUError("stopped") }
         if app.isTerminated, !step.worksWithoutApp { throw CUError("\(app.localizedName ?? "the app") has quit") }
+        // {click:"File > Export…"} is a menu command, unless something on screen is called that.
+        if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
+           hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
@@ -377,8 +383,20 @@ final class Act {
             }
         case .hover(let ref): hoverAt(try point(try resolve(ref)), pid)
         case .drag(let a, let b, let mods):
-            let from = try point(try resolve(a)), to = try point(try resolve(b))
-            dragMouse(from, to, pid, flags: mods)
+            let start = try resolve(a), from = try point(start), to = try point(try resolve(b))
+            var inText = false
+            if case .element(let e) = start { inText = textRoles.contains(roleOf(e)) }
+            let order = { self.read().entries.map { $0.role + $0.label } }, before = order()
+            let picture = thumbnail(pid), place = windowInfo(pid)?.bounds, began = CACurrentMediaTime()
+            let words = { attrString(focusedElement(self.pid) ?? appElement(self.pid), kAXSelectedTextAttribute) ?? "" }, chosen = words()
+            if session.asked { try dragPointer(from, to, pid, flags: mods) } else { dragMouse(from, to, pid, flags: mods) }
+            syncEvents()
+            // Models report a drag as done whatever they are shown, so one that moved nothing is a failure.
+            let selected = !inText && words() != chosen && !words().isEmpty && !settledFor(0.4) { order() != before }
+            guard let picture else { break }
+            if selected || !settledFor(0.6, { lastChange(pid) > began || windowInfo(pid)?.bounds != place || thumbnail(pid).map { looksDifferent(picture, $0) } ?? true }) {
+                throw CUError((selected ? "it selected text and moved nothing." : "nothing moved.") + (session.asked ? "" : " A card on a web page or a file is carried by the system, which follows the real pointer only: send the drag again with foreground:true (it borrows the pointer for a second)"))
+            }
         case .set(let ref, let value):
             // The name box that the step before opened, still holding the name it was given.
             if opened != nil, case .name(let name) = ref, let box = focusedElement(pid), textRoles.contains(roleOf(box)), attrString(box, kAXValueAttribute) == name {
@@ -411,9 +429,7 @@ final class Act {
         case .menu(let path):
             try confirmCaret()
             opener = (path, focusedElement(pid), true)
-            let item = try resolveMenu(pid, path)
-            try ask(nameOf(item))
-            guard pressMenuItem(item) else { throw CUError("that menu item is disabled now") }
+            guard try pressMenuItem({ let item = try resolveMenu(pid, path); try ask(nameOf(item)); return item }) else { throw CUError("that menu item is disabled now") }
         case .scroll(let ref, let move): try scroll(ref, move)
         case .scrollTo(let ref):
             let e = try element(ref)
@@ -647,14 +663,17 @@ final class Act {
         default:
             var s = value as? String ?? "\(value)"
             // A full path as the name in a Save panel: go to the folder, then set the name.
-            if s.hasPrefix("/") || s.hasPrefix("~"), inSheet(e), !(attrString(e, kAXIdentifierAttribute) ?? "").hasPrefix("PathTextField"),
-               ["saveAsNameTextField"].contains(attrString(e, kAXIdentifierAttribute) ?? "") {
+            let isName = { (x: AXUIElement) in attrString(x, kAXIdentifierAttribute) == "saveAsNameTextField" }  // "Save As:", "Export As:", in any language
+            if isName(e), inSheet(e), !s.hasPrefix("/"), !s.hasPrefix("~") { notes.append("saves into the folder this panel shows; for another one give the full path as the name") }
+            if s.hasPrefix("/") || s.hasPrefix("~"), inSheet(e), isName(e) {
                 let path = (s as NSString).expandingTildeInPath as NSString
                 try goToFolder(path.deletingLastPathComponent)
                 s = path.lastPathComponent
                 // The panel rebuilds itself when the folder changes.
-                guard let field = read().entries.first(where: { $0.role == "TextField" && $0.label.hasPrefix("Save As") }), case .element(let again)? = field.target else { throw CUError("the Save panel closed") }
-                return try set(again, s)
+                var field: AXUIElement?
+                _ = settledFor(1) { field = read().entries.lazy.compactMap { x -> AXUIElement? in if x.role == "TextField", case .element(let f)? = x.target, isName(f) { return f }; return nil }.first; return field != nil }
+                guard let field else { throw CUError("the Save panel closed") }
+                return try set(field, s)
             }
             if textRoles.contains(role) { try focusField(e) }
             let done = setAttr(e, kAXValueAttribute, s as CFString) && settled({ attrString(e, kAXValueAttribute) == s })

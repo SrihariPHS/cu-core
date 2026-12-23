@@ -23,6 +23,12 @@ func shortcut(_ item: AXUIElement) -> String {
     return s + char.lowercased()
 }
 
+/// Is there a menu of this name in the menu bar?
+func hasMenu(_ pid: pid_t, _ title: String) -> Bool {
+    let q = title.trimmingCharacters(in: .whitespaces).lowercased()
+    return attrElement(AXUIElementCreateApplication(pid), kAXMenuBarAttribute).map { menuChildren($0).contains { nameOf($0).lowercased() == q } } ?? false
+}
+
 func resolveMenu(_ pid: pid_t, _ path: String) throws -> AXUIElement {
     let app = AXUIElementCreateApplication(pid)
     guard let bar = attr(app, kAXMenuBarAttribute) else { throw CUError("app has no menu bar") }
@@ -38,7 +44,27 @@ func resolveMenu(_ pid: pid_t, _ path: String) throws -> AXUIElement {
     return node
 }
 
+/// An app greys out most of its commands while none of its windows has the keys, which says nothing about whether they
+/// work: a step gives it the keys first. So does this, or an agent believes that it cannot export or save.
 func listMenu(_ pid: pid_t, _ path: String) throws -> String {
+    if memory(pid).window == nil { _ = snapshot(pid) }
+    return try withTurn(pid) {
+        let focus = KeyFocus()
+        defer { focus.release() }
+        if !isFront(pid) { focus.take(pid, memory(pid).window) }
+        let stop = CACurrentMediaTime() + 0.6
+        var list = try menuLines(pid, path), same = 0
+        while !isFront(pid), same < 3, CACurrentMediaTime() < stop {
+            Thread.sleep(forTimeInterval: 0.05)
+            let now = try menuLines(pid, path)
+            same = now == list ? same + 1 : 0
+            list = now
+        }
+        return list + "\n(to choose one: act {menu:\"\(path.isEmpty ? "File > Save" : path + " > ...")\"})"
+    }
+}
+
+private func menuLines(_ pid: pid_t, _ path: String) throws -> String {
     let node = try resolveMenu(pid, path)
     var out: [String] = []
     for item in menuChildren(node) {
@@ -54,15 +80,19 @@ func listMenu(_ pid: pid_t, _ path: String) throws -> String {
     return out.joined(separator: "\n")
 }
 
-/// Press a menu item once the app has it enabled. Apps update their menus a moment after what they depend on, and macOS
-/// calls pressing a disabled item a success although nothing happens. False if it stays disabled.
-func pressMenuItem(_ item: AXUIElement) -> Bool {
-    let stop = CACurrentMediaTime() + 0.6
-    while (attr(item, kAXEnabledAttribute) as? Bool) == false {
-        if CACurrentMediaTime() > stop { return false }
-        Thread.sleep(forTimeInterval: 0.02)
+/// Press a menu item once the app has it and has it enabled. An app behind brings its menus up to date only when they are
+/// looked through again, not when an item is asked, so `find` looks for it afresh each time. macOS calls pressing a
+/// disabled item a success although nothing happens. False if it stays disabled.
+func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
+    let stop = CACurrentMediaTime() + 0.8
+    while true {
+        do {
+            guard let item = try find() else { return false }
+            if (attr(item, kAXEnabledAttribute) as? Bool) != false { return perform(item, kAXPressAction) }
+            if CACurrentMediaTime() > stop { return false }
+        } catch { if error is NeedsYes || CACurrentMediaTime() > stop { throw error } }
+        Thread.sleep(forTimeInterval: 0.04)
     }
-    return perform(item, kAXPressAction)
 }
 
 /// The app's own menu item for a shortcut (cmd+s -> File > Save), found by walking its menu bar.
