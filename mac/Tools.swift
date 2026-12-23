@@ -50,9 +50,9 @@ func state(_ args: [String: Any]) throws -> Reply {
             if !shown.isEmpty { lines += ["# text read from the picture (click an id to press at that spot)"] + shown.map(line) }
         }
     }
-    if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, let area = drawnArea(pid, snap) {
-        let at = pixels(pid).map { $0(area) }.map { " within [\(Int($0.minX)),\(Int($0.minY))] to [\(Int($0.maxX)),\(Int($0.maxY))]" } ?? ""
-        lines.append("# part of this window has no elements (a canvas or picture?)\(at): a screenshot shows it; words in it can be clicked by name")
+    if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, hasDrawing(pid, snap) {
+        // Not where: a model that has seen no picture yet takes such numbers for a place to click.
+        lines.append("# part of this window has no elements (a canvas or picture?): a screenshot shows it; words in it can be clicked by name")
     }
     var more = snap.partial ? "\n(app answered slowly: list may be partial; a dialog or busy app can cause this)" : ""
     if lines.count > maxLines {

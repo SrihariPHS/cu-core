@@ -140,9 +140,9 @@ func thumbnail(_ pid: pid_t) -> [UInt8]? {
     return ctx.data.map { Array(UnsafeRawBufferPointer(start: $0, count: 160 * 120)) }
 }
 
-/// A sizeable part of the window that no element covers, but where something is drawn (a canvas, a game, a map).
-func drawnArea(_ pid: pid_t, _ snap: Snapshot) -> CGRect? {
-    guard let win = windowInfo(pid), win.bounds.width > 200, win.bounds.height > 150 else { return nil }
+/// Is something drawn (a canvas, a game, a map) in a sizeable part of the window that no element covers?
+func hasDrawing(_ pid: pid_t, _ snap: Snapshot) -> Bool {
+    guard let win = windowInfo(pid), win.bounds.width > 200, win.bounds.height > 150 else { return false }
     let elements = snap.entries.filter { !layoutRoles.contains($0.role) && $0.role != "WebArea" }.prefix(300).compactMap { e -> AXUIElement? in if case .element(let x)? = e.target { return x }; return nil }
     var frames = [CGRect](repeating: .null, count: elements.count)
     frames.withUnsafeMutableBufferPointer { out in
@@ -164,14 +164,13 @@ func drawnArea(_ pid: pid_t, _ snap: Snapshot) -> CGRect? {
         for x in 0..<columns { var h = heights[x]; for end in x..<columns { h = min(h, heights[end]); if h == 0 { break }; let area = h * (end - x + 1); if area > best.area { best = (area, x, y - h + 1, end - x + 1, h) } } }
     }
     guard best.area >= columns * rows / 6, best.w >= 4, best.h >= 2, CGPreflightScreenCaptureAccess(), createImage != nil, let image = try? captureImage(win.id),
-          let ctx = CGContext(data: nil, width: 240, height: 160, bitsPerComponent: 8, bytesPerRow: 240, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+          let ctx = CGContext(data: nil, width: 240, height: 160, bitsPerComponent: 8, bytesPerRow: 240, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: 240, height: 160))
-    guard let data = ctx.data else { return nil }
+    guard let data = ctx.data else { return false }
     var tones = [Int](repeating: 0, count: 32), n = 0
     for y in (best.y * 10 + 3)..<((best.y + best.h) * 10 - 3) { for x in (best.x * 10 + 3)..<((best.x + best.w) * 10 - 3) { tones[Int(data.load(fromByteOffset: y * 240 + x, as: UInt8.self)) / 8] += 1; n += 1 } }
     // Empty background is one tone, or two where a line runs through.
-    guard n - tones.sorted().suffix(2).reduce(0, +) > n / 50 else { return nil }
-    return CGRect(x: win.bounds.minX + CGFloat(best.x) * cell.width, y: win.bounds.minY + CGFloat(best.y) * cell.height, width: CGFloat(best.w) * cell.width, height: CGFloat(best.h) * cell.height)
+    return n - tones.sorted().suffix(2).reduce(0, +) > n / 50
 }
 
 /// More than a blinking caret changed.

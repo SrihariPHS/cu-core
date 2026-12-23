@@ -44,6 +44,15 @@ o = tool("state", app="CuTextEdit", menu="File"); check("Export as PDF…\n" in 
 o = act("CuTextEdit", {"click": "Format > Make Rich Text"}); check(not o[1] and "is a menu" not in o[0], "a menu path given to click is a menu command", o); act("CuTextEdit", {"click": "Format > Make Plain Text"}, {"wait": 200}); act("CuTextEdit", {"click": "OK"})
 o = act("CuTextEdit", {"click": "Format"}); check(o[1] and '{menu:"Format > ...' in o[0], "a menu's name alone says how to use it", o)
 act("CuTextEdit", {"key": "cmd+w"})
+# A folder with far more files than are in view, in a list, by names that say nothing about where they are.
+many = DIR + "/many"; os.mkdir(many); words = "amber birch cedar delta ember fjord grove hazel iris jade kelp lilac maple north ocean pearl quartz river stone tulip".split()
+names = sorted(f"{a} {b} {c}.txt" for a in words for b in words for c in words[:4]); [open(f"{many}/{x}", "w").close() for x in names]
+tool("open", app="Finder", file=many); act("Finder", {"key": "cmd+2"}, {"wait": 1500}); took = []
+for i in (200, 900, 1500): o = act("Finder", {"click": names[i]}); took.append(o[2]); check(not o[1] and f'"{names[i]} |' in o[0] and "*selected" in o[0], f"file {i} of {len(names)} by its name ({o[2]:.0f} ms)", o)
+check(sorted(took)[1] < 1000, "without looking at every one of them", took)
+o = act("Finder", {"wait_for": names[1100]}, {"click": names[1100]}, {"click": names[400], "mods": "cmd"}); check(not o[1] and "2 of 1,600 selected" in o[0].replace("1600", "1,600") and o[2] < 4000, f"wait for one, choose it and add another ({o[2]:.0f} ms)", o)
+o = act("Finder", {"click": "stone tulip"}); check(o[1] and "fits" in o[0] and "stone tulip amber" in o[0], "a name that fits several is still an error that lists them", o)
+act("Finder", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
 for i, name in enumerate(("one", "two")):
     o = act("CuTextEdit", {"key": "cmd+n"}, {"type": f"saved {name}"}, {"key": "cmd+s"}, {"set": "Save As:", "value": f"{DIR}/inner/{name}"}, {"click": "Save"}, {"wait_gone": "Save As"}); time.sleep(0.4)

@@ -83,6 +83,9 @@ o = act({"click": [450, 900]}); check(o[1] and "outside" in o[0], "a pixel outsi
 o = act({"click": "Open Sheet"}, {"wait_for": "Sheet"}); check("Confirm Sheet" in o[0], "wait_for waits for something new, not for the button just pressed", o)
 o = act({"set": "Sheet field", "value": "x"}, {"click": "Confirm Sheet"}, {"wait_for": "Load Data"}); check(not o[1] and o[2] < 2000, f"and still accepts what was there all along ({o[2]:.0f} ms)", o)
 o = act({"click": "Item 1"}, {"wait_for": "Item 640", "timeout": 8}, {"click": "Item 640"}); check(not o[1] and log()["row"] == 640 and o[2] < 3500, f"wait_for finds a row far down a long table ({o[2]:.0f} ms)", o)
+far = []
+for i in (900, 1500, 1200): o = act({"click": f"Item {i}"}); far.append(o[2]); check(not o[1] and log()["row"] == i, f"click row {i} of a long table by its name ({o[2]:.0f} ms)", o)
+check(sorted(far)[1] < 500, "without waiting for it to appear", far)
 o = act({"wait_for": "Item 1777", "timeout": 1}); check(not o[1] and o[2] < 1500, f"even with little time ({o[2]:.0f} ms)", o)
 o = tool("state", app="CuFixture", frames=True, ocr=True); mark = re.search(r'"CANVAS TARGET" @(\d+),(\d+),(\d+)x(\d+)', o[0])
 check(mark and re.search(r'Slider "Volume".* @\d+,\d+,\d+x\d+', o[0]), "places are given for controls and for words in the picture", o)

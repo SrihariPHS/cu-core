@@ -39,6 +39,8 @@ final class Act {
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
     private var menuPressed = false
     private var stale = false      // a step ran since the last read
+    private var waited = false     // the step before this one only waited
+    private var nothingOpens = false  // what this step names is there already, if at all: the step before opened nothing
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private(set) var notes: [String] = []
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
@@ -256,6 +258,7 @@ final class Act {
             if case .element(let e) = t { if stillValid(e, snap) { return t } } else { return t }
         }
         // Not there yet: the previous step may still be opening it.
+        var settled = !stale || nothingOpens
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
@@ -266,6 +269,8 @@ final class Act {
                 throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all))
             case .none: break
             }
+            // Nothing is on its way, and a table goes on out of view: no need to wait for what is most likely in there.
+            if settled { settled = false; if let row = farRow(name) { return row } }
             Thread.sleep(forTimeInterval: 0.05)
         } while CACurrentMediaTime() < stop
         // Drawn without an accessibility element, or scrolled out of view in a long table. Reading the picture takes a
@@ -277,12 +282,28 @@ final class Act {
                 return t
             }
         } catch { hint = " (\(error))" }
-        if case .one(let hit) = Act.match(name, in: read(ReadOptions(search: name, first: true, budget: 7)).entries, setting: setting), let t = hit.target { return t }
+        switch Act.match(name, in: read(ReadOptions(search: name, first: true, budget: 7)).entries, setting: setting) {
+        case .one(let hit): if let t = hit.target { return t }
+        case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all))
+        case .none: break
+        }
         if hasMenu(pid, name) {
             throw CUError("\"\(name)\" is a menu of the app: use {menu:\"\(name) > ...\"} in one step; state with menu:\"\(name)\" lists what is in it")
         }
         let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(40).map { "\($0.id!) \($0.label.prefix(30))" }
         throw CUError("nothing labelled \"\(name)\" on screen. Controls here: " + near.joined(separator: ", ") + hint)
+    }
+
+    /// A table or list has more in it than is in view.
+    private var goesOn: Bool { mem.latest?.entries.contains { $0.text.hasPrefix("# rows ") || $0.text.hasPrefix("# showing ") } ?? false }
+
+    /// The row out of view that is called exactly this, if a quick look finds it.
+    private func farRow(_ name: String) -> Target? {
+        guard goesOn else { return nil }
+        let q = name.lowercased()
+        return read(ReadOptions(search: name, first: true, searchLimit: 0.25, budget: 1.25)).entries.first {
+            let label = $0.label.lowercased(); return $0.role == "Row" && $0.id != nil && (label == q || label.components(separatedBy: " | ")[0] == q)
+        }?.target
     }
 
     /// A link and the words in it, both of the same name: whichever is pressed, it is the same press.
@@ -487,6 +508,9 @@ final class Act {
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
         if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
         var onText = false  // aimed at a text, which opens nothing
+        nothingOpens = waited
+        if case .click(_, _, _, _, let mods) = step, !mods.isDisjoint(with: [.maskCommand, .maskShift]) { nothingOpens = true }  // one more of the list that is there
+        waited = step.isWait
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
         let opened = opener
         opener = nil
@@ -1293,7 +1317,7 @@ final class Act {
 
     /// Is this in a row that a long table or list has scrolled out of view?
     private func inTable(_ q: String, within limit: Double) -> Bool {
-        guard mem.latest?.entries.contains(where: { $0.text.hasPrefix("# rows ") || $0.text.hasPrefix("# showing ") }) == true else { return false }
+        guard goesOn else { return false }
         return read(ReadOptions(search: q, first: true, searchLimit: limit, budget: limit + 1)).entries.contains { $0.id != nil && $0.text.lowercased().contains(q) }
     }
 

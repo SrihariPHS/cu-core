@@ -187,7 +187,7 @@ private func inView(_ items: [AXUIElement], of list: AXUIElement) -> [AXUIElemen
 }
 
 /// Rows or items whose text contains `query`, in order, wherever they are scrolled to: stops at 20 hits or after 5 s.
-/// "Item 640" is most often row 640: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.
+/// "Item 640" is most often row 640, and most lists are sorted: look there first. `first`: one row is wanted, so one that says exactly `query` ends the search.
 private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limit: Double) -> (hits: [AXUIElement], searched: Int) {
     // A row is printed as "first | second": look for its first column.
     let session = Session.current, stop = CACurrentMediaTime() + limit, q = query.lowercased().components(separatedBy: " | ")[0]
@@ -205,7 +205,32 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
         for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { hits = [items[i]]; break } }
         if first, !hits.isEmpty { return (hits, items.count) }
     }
-    let likely = hits.first
+    // As in a phone book: a dozen looks instead of one at every row. In a list with another order this finds nothing, or a
+    // row that says exactly this all the same.
+    if hits.isEmpty, items.count > 60 {
+        func words(_ e: AXUIElement, _ depth: Int) -> String? {
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(e, wanted, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success, let v = raw as? [AnyObject], v.count == 3 else { return nil }
+            if let s = [v[0], v[1]].lazy.compactMap({ $0 as? String }).first(where: { !$0.isEmpty }) { return s }
+            return depth < 5 ? ((v[2] as? [AXUIElement]) ?? []).lazy.compactMap { words($0, depth + 1) }.first : nil
+        }
+        // Finder keeps an empty row at the top.
+        func says(_ i: Int) -> String? { [i, i + 1, i - 1].lazy.filter(items.indices.contains).compactMap { words(items[$0], 0) }.first }
+        let began = CACurrentMediaTime()
+        if let top = says(0), let end = says(items.count - 1) {
+            let falling = top.localizedStandardCompare(end) == .orderedDescending
+            var low = 0, high = items.count - 1
+            while low < high, CACurrentMediaTime() - began < 0.4, let s = says((low + high) / 2) {
+                if s.localizedStandardCompare(q) == (falling ? .orderedDescending : .orderedAscending) { low = (low + high) / 2 + 1 } else { high = (low + high) / 2 }
+            }
+            for i in [low, low + 1, low - 1] where items.indices.contains(i) {
+                exact = false
+                if contains(items[i], 0) { if exact { hits = [items[i]]; break }; hits.append(items[i]) }  // a part of its name, perhaps of two
+            }
+            if first, exact { return (hits, items.count) }
+        }
+    }
+    let likely = hits
     exact = false
     for start in stride(from: 0, to: items.count, by: 60) {
         if hits.count >= 20 || CACurrentMediaTime() > stop || session.isCancelled || (!hits.isEmpty && CACurrentMediaTime() > stop - limit * 0.8) { break }
@@ -215,7 +240,7 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
             let out = UncheckedBuffer(out)
             DispatchQueue.concurrentPerform(iterations: batch.count) { out.base[$0] = contains(batch[$0], 0) }
         }
-        hits += zip(batch, found).filter { $1 && !same($0, likely) }.map(\.0)
+        hits += zip(batch, found).filter { row, fits in fits && !likely.contains { same($0, row) } }.map(\.0)
         searched += batch.count
         if first, exact, !hits.isEmpty { return (hits, searched) }
     }
