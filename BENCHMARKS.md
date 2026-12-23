@@ -1,5 +1,36 @@
 # Benchmarks
 
+## cu-core 3.1: tasks it was not made for (2026-12-23)
+
+The thirteen tasks below had been used to improve cu-core, so more were written. Same Mac, same models, same scoring by what is
+on disk or on the page afterwards. Averages are per task and include the model's own time.
+
+**Eight tasks written last** (`bench/models/third.py`: copy a file, delete a line, convert a picture, a sum, a board with cards,
+a filtered table, a settings page, a form that says no first). The first row is the honest one for "never seen before":
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku, first contact | 6/8 | 24.5 s | 9.9 | 126k |
+| Luna, first contact | 6/8 | 16.8 s | 3.6 | 103k |
+| **Haiku, after the fixes** (two runs) | **16/16** | **13.6 s** | **5.4** | **50k** |
+| **Luna, after the fixes** (two runs) | **15/16** | **15.7 s** | **3.1** | **92k** |
+
+**Twelve harder tasks** (`bench/models/second.py`: a long PDF, Activity Monitor, Font Book, Disk Utility, moving and zipping files,
+replacing, bold, PDF export, a booking wizard, paged invoices, a rich editor), one run each:
+
+| | passed | time | calls | tokens read |
+|---|---|---|---|---|
+| Haiku, morning | 10/12 | 22.1 s | 9.0 | 138k |
+| Luna, morning | 9/12 | 15.1 s | 3.8 | 112k |
+| **Haiku, 3.1** | **12/12** | **12.2 s** | **5.8** | **50k** |
+| **Luna, 3.1** | **12/12** | **14.9 s** | **3.4** | **104k** |
+
+The one miss at the end: Luna wrote what it was about to do and stopped. The scores after the fixes are on tasks the fixes came
+from, so they show that the faults are gone, not how an unknown task will go; for that take the first contact. What went wrong and
+is fixed: menus of an app behind read as greyed out; a full path only worked in panels labelled "Save As:"; cards on web pages
+could not be carried; opening a folder was reported as an error; `⏎` was not understood; a drag that moved nothing passed as done.
+One of Luna's morning runs was first counted wrong by the test and is counted right here. The thirteen tasks below were not run again.
+
 ## cu-core 3: whole tasks by real models (2026-12-22)
 
 Mac mini M4, macOS 26.6.2, other work running. Models: Claude Haiku 5.5 at medium effort and GPT-6 Luna, chosen because small
