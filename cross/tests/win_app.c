@@ -42,9 +42,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
         if (LOWORD(a) == 1 && HIWORD(a) == BN_CLICKED) { saved++; save(); MessageBoxW(h, L"Order saved.", L"Shop", MB_OK); return 0; }
         if (LOWORD(a) == 100 || LOWORD(a) == 101) { menus = LOWORD(a) - 99; SetWindowTextW(status, menus == 1 ? L"New order" : L"Marked bold"); lstrcpyW(key, HIWORD(a) == 1 ? L"accelerator" : L"menu"); save(); return 0; }
         if (LOWORD(a) == 102) { save_as(h); return 0; }
+        if (LOWORD(a) == 103) { SetTimer(h, 2, 1500, 0); return 0; } /* a busy app: the dialog comes when the agent's call is long over */
         if (LOWORD(a) == 2) { SetWindowTextW(status, L"Loading"); SetTimer(h, 1, 1200, 0); return 0; }
         if (w) save(); break;
-    case WM_TIMER: KillTimer(h, 1); SetWindowTextW(status, L"Price is $37"); return 0;
+    case WM_TIMER: KillTimer(h, a); if (a == 2) { save_as(h); return 0; } SetWindowTextW(status, L"Price is $37"); return 0;
     case WM_HSCROLL: case WM_NOTIFY: if (w) save(); break;
     case WM_ACTIVATE: if (user && LOWORD(a) == WA_INACTIVE) { lost++; save(); } if (user && LOWORD(a) != WA_INACTIVE) { SetFocus(name); return 0; } break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -60,7 +61,7 @@ int WINAPI wWinMain(HINSTANCE i, HINSTANCE p, LPWSTR args, int show) {
     c.lpfnWndProc = board; c.lpszClassName = L"CuBoard"; c.hbrBackground = GetStockObject(WHITE_BRUSH); RegisterClassW(&c);
     if (user) { w = CreateWindowW(L"CuUser", L"TheUser", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 760, 640, 0, 0, i, 0); name = add(L"EDIT", L"", WS_BORDER, 10, 10, 600, 400, 5); SetForegroundWindow(w); SetFocus(name); }
     else {
-        HMENU bar = CreateMenu(), files = CreatePopupMenu(), format = CreatePopupMenu(); AppendMenuW(files, 0, 100, L"&New\tCtrl+N"); AppendMenuW(files, 0, 102, L"Save &as..."); AppendMenuW(format, 0, 101, L"&Bold"); AppendMenuW(bar, MF_POPUP, (UINT_PTR)files, L"&File"); AppendMenuW(bar, MF_POPUP, (UINT_PTR)format, L"F&ormat");
+        HMENU bar = CreateMenu(), files = CreatePopupMenu(), format = CreatePopupMenu(); AppendMenuW(files, 0, 100, L"&New\tCtrl+N"); AppendMenuW(files, 0, 102, L"Save &as..."); AppendMenuW(files, 0, 103, L"Save &later..."); AppendMenuW(format, 0, 101, L"&Bold"); AppendMenuW(bar, MF_POPUP, (UINT_PTR)files, L"&File"); AppendMenuW(bar, MF_POPUP, (UINT_PTR)format, L"F&ormat");
         w = CreateWindowW(L"CuShop", L"Shop order", WS_OVERLAPPEDWINDOW, 40, 40, 620, 560, 0, bar, i, 0);
         add(L"STATIC", L"&Name:", 0, 10, 12, 60, 20, 50); name = add(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 80, 10, 200, 22, 5);
         add(L"STATIC", L"N&otes:", 0, 10, 42, 60, 20, 51); notes = add(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL, 80, 40, 200, 70, 6);

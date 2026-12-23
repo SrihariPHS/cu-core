@@ -57,6 +57,8 @@ if not wine: # Windows' own Save dialog, and File Explorer
     where = os.path.join(d, "letter to Ann.txt"); same = lambda p, q: os.path.normcase(os.path.realpath(p)) == os.path.normcase(os.path.realpath(q))
     o = act({"menu": "File > Save as..."}, {"wait_for": "File name"}); handed_back("Save dialog")
     p = act({"set": "File name", "value": where}, {"click": "Save"}, {"wait_gone": "File name"}); time.sleep(0.3); check(same(log()["file"], where), f"saved under the name given ({o[2] + p[2]:.0f} ms)", (o, p, log()["file"]))
+    q = act({"menu": "File > Save later..."}); time.sleep(2); handed_back(f"a dialog that opens after the act ({q[2]:.0f} ms)")
+    q = act({"wait_for": "File name"}, {"click": "Cancel"}, {"wait_gone": "File name"}); time.sleep(0.3); check(not q[1] and log()["file"] == "cancelled", "and can be answered", (q, log()["file"]))
     folder = os.path.join(d, "Papers"); os.mkdir(folder); [open(os.path.join(folder, n), "w").close() for n in ("draft.txt", "notes.md", "taken.txt")]
     a.tool("open", app="explorer", file=folder); handed_back("File Explorer")
     o = a.act("explorer", {"set": "draft", "value": "final.txt"}); check(sorted(os.listdir(folder)) == ["final.txt", "notes.md", "taken.txt"], f"a file renamed in File Explorer ({o[2]:.0f} ms)", (o, os.listdir(folder)))

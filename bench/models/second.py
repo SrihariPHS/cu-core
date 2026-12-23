@@ -47,6 +47,7 @@ def reset(n):
 '''
 src = (src[:a] + new + src[b:]).replace('ROOT + "/tests/web/serve.py"', repr(HERE + "/second_pages.py")).replace("8918", "8921").replace('web.terminate();', 'web.terminate(); [sh("pkill", "-x", x) for x in OURS];')
 src = src.replace('sh("pkill", "-x", "System Settings"); sh("pkill", "-x", "Dictionary"); ', '')
+src = src.replace('("Calculator", "System Settings", "Dictionary")', '("Calculator",)')  # these tasks leave the other two alone
 import subprocess
 busy = [x for x in ("Preview", "Activity Monitor", "Font Book", "Disk Utility", "Calculator") if subprocess.run(["pgrep", "-x", x], capture_output=True).returncode == 0]
 if busy: sys.exit("not started: the owner has open: " + ", ".join(busy))
