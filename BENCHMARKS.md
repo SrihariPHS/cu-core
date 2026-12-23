@@ -1,5 +1,21 @@
 # Benchmarks
 
+## cu-core 3.1: the final build (2026-12-23)
+
+After an independent review made cu-core stricter (it refuses steps it does not understand, does not guess between two buttons of
+one name, and says so when a field did not take the text), all 33 tasks were run once more, to see whether small models cope:
+
+| | first 13 | 12 harder | 8 written last | time | calls | tokens read |
+|---|---|---|---|---|---|---|
+| **Haiku** | **12/13** | **12/12** | **8/8** | **12.1 s** | **5.4** | **61k** |
+| **Luna** | **12/13** | **12/12** | **7/8** | **16.1 s** | **3.6** | **110k** |
+
+They cope, at the speed of the build before it. The misses: Dictionary found no dictionary entry on this Mac that day, and both
+models answered from what they know. The script only looks at the answer and calls that a pass; it is counted as a miss here, and
+the same may be hidden in the earlier runs of that one task. Luna once said what it was about to do and stopped. The slowest task
+is moving files in Finder (69 s and 55 s): the models drag them instead of copying and moving, and took from 12 to 137 s in
+earlier runs.
+
 ## cu-core 3.1: tasks it was not made for (2026-12-23)
 
 The thirteen tasks below had been used to improve cu-core, so more were written. Same Mac, same models, same scoring by what is
@@ -33,8 +49,7 @@ is fixed: menus of an app behind read as greyed out; a full path only worked in 
 could not be carried; opening a folder was reported as an error; `⏎` was not understood; a drag that moved nothing passed as done.
 One of Luna's morning runs was first counted wrong by the test and is counted right here (the raw file still says 8). In between,
 at midday, the same tasks gave 22/24 and 29/32. The invoice task only looked at the last reminder that was sent; it now wants
-exactly one. The thirteen tasks below were not run again. After these runs an independent review led to stricter checks (wrong
-fields, buttons of one name, presses that need a yes); see the git log.
+exactly one. The final build is above.
 
 ## cu-core 3: whole tasks by real models (2026-12-22)
 
