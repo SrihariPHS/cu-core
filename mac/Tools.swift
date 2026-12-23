@@ -157,7 +157,12 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
     if run.app.isTerminated { out += "\(run.app.localizedName ?? "app") has quit" } else {
         let after = run.settle(comparedTo: pid == first ? before : Snapshot())
-        let change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
+        var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
+        // A card that was carried, a list that was sorted: the same lines, elsewhere.
+        if change.isEmpty {
+            let ids = { (s: Snapshot) in s.entries.compactMap(\.id) }
+            if ids(before) != ids(after), Set(ids(before)) == Set(ids(after)) { change = "(the same things in a new order:)\n" + after.lines.prefix(80).joined(separator: "\n") }
+        }
         // Changes that carry no content ("the field area moved") do not answer what the agent wants to know.
         let says = change.split(separator: "\n").contains { l in !l.hasPrefix("~ ") || [" = \"", "Text", " on", " off", "*", "expanded", "disabled"].contains { l.contains($0) } }
         if !change.isEmpty { out += change }

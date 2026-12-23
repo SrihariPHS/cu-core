@@ -236,17 +236,33 @@ func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = [
     mouse(.leftMouseUp, b, pid, window, clicks: 1, flags: flags)
 }
 
+/// Two processes of one app: a browser's pages belong to helpers.
+private func sameApp(_ a: pid_t, _ b: pid_t) -> Bool {
+    func top(_ p: pid_t) -> String? { NSRunningApplication(processIdentifier: p)?.bundleURL?.path.components(separatedBy: ".app/").first.map { $0.hasSuffix(".app") ? $0 : $0 + ".app" } }
+    guard let x = top(a), let y = top(b) else { return false }
+    return x == y
+}
+
 /// The same with the real pointer, which is put back afterwards. The system itself carries a card of a web page or a file
 /// and follows nothing else. Only for an act that asked for the front.
 func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = []) throws {
-    func onTop(_ p: CGPoint) -> Bool {
-        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let top = all.first { w in
-            (w[kCGWindowLayer as String] as? Int) == 0 && ((w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(p) ?? false)
-        }
-        return (top?[kCGWindowOwnerPID as String] as? pid_t) == pid
+    // A window that has just come to the front can still be flying in. Its place on screen has to be the one it says, and stay.
+    let stop = CACurrentMediaTime() + 1.5
+    var still = 0
+    while still < 4, CACurrentMediaTime() < stop {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let shown = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid }.compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+        let real = appWindows(pid).filter { !$0.parked && $0.bounds.contains(a) }.map(\.bounds)
+        still = real.contains { r in shown.contains { abs($0.minX - r.minX) < 2 && abs($0.minY - r.minY) < 2 && abs($0.width - r.width) < 2 } } ? still + 1 : 0
+        Thread.sleep(forTimeInterval: 0.05)
     }
-    guard isFront(pid), onTop(a) else { throw CUError("another window covers the place to drag from") }
+    // What the pointer would touch, not the order of windows: some of those are invisible.
+    var hit: AXUIElement?, owner: pid_t = 0
+    let asked = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(a.x), Float(a.y), &hit)
+    if asked == .success, let hit { AXUIElementGetPid(hit, &owner) }
+    guard isFront(pid) else { throw CUError("the app did not stay in front") }
+    let who = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier  // Stage Manager lies over the edge of the screen unseen
+    if owner != 0, owner != pid, who != "com.apple.WindowManager", !sameApp(owner, pid) { throw CUError("\(NSRunningApplication(processIdentifier: owner)?.localizedName ?? "another window") covers the place to drag from") }
     let home = CGEvent(source: nil)?.location
     func send(_ type: CGEventType, _ p: CGPoint) {
         let e = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: type, mouseCursorPosition: p, mouseButton: .left)

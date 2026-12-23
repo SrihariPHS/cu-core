@@ -40,7 +40,7 @@ try:
     o = act({"click": "Load price"}, {"wait_for": "Price is"}, {"click": "Place order"}, {"wait_for": "Order placed"}); check(not o[1] and log().get("submitted"), "wait for a slow answer, then send", o)
     o = act({"drag": "Red card", "to": "Tray"}); check(o[1] and "foreground:true" in o[0] and not log().get("tray"), "a card that cannot be carried from behind is an error that says how to", o)
     check(front() == "Finder", "Finder stayed in front", front())
-    o = tool("act", app=str(page.pid), foreground=True, steps=[{"drag": "Red card", "to": "Tray"}]); check(not o[1] and log().get("tray"), f"carried in front, with the real pointer ({o[2]:.0f} ms)", (o, log()))
+    o = tool("act", app=str(page.pid), foreground=True, steps=[{"drag": "Red card", "to": "Tray"}]); check(not o[1] and log().get("tray") and "Red card" in o[0], f"carried in front, with the real pointer ({o[2]:.0f} ms)", (o, log()))
     check(front() == "Finder", "and Finder is back in front", front())
 finally:
     page.terminate(); server.terminate(); page.wait(10); time.sleep(0.5); shutil.rmtree(D, ignore_errors=True)

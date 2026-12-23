@@ -34,6 +34,7 @@ final class Act {
     private var mayOpen = false              // a step has run that can open or switch windows; others appear by themselves
     private var handovers = 0
     private var userTab: AXUIElement?  // the tab the user was looking at, put back afterwards
+    private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
     private var menuPressed = false
     private var stale = false      // a step ran since the last read
@@ -359,6 +360,12 @@ final class Act {
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
         let opened = opener
         opener = nil
+        switch step {
+        case .key(let k, _): commanded = parseCombo(k).flags.contains(.maskCommand) && !["cmd+c", "cmd+s", "cmd+a"].contains(k.lowercased())
+        case .menu: commanded = true
+        case .wait: break
+        default: commanded = false
+        }
         if case .click = step {} else if !step.isWait { mem.list = nil }
         if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
             // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
@@ -384,17 +391,26 @@ final class Act {
         case .hover(let ref): hoverAt(try point(try resolve(ref)), pid)
         case .drag(let a, let b, let mods):
             let start = try resolve(a), from = try point(start), to = try point(try resolve(b))
-            var inText = false
-            if case .element(let e) = start { inText = textRoles.contains(roleOf(e)) }
+            var inText = false, thing: (e: AXUIElement, was: CGRect?, value: String)?
+            if case .element(let e) = start {
+                inText = textRoles.contains(roleOf(e))
+                // Something with a name of its own has to move or change; in a drawing the picture tells.
+                if !inText, ["StaticText", "Link", "Heading", "ListItem", "Row", "Cell", "Button"].contains(roleOf(e)) { thing = (e, frame(e), text(attr(e, kAXValueAttribute))) }
+            }
             let order = { self.read().entries.map { $0.role + $0.label } }, before = order()
             let picture = thumbnail(pid), place = windowInfo(pid)?.bounds, began = CACurrentMediaTime()
             let words = { attrString(focusedElement(self.pid) ?? appElement(self.pid), kAXSelectedTextAttribute) ?? "" }, chosen = words()
-            if session.asked { try dragPointer(from, to, pid, flags: mods) } else { dragMouse(from, to, pid, flags: mods) }
+            let moved = { (t: (e: AXUIElement, was: CGRect?, value: String)) in frame(t.e) != t.was || text(attr(t.e, kAXValueAttribute)) != t.value || order() != before || windowInfo(self.pid)?.bounds != place }
+            if session.asked {
+                try dragPointer(from, to, pid, flags: mods)
+                if let thing, !settledFor(0.7, { moved(thing) }) { try dragPointer(from, to, pid, flags: mods) }  // nothing moved, so again is safe
+            } else { dragMouse(from, to, pid, flags: mods) }
             syncEvents()
             // Models report a drag as done whatever they are shown, so one that moved nothing is a failure.
             let selected = !inText && words() != chosen && !words().isEmpty && !settledFor(0.4) { order() != before }
-            guard let picture else { break }
-            if selected || !settledFor(0.6, { lastChange(pid) > began || windowInfo(pid)?.bounds != place || thumbnail(pid).map { looksDifferent(picture, $0) } ?? true }) {
+            let stayed = thing.map { t in !settledFor(0.6) { moved(t) } } ?? false
+            // Without a picture (Stage Manager has it parked) only what has a name can be judged.
+            if selected || stayed || picture != nil && !settledFor(0.6, { lastChange(pid) > began || windowInfo(pid)?.bounds != place || thumbnail(pid).map { looksDifferent(picture!, $0) } ?? true }) {
                 throw CUError((selected ? "it selected text and moved nothing." : "nothing moved.") + (session.asked ? "" : " A card on a web page or a file is carried by the system, which follows the real pointer only: send the drag again with foreground:true (it borrows the pointer for a second)"))
             }
         case .set(let ref, let value):
@@ -419,7 +435,7 @@ final class Act {
             try confirmCaret()
             noteOpener(combo)
             var greyed: [String: String] = [:]
-            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); let began = CACurrentMediaTime(); if let item = try pressKey(part, pid, keys: focus.reaches(pid)), !settledFor(1, { lastChange(pid) > began }) { greyed[part] = item } } }
+            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid)) { let sent = CACurrentMediaTime(); if !settledFor(1, { lastChange(pid) > sent }) { greyed[part] = item } } } }
             for (key, item) in greyed { notes.append("\(key) is \"\(item)\" in the menu, which is greyed out, and nothing changed: it most likely did nothing") }
         case .replace(let ref, let find, let with, let all):
             let e = try holder(of: find, ref)
@@ -500,7 +516,8 @@ final class Act {
         }
         if count > 1 {
             // Opening is what a double click on a file or row means; do it directly where the app offers it.
-            if mods.isEmpty, actions(e).contains("AXOpen"), perform(e, "AXOpen") { return }
+            // A folder that opens in its own window is gone before it can say that it opened.
+            if mods.isEmpty, actions(e).contains("AXOpen"), perform(e, "AXOpen") || frame(e) == nil { return }
             return clickAt(try point(target), pid, count: count, flags: mods)
         }
         if !mods.isEmpty { if mods == .maskShift || mods == .maskCommand, chooseToo(e, upTo: mods == .maskShift) { return }; return clickAt(try point(target), pid, flags: mods) }
@@ -1117,7 +1134,8 @@ final class Act {
         while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // A menu that was just used takes a moment to fade out.
         while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
-        while !waitedInVain && diff(before, snap).isEmpty && CACurrentMediaTime() - start < 0.5 {
+        // Finder lists files that were pasted or moved about a second later.
+        while !waitedInVain && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
             Thread.sleep(forTimeInterval: 0.05)
             if lastChange(pid) > snap.takenAt || CACurrentMediaTime() - start > 0.4 { snap = read() }
         }
