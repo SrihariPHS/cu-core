@@ -90,6 +90,7 @@ for view, key in (("list", "cmd+2"), ("icon", "cmd+1"), ("column", "cmd+3"), ("l
     chosen = {m[0] for l in tool("state", app="Finder")[0].splitlines() if "*selected" in l for m in [re.findall(r'"([^"|]+?\.txt)[" ]', l)] if m}
     check(chosen >= {"typed.md.txt", "other.txt", "renamed.txt"} and not o[1], f"{view} view: choose three files in one batch ({o[2]:.0f} ms)", (chosen, tool("state", app="Finder")[0]))
     o = act("Finder", {"key": "cmd+x"}); check("greyed out" in o[0], f"{view} view: cutting files, which Finder does not do, is said", o)
+    o = act("Finder", {"click": "other.txt"}, {"key": "cmd+d"}, {"wait_for": "other copy.txt"}); check("greyed out" not in o[0] and os.path.exists(NAMES + "/other copy.txt"), f"{view} view: and a shortcut that works is not called greyed out", o)
     o = act("Finder", {"right_click": "Crate"}); menu = [l for l in o[0].splitlines() if "MenuItem" in l]
     check(any("(submenu)" in l for l in menu) and len(menu) < 45, f"{view} view: a context menu lists its submenus closed ({len(menu)} lines)", o)
     act("Finder", {"key": "escape"})

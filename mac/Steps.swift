@@ -42,7 +42,10 @@ enum Step {
 
     static let help = "steps: click, right_click, double_click, hover, drag+to, set+value, type, key, replace+find+with(+all), select(+find), menu, scroll+dy, scroll_to, wait_for, wait_gone, wait, expect(+value), expect_gone, window, app, move, size, focus, quit"
 
-    init(_ s: [String: Any]) throws {
+    /// Line ends are shown as ⏎, and models copy what they are shown.
+    init(_ said: [String: Any]) throws {
+        var s = said
+        for k in ["find", "with", "type", "value", "replace", "select", "text"] { if let t = s[k] as? String, t.contains("⏎") { s[k] = t.replacingOccurrences(of: "⏎", with: "\n") } }
         func fail(_ m: String) -> CUError { CUError("bad step \(json(s)): \(m)") }
         func ref(_ k: String) throws -> Ref { guard let r = Ref(s[k]) else { throw fail("\"\(k)\" takes an id, a label or [x,y]") }; return r }
         func number(_ k: String) -> Double? { ((s[k] as? NSNumber)?.doubleValue ?? (s[k] as? String).flatMap(Double.init)).map(sane) }

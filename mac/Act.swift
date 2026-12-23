@@ -419,8 +419,8 @@ final class Act {
             try confirmCaret()
             noteOpener(combo)
             var greyed: [String: String] = [:]
-            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid)) { greyed[part] = item } } }
-            for (key, item) in greyed { notes.append("\(key) is \"\(item)\" in the menu, which is greyed out right now, so it most likely did nothing") }
+            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); let began = CACurrentMediaTime(); if let item = try pressKey(part, pid, keys: focus.reaches(pid)), !settledFor(1, { lastChange(pid) > began }) { greyed[part] = item } } }
+            for (key, item) in greyed { notes.append("\(key) is \"\(item)\" in the menu, which is greyed out, and nothing changed: it most likely did nothing") }
         case .replace(let ref, let find, let with, let all):
             let e = try holder(of: find, ref)
             workIn(e)

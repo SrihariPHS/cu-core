@@ -42,6 +42,7 @@ o = act({"set": ids["Full name"], "value": "Bob"}, {"set": ids["Full name"], "va
 o = act({"set": "Notes", "value": "one two three"}, {"replace": "Notes", "find": "two", "with": "2"}); check(log()["notes"] == "one 2 three", "replace edits part of a text", o)
 o = act({"set": "Notes", "value": "a cat, a cat and a catalogue"}, {"replace": "Notes", "find": "cat", "with": "cat's cat", "all": True}); check(log()["notes"] == "a cat's cat, a cat's cat and a cat's catalogue" and "3 places" in o[0], "replace every place at once", (o, log()["notes"]))
 o = act({"set": "Notes", "value": "one two three"}, {"select": "Notes", "find": "two"}, {"type": "2"}); check(log()["notes"] == "one 2 three", "select words in a text", (o, log()["notes"]))
+o = act({"set": "Notes", "value": "one\ntwo\nthree"}, {"replace": "Notes", "find": "two⏎", "with": ""}); check(log()["notes"] == "one\nthree", "a line end can be written the way it is shown", (o, log()["notes"])); act({"set": "Notes", "value": "one 2 three"})
 o = act({"select": "three"}, {"type": "3"}); check(log()["notes"] == "one 2 3", "select words by the words alone", (o, log()["notes"]))
 o = act({"select": "Notes", "find": "nowhere"}); check(o[1] and "not found" in o[0], "selecting words that are not there is an error", o)
 o = act({"select": "Size", "value": "Medium"}); check(log()["size"] == "Medium", "select with a value picks a popup's option", o)

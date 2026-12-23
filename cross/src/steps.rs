@@ -54,7 +54,13 @@ pub fn known_key(k: &str) -> bool {
 }
 
 impl Step {
-    pub fn parse(s: &Value) -> Res<Step> {
+    /// Line ends are shown as ⏎, and models copy what they are shown.
+    pub fn parse(said: &Value) -> Res<Step> {
+        let mut owned = said.clone();
+        for k in ["find", "with", "type", "value", "replace", "select", "text"] {
+            if let Some(Value::String(t)) = owned.get_mut(k) { if t.contains('⏎') { *t = t.replace('⏎', "\n"); } }
+        }
+        let s = &owned;
         let bad = |m: &str| format!("bad step {s}: {m}");
         let o = s.as_object().ok_or_else(|| bad(HELP))?;
         let get = |k: &str| o.get(k);
@@ -130,6 +136,7 @@ mod tests {
         assert_eq!(Step::parse_all(&json!("[{\"key\":\"cmd+s\"}]")).unwrap().len(), 1);
         assert_eq!(combo("ctrl+shift+t"), ("t".into(), Mods { ctrl: true, shift: true, ..Mods::default() }));
         assert_eq!(combo("+").0, "+");
+        assert!(matches!(Step::parse(&json!({"replace": "Notes", "find": "a⏎", "with": ""})), Ok(Step::Replace { find, .. }) if find == "a\n"));
     }
 
     #[test]
