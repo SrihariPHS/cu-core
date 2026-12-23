@@ -327,6 +327,7 @@ func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags =
         send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)); Thread.sleep(forTimeInterval: 0.012)
         if !taken, t * way > 12 { while !taken, CACurrentMediaTime() - begin < 0.4 { taken = carried.changeCount != before; if !taken { Thread.sleep(forTimeInterval: 0.02) } } }
     }
+    if ProcessInfo.processInfo.environment["CU_TRACE"] != nil { fputs("drag \(a) -> \(b), carried: \(taken)\n", stderr) }
     Thread.sleep(forTimeInterval: 0.12)  // the place to drop on has to notice
     send(.leftMouseDragged, b); Thread.sleep(forTimeInterval: taken ? 0.25 : 0.05)
     send(.leftMouseUp, b); Thread.sleep(forTimeInterval: 0.08)

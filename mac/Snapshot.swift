@@ -327,7 +327,10 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
 }
 
 let maxLines = 300
-var webSwitch = [pid_t: (at: CFTimeInterval, times: Int)]()
+/// The switch works about 2 s after it is thrown, and throwing it again starts that over. An app that was still starting, or
+/// that another program switched back, needs it again; one that has no page to show is asked less and less often.
+struct WebSwitch { var at: CFTimeInterval, times = 1, shown: ElementKey? = nil }  // `shown`: the window that had a page last
+var webSwitch = [pid_t: WebSwitch]()
 
 struct ReadOptions {
     var allWindows = false
@@ -343,21 +346,22 @@ struct ReadOptions {
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
     var snap = readOnce(pid, options)
-    if snap.unanswered || (snap.hasWebContent && sharedLock.withLock({ webSwitch[pid] != nil })) || !isChromium(pid) { return snap }
-    // The switch works about 2 s after it is thrown, and throwing it again starts that over. An app that was still starting, or
-    // that another program switched back, needs it again; one that has no page to show is asked less and less often.
-    let now = CACurrentMediaTime()
+    if snap.unanswered || !isChromium(pid) { return snap }
+    let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
     let due = sharedLock.withLock {
-        let last = webSwitch[pid]
-        if let last, snap.elementCount == 0 || now - last.at < min(60, 5 * pow(4, Double(last.times - 1))) { return false }
-        webSwitch[pid] = (now, (last?.times ?? 0) + 1); return true
+        guard let last = webSwitch[pid] else { webSwitch[pid] = WebSwitch(at: now); return true }
+        if snap.hasWebContent { webSwitch[pid]!.shown = window; webSwitch[pid]!.times = 1; return false }
+        // A question or a panel has no page, and neither has an app without a window.
+        guard snap.elementCount > 0, let w = snap.focusedWindow, ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? ""), !attrBool(w, kAXModalAttribute) else { return false }
+        guard now - last.at > (last.shown == window ? 3 : min(60, 5 * pow(4, Double(last.times - 1)))) else { return false }
+        webSwitch[pid]!.at = now; webSwitch[pid]!.times += 1; return true
     }
     guard due else { return snap }
     for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {  // reports an error but works
         AXUIElementSetAttributeValue(appElement(pid), name as CFString, kCFBooleanTrue)
     }
     while !snap.hasWebContent && CACurrentMediaTime() < now + 4 { Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options) }
-    if snap.hasWebContent { sharedLock.withLock { webSwitch[pid]?.times = 1 } }
+    if snap.hasWebContent { let shown = snap.focusedWindow.map(ElementKey.init); sharedLock.withLock { webSwitch[pid]?.shown = shown; webSwitch[pid]?.times = 1 } }
     return snap
 }
 

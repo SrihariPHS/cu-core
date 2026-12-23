@@ -17,9 +17,9 @@
 <label>Delivery day <input id=day type=date></label>
 <label>Delivery time <input id=at type=time></label>
 <button id=ask onclick="setTimeout(()=>{state.asked=confirm('Really?');send()},300)">Ask me</button>
-<div id=crowd aria-label=Crowd></div>
 <button id=submit>Place order</button><p id=out></p>
 <input id=find role=combobox aria-label="Find a command" aria-expanded=true aria-controls=commands><ul id=commands role=listbox aria-label=Commands><li id=c0 role=option>Add project<li id=c1 role=option>Archive project<li id=c2 role=option>Remove project</ul>
+<div id=crowd aria-label=Crowd></div>
 <script>
 // Controlled like React: state follows real input events, never the DOM value alone.
 const state={events:[]};const $=i=>document.getElementById(i);

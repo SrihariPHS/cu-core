@@ -5,7 +5,7 @@
 
 Documents are tested in a private copy of TextEdit, never next to real ones.
 """
-import json, os, re, shutil, socket, subprocess, sys, tempfile, time
+import glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
@@ -25,6 +25,8 @@ def check(ok, what, detail=""):
     print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:900])); failed += not ok
 
 subprocess.run(["pkill", "-f", "CuTextEdit.app"]); time.sleep(0.4)
+# What an interrupted run left unsaved in this private copy would come up again as a pile of windows, and a question on quitting.
+for left in glob.glob(os.path.expanduser("~/Library/Containers/dev.cu-core.textedit/Data/Library/Autosave Information/Unsaved CuTextEdit *")): os.remove(left)
 subprocess.run(["open", "-g", "-F", "-a", os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/build/CuTextEdit.app"], check=True); time.sleep(1)
 open(DIR + "/doc.txt", "w").write("alpha beta gamma\n"); open(DIR + "/a.txt", "w").write("a")
 subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8); check(front() == "Finder", "Finder is in front")

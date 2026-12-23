@@ -382,7 +382,8 @@ final class Act {
         return attrList(w, kAXChildrenAttribute).filter { ["MenuButton", "StaticText", "Button"].contains(roleOf($0)) }.map { attrString($0, kAXTitleAttribute) ?? "" }.joined(separator: "|") + "\(edited)"
     }
 
-    /// What to take hold of: the middle of a row is mostly empty, and dragging from there chooses rows instead.
+    /// What to take hold of, and to drop on: the middle of a row is mostly empty. Dragging from there chooses rows, and what is
+    /// dropped there lands beside the row and not in it.
     private func grip(_ t: Target) -> Target {
         guard case .element(let row) = t, roleOf(row) == "Row", let place = frame(row) else { return t }
         func first(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
@@ -609,7 +610,7 @@ final class Act {
             }
         case .hover(let ref): hoverAt(try point(try resolve(ref)), pid)
         case .drag(let a, let b, let mods):
-            let start = try resolve(a), end = try resolve(b), from = try point(grip(start)), to = try point(end)
+            let start = try resolve(a), end = try resolve(b), from = try point(grip(start)), to = try point(grip(end))
             // Pressed and let go on the same button is a click, and what is dropped on something is given to it.
             try askBeforePressing(start, a); try askBeforePressing(end, b, dropping: true)
             var inText = false, thing: (e: AXUIElement, was: CGRect?, value: String)?
@@ -673,6 +674,8 @@ final class Act {
         case .select(let ref, let find): try select(ref, find)
         case .menu(let path):
             try confirmCaret()
+            // While a dialog of the whole app waits, a menu command is pressed and nothing comes of it.
+            if let m = windowList(appElement(pid)).first(where: { attrBool($0, kAXModalAttribute) }), !same(m, mem.window) { notes.append("a dialog of the app is open\(attrString(m, kAXTitleAttribute).map { $0.isEmpty ? "" : " (\"\($0)\")" } ?? ""): menu commands may do nothing until it is answered") }
             opener = (path, focusedElement(pid), true)
             guard try pressMenuItem({ let item = try resolveMenu(pid, path); try ask(names(item)); return item }) else { throw CUError("that menu item is disabled now") }
         case .scroll(let ref, let move): try scroll(ref, move)
@@ -1468,8 +1471,8 @@ final class Act {
             // Out of view is not gone.
             if gone, hits.isEmpty, known == nil {
                 if snap.cut { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
-                let rest = goesOn && !elsewhere ? far(q, max(2, min(10, deadline - CACurrentMediaTime() - 3))) : (false, true)
-                if !rest.0, !rest.1 { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: not every row of the list could be looked at in time; the same again goes on from there") }
+                let rest = goesOn && !elsewhere ? far(q, 2.5) : (false, true)
+                if !rest.0, !rest.1 { notes.append("\"\(clip(wanted, 60))\" is not in view, but not every row of the long list was looked at for it; the same again goes on from there") }
                 if rest.0 { waitedInVain = true; throw CUError("\"\(clip(wanted, 60))\" is still there, further down a list and out of view") }
             }
             // A row can be scrolled out of view and still be there.

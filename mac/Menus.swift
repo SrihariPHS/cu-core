@@ -95,13 +95,17 @@ private func menuLines(_ pid: pid_t, _ path: String) throws -> String {
 /// looked through again, not when an item is asked, so `find` looks for it afresh each time. macOS calls pressing a
 /// disabled item a success although nothing happens. False if it stays disabled.
 func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
-    let stop = CACurrentMediaTime() + 0.8
+    // On a busy computer one look can take most of a second: so many looks, not only so much time.
+    let began = CACurrentMediaTime()
+    var looks = 0
+    var over: Bool { let t = CACurrentMediaTime() - began; return t > 0.8 && looks >= 12 || t > 3 }
     while true {
+        looks += 1
         do {
             guard let item = try find() else { return false }
             if (attr(item, kAXEnabledAttribute) as? Bool) != false { return perform(item, kAXPressAction) }
-            if CACurrentMediaTime() > stop { return false }
-        } catch { if error is NeedsYes || CACurrentMediaTime() > stop { throw error } }
+            if over { return false }
+        } catch { if error is NeedsYes || over { throw error } }
         Thread.sleep(forTimeInterval: 0.04)
     }
 }
