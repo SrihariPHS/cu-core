@@ -65,7 +65,7 @@ o = act("CuTextEdit", {"window": "doc.txt"}, {"menu": "File > Export as PDF…"}
 check(os.path.exists(DIR + "/inner/sheet.pdf"), f"export into a folder in one batch ({o[2]:.0f} ms)", (o, os.listdir(DIR + "/inner")))
 act("CuTextEdit", {"window": "Untitled"}, {"key": "cmd+w"}, {"click": "Delete"})  # or it is back at the next start
 for w in ("other.txt", "doc.txt"): act("CuTextEdit", {"window": w}, {"key": "cmd+w"})
-check(front() == "Finder", "Finder stayed in front")
+now = front(); check(now == "Finder", "Finder stayed in front", now)
 
 # Finder builds its list, icon and column views quite differently.
 for view, key in (("list", "cmd+2"), ("icon", "cmd+1"), ("column", "cmd+3"), ("list", "cmd+2")):

@@ -333,6 +333,13 @@ final class Act {
         throw NeedsYes(label: l)
     }
 
+    /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
+    private func seen() throws -> [Entry] {
+        let snap = read()
+        guard !snap.unanswered else { throw CUError("the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again") }
+        return snap.entries
+    }
+
     /// The press before this one may just be renaming the button.
     private func calm() {
         session.host?.nextPress()
@@ -364,11 +371,11 @@ final class Act {
         return nil
     }
 
-    private func at(_ p: CGPoint) -> [AXUIElement] {
+    private func at(_ p: CGPoint) throws -> [AXUIElement] {
         var hit: AXUIElement?
         AXUIElementCopyElementAtPosition(appElement(pid), Float(p.x), Float(p.y), &hit)
         // An app does not say what is at a spot while Stage Manager has it parked: go by where its buttons are.
-        return [hit].compactMap { $0 } + read().entries.compactMap { b in
+        return try [hit].compactMap { $0 } + seen().compactMap { b in
             guard presses.contains(b.role), case .element(let e)? = b.target, frame(e)?.contains(p) == true else { return nil }
             return e
         }
@@ -380,7 +387,7 @@ final class Act {
         switch t {
         case .point(let p):
             if case .name(let said) = ref { try ask([mem.targets[said]?.label ?? said]) }  // words read from the picture
-            for e in at(p) { try askAbout(e) }
+            for e in try at(p) { try askAbout(e) }
         case .element(let e):
             if dropping { try ask(names(e)) }
             try askAbout(e)
@@ -413,7 +420,7 @@ final class Act {
         if ["escape", "esc"].contains(key) { for w in all { if let b = attrElement(w, kAXCancelButtonAttribute) { try ask(names(b)) } } }
         guard isReturn || key == "space" || commands && dialog else { return }
 
-        let entries = read().entries
+        let entries = try seen()
         // An open menu or drop-down takes the key first, for the item that is lit up in it.
         let items = entries.filter { $0.role == "MenuItem" }
         if !items.isEmpty, isReturn || key == "space" {
@@ -491,7 +498,7 @@ final class Act {
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 try askBeforePressing(t, ref)
                 var button: AXUIElement?
-                switch t { case .element(let e): button = pressed(e); case .point(let p): if count > 1 { button = at(p).lazy.compactMap(pressed).first } }
+                switch t { case .element(let e): button = pressed(e); case .point(let p): if count > 1 { button = try at(p).lazy.compactMap(pressed).first } }
                 // A double click on a button is two presses, and the first can change what the second one does.
                 guard count > 1, let button else { try click(t, right: false, count: count, mods: mods); continue }
                 for n in 0..<count { if n > 0 { try askBeforePressing(t, ref); if frame(button) == nil { break } }; try click(t, right: false, count: 1, mods: mods) }
@@ -1109,24 +1116,25 @@ final class Act {
         let half = parts.contains { nameOf($0).uppercased().hasPrefix("AM") }
         // In a language we cannot read, the parts of a date are at least in the order that is usual there.
         let order = (DateFormatter.dateFormat(fromTemplate: "yMd", options: 0, locale: .current) ?? "dMy").reduce(into: "") { if "yMd".contains($1), !$0.contains($1) { $0.append($1) } }
+        var typed: [(part: AXUIElement, number: Int)] = []
+        func put(_ part: AXUIElement, _ n: Int, _ format: String = "%02d") throws { try typePart(part, String(format: format, n)); typed.append((part, n)) }
         for (i, part) in parts.enumerated() {
             let name = nameOf(part).lowercased(), known = ["year", "month", "day", "hour", "minute", "second", "am"].first { name.hasPrefix($0) }
             let kind = known ?? (parts.count == 3 && i < order.count ? ["y": "year", "M": "month", "d": "day"][String(Array(order)[i])] : nil)
             switch kind {
-            case "year": try typePart(part, String(format: "%04d", c.year!))
-            case "month": try typePart(part, String(format: "%02d", c.month!))
-            case "day": try typePart(part, String(format: "%02d", c.day!))
-            case "hour": try typePart(part, String(format: "%02d", half ? (c.hour! + 11) % 12 + 1 : c.hour!))
-            case "minute": try typePart(part, String(format: "%02d", c.minute!))
-            case "second": try typePart(part, String(format: "%02d", c.second!))
+            case "year": try put(part, c.year!, "%04d")
+            case "month": try put(part, c.month!)
+            case "day": try put(part, c.day!)
+            case "hour": try put(part, half ? (c.hour! + 11) % 12 + 1 : c.hour!)
+            case "minute": try put(part, c.minute!)
+            case "second": try put(part, c.second!)
             case "am": try typePart(part, c.hour! < 12 ? "a" : "p")
             default: break
             }
         }
-        // The page's own value is written the same way everywhere.
-        let now = { text(attr(e, kAXValueAttribute)) }
-        let want = [String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!), String(format: "%02d:%02d", c.hour!, c.minute!)]
-        if !settledFor(0.5, { want.contains { now().contains($0) } }) { throw CUError("the field did not take it: it reads \"\(now())\"") }
+        // Not every page gives the value of the whole field, but its parts say what they hold.
+        let took = { typed.allSatisfy { Int(text(attr($0.part, kAXValueAttribute))) == $0.number } }
+        if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", ")) }
     }
 
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {
