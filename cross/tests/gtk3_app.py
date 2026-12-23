@@ -47,7 +47,7 @@ def sheet():
     d.get_content_area().add(e); d.add_button("Confirm Sheet", 1); d.show_all()
     if d.run() == 1: say("Confirmed " + e.get_text())
     d.destroy()
-button("Load Data", load); button("Open Sheet", lambda: GLib.timeout_add(400, sheet)); button("Greyed", lambda: None).set_sensitive(False)
+button("Load Data", load); button("Open Sheet", lambda: GLib.timeout_add(400, sheet)); button("Greyed", lambda: None).set_sensitive(False); button("Later", lambda: GLib.timeout_add(1500, sheet))
 area = Gtk.EventBox(); area.add(Gtk.Label(label="Hold here")); area.get_accessible().set_name("Context Area")
 context = Gtk.Menu(); [context.append(m) or m.connect("activate", lambda _, s=s: say(s + "d")) for s in ["Archive", "Duplicate"] for m in [Gtk.MenuItem(label=s)]]; context.show_all()
 area.connect("button-press-event", lambda _, e: context.popup_at_pointer(e) if e.button == 3 else None)

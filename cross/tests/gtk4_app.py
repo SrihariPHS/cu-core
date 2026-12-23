@@ -43,7 +43,7 @@ def start(app):
     area = named(Gtk.Button(label="Context Area"), "Context Area"); menu = Gio.Menu()
     for s in ("Archive", "Duplicate"): a = Gio.SimpleAction.new(s.lower(), None); a.connect("activate", lambda *_, s=s: say(s + "d")); app.add_action(a); menu.append(s, "app." + s.lower())
     pop = Gtk.PopoverMenu.new_from_model(menu); pop.set_parent(area); g = Gtk.GestureClick(button=3); g.connect("pressed", lambda *_: pop.popup()); area.add_controller(g)
-    add(left, notes, agree, add(Gtk.Box(spacing=6), Gtk.Label(label="Size:"), size), volume, count, add(Gtk.Box(spacing=6), button("Load Data", load), button("Open Sheet", lambda: GLib.timeout_add(400, sheet)), grey), area, status)
+    add(left, notes, agree, add(Gtk.Box(spacing=6), Gtk.Label(label="Size:"), size), volume, count, add(Gtk.Box(spacing=6), button("Load Data", load), button("Open Sheet", lambda: GLib.timeout_add(400, sheet)), grey, button("Later", lambda: GLib.timeout_add(1500, sheet))), area, status)
 
     canvas = Gtk.DrawingArea(); canvas.set_size_request(320, 180)
     def draw(_, c, *a): c.set_source_rgb(.3, .2, .7); c.paint(); c.set_source_rgb(1, 1, 1); c.set_font_size(24); c.move_to(20, 45); c.show_text("CANVAS TARGET")

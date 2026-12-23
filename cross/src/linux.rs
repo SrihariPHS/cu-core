@@ -599,7 +599,7 @@ impl Platform for Linux {
     }
     fn leave(&mut self) {
         if let Some(x) = self.x.as_mut() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
-        self.turn = None; self.guard.arm(0, Duration::from_millis(400)); self.watch(false); }
+        self.turn = None; self.guard.ease(); self.watch(false); }
 }
 
 /// Spaces are separate: what one of them does with its front is nothing to the others.

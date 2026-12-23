@@ -91,6 +91,8 @@ check(u["lost"] <= lost + 4 and u["clicks"] == 0, "the user's window got no clic
 check(sh("xdotool", "getmouselocation").startswith("x:700 y:500"), "the user's pointer did not move", sh("xdotool", "getmouselocation"))
 check("TheUser" in sh("xdotool", "getactivewindow", "getwindowname"), "the user's window is still in front")
 o = act({"click": "I agree"}, foreground=True); check(log()["agree"] is False and "TheUser" in sh("xdotool", "getactivewindow", "getwindowname"), "a foreground act gives the screen back", o)
+o = act({"click": "Later"}); time.sleep(2.2); check("TheUser" in sh("xdotool", "getactivewindow", "getwindowname") and "Confirm Sheet" in a.tool("state", app="CuFixture")[0], f"a dialog that opens after the act ({o[2]:.0f} ms) does not keep the front", (o, sh("xdotool", "getactivewindow", "getwindowname")))
+act({"click": "Confirm Sheet"}, {"wait_gone": "Confirm Sheet"})
 o = act({"focus": True}); check("CuFixture" in sh("xdotool", "getactivewindow", "getwindowname"), "focus brings the app to the front", o)
 a.close(); check("cu " not in sh("xinput", "list") , "nothing is left behind in the X server", sh("xinput", "list"))
 app.kill(); person.kill(); done()

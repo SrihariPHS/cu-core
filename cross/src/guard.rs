@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool }
+struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant> }
 impl State { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 pub struct Guard { shared: Arc<(Mutex<State>, Condvar)>, x: Option<X> }
@@ -36,7 +36,14 @@ impl Guard {
         }
         if pid != 0 || !armed { s.pid = pid; }
         s.until = Some(Instant::now() + time);
+        s.others = s.until;
         self.shared.1.notify_one();
+    }
+    /// The act is over. A dialog may just be closing, and a busy app can open the window that was asked for well after this:
+    /// that app is watched a while longer, but no window of another one, which may be the user's.
+    pub fn ease(&mut self) {
+        self.arm(0, Duration::from_secs(6));
+        self.shared.0.lock().unwrap().others = Some(Instant::now() + Duration::from_millis(400));
     }
     /// The agent was asked to change the front window itself.
     pub fn stand_down(&self) { self.shared.0.lock().unwrap().until = None; }
@@ -85,7 +92,7 @@ fn watch(x: &X, shared: &(Mutex<State>, Condvar)) {
             } else if now != s.user {
                 let pid = x.pid(now);
                 let new = !s.known.contains(&x.top(now));
-                let agents = (s.pid != 0 && pid == s.pid) || (new && !users_own(pid, s.pid, s.since));
+                let agents = (s.pid != 0 && pid == s.pid) || (new && s.others.is_some_and(|t| t > Instant::now()) && !users_own(pid, s.pid, s.since));
                 if !had || !agents || by_user { s.user = now; } else if !lent() { x.give_back(s.user, now, new); }
             }
         }
