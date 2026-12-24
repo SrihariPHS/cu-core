@@ -17,12 +17,23 @@ jobs:
       - run: $CU --space -- /usr/bin/python3 tests/agents.py
   windows:
     runs-on: windows-latest
+    env: { CU_TRACE: 1 }
     defaults: { run: { working-directory: cross, shell: bash } }
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release
+      - run: rustup show && cargo build --release
       - run: gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
       - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/win.py win_app.exe
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe wpf
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe web
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe notepad calc
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "pictures", path: cross/*.jpg }
   mac:
     runs-on: macos-latest
     steps:

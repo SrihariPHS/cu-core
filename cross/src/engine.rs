@@ -28,7 +28,10 @@ impl<E> Default for Memory<E> { fn default() -> Self { Memory { screen: None, id
 pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>> }
 
 /// The state of one running act.
-struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64> }
+struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64>,
+    /// The dialogs that were open before the last step, and the windows, if that step gave a command that asks something first.
+    modals: Vec<u64>, question: Option<Vec<u64>>,
+}
 
 fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) }
 fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
@@ -59,7 +62,17 @@ impl<P: Platform> Engine<P> {
         let hit = |f: &dyn Fn(&AppInfo) -> bool| apps.iter().find(|a| f(a)).cloned();
         Ok(hit(&|a| a.name.to_lowercase() == q || a.id.to_lowercase() == q)
             .or_else(|| hit(&|a| a.id.to_lowercase().trim_end_matches(".exe") == q))
-            .or_else(|| hit(&|a| a.name.to_lowercase().contains(&q) || a.id.to_lowercase().contains(&q))))
+            .or_else(|| hit(&|a| a.name.to_lowercase().contains(&q) || a.id.to_lowercase().contains(&q)))
+            .or_else(|| self.titled(&apps, &q)))
+    }
+
+    /// An app whose program has another name than its window ("WPF shop", run by PowerShell): by that window's whole title.
+    fn titled(&mut self, apps: &[AppInfo], title: &str) -> Option<AppInfo> {
+        apps.iter().find_map(|a| {
+            let key = self.p.windows(a).ok()?.iter().find(|w| !w.popup && w.title.to_lowercase() == title)?.key;
+            self.apps.entry(a.pid).or_default().window = Some(key);
+            Some(a.clone())
+        })
     }
 
     fn running(&mut self, a: &Value) -> Res<AppInfo> {
@@ -184,7 +197,13 @@ impl<P: Platform> Engine<P> {
 
     fn open(&mut self, a: &Value) -> Res<Reply> {
         let app = self.launch(arg(a, "app").unwrap_or(""), arg(a, "file").or(arg(a, "url")))?;
-        let shown = arg(a, "file").filter(|f| !f.contains("://")).and_then(|f| self.show_document(&app, f));
+        // The file manager shows a file in its folder.
+        let folder = |f: &str| if app.id.eq_ignore_ascii_case("explorer") && std::path::Path::new(f).is_file() { std::path::Path::new(f).parent().map(|p| p.to_string_lossy().into_owned()) } else { None };
+        let shown = arg(a, "file").filter(|f| !f.contains("://")).and_then(|f| { let f = folder(f).unwrap_or_else(|| f.into()); self.show_document(&app, &f) });
+        let shown = shown.or_else(|| {
+            let (file, window) = (arg(a, "file").filter(|f| folder(f).is_some())?, self.apps.get(&app.pid)?.window?);
+            if self.p.choose_file(window, file) { None } else { Some("this is the folder of the file, which could not be chosen in it".into()) }
+        });
         // A window can be there before anything in it is.
         let end = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < end && !stopped() && self.read(&app, None, false)?.entries.iter().filter(|e| !e.is_note()).count() < 3 { sleep(60); }
@@ -250,7 +269,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { Act { app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![] } }
+    fn begin(&mut self, app: AppInfo) -> Act { Act { app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -362,6 +381,8 @@ impl<P: Platform> Engine<P> {
             Match::Many(all) => return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))),
             Match::None => {}
         }
+        let w = self.window(&act.app.clone())?.0;
+        if let Some(e) = self.p.far_row(&w, name) { return Ok(Target::El(e)); }
         if let Ok(spots) = self.spots(&act.app.clone()) {
             if let Match::One(hit) = find(name, &spots) { act.notes.push(format!("\"{name}\" found by reading the picture")); return Ok(hit.target.clone().unwrap()); }
         }
@@ -467,6 +488,15 @@ impl<P: Platform> Engine<P> {
             Step::Window(t) => return self.switch(&act.app.clone(), t),
             _ => { self.enter(act)?; }
         }
+        // A command whose name ends in dots asks something before it does it. The keys that follow are meant for that, and until it
+        // is there the window behind would get them.
+        if let (Some(before), Step::Key(..) | Step::Type(_, None)) = (act.question.take(), step) {
+            let app = act.app.clone();
+            self.until(1500, |x| x.p.windows(&app).is_ok_and(|all| all.iter().any(|w| !w.popup && !before.contains(&w.key))));
+            self.enter(act)?;
+        }
+        act.modals = self.p.windows(&act.app)?.iter().filter(|w| w.modal).map(|w| w.key).collect();
+        if let Step::Menu(m) = step { if m.trim_end().ends_with("...") || m.trim_end().ends_with('…') { act.question = Some(act.seen.clone()); } }
         let r = self.perform(act, step);
         act.stale = true;
         r
@@ -505,6 +535,9 @@ impl<P: Platform> Engine<P> {
                     if !self.p.set_text(&e, &whole.replacen(find.as_str(), with, turns)) { return Err("this text cannot be edited in place: click it and type".into()); }
                     break;
                 }
+                // What is typed next belongs in this text.
+                let w = self.enter(act)?;
+                self.p.focus(&w, &e);
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
             }
@@ -646,7 +679,16 @@ impl<P: Platform> Engine<P> {
             if !self.p.press(e)? { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
             return if self.until(400, |x| x.p.checked(e) == Some(on)) { Ok(()) } else { Err(format!("pressed, but it is still {}", if on { "off" } else { "on" })) };
         }
-        if matches!(role, "PopUpButton" | "MenuButton") { let w = self.enter(act)?; return self.p.choose(&w, e, &s); }
+        if matches!(role, "PopUpButton" | "MenuButton") {
+            let w = self.enter(act)?;
+            let old = self.p.text(e);
+            self.p.choose(&w, e, &s)?;
+            // Picked is not taken: a list can mark the option and leave the control, and the page behind it, as they were.
+            let (want, mut now) = (s.trim().to_lowercase(), old.clone());
+            let shows = |t: &str| t.to_lowercase().contains(&want);
+            if old.is_empty() || self.until(700, |x| { now = x.p.text(e); now.is_empty() || shows(&now) }) { return Ok(()); }
+            return Err(format!("it did not take \"{}\": it reads \"{}\"", clip(&s, 40), clip(&now, 60)));
+        }
         if matches!(role, "Slider" | "Stepper") {
             let want: f64 = s.trim_matches([' ', '%']).parse().ok().filter(|n: &f64| n.is_finite()).ok_or("needs a number")?;
             let (_, lo, hi) = self.p.number(e).ok_or("it does not report a value")?;
@@ -717,7 +759,7 @@ impl<P: Platform> Engine<P> {
         // An id is that element, not text that happens to read "e1".
         let known = self.apps.get(&act.app.pid).and_then(|m| m.ids.known.get(wanted)).cloned();
         let begun = Instant::now();
-        let mut searched = false;
+        let (mut searched, mut asking) = (false, None);
         loop {
             // While waiting for something to go, the window itself may be what goes. An app that does not answer, or not in
             // time, shows nothing, which does not mean that it is gone.
@@ -735,9 +777,22 @@ impl<P: Platform> Engine<P> {
             let there = there || gone && matches!(&known, Some(Entry { role: "Row", target: Some(Target::El(e)), .. }) if self.p.alive(e));
             if there != gone && (sure || !gone) { return Ok(()); }
             if stopped() { return Err("stopped".into()); }
+            // Nothing goes on while the app asks something.
+            if !gone && self.asks(act) {
+                if asking.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1200) { return Err(format!("\"{wanted}\" did not appear, because the app asks something first: answer that")); }
+            } else { asking = None; }
             if Instant::now() >= end { return Err(format!("\"{wanted}\" {} on screen after {timeout} s", if gone { "is still" } else { "did not appear" })); }
             sleep(60);
         }
+    }
+
+    /// A dialog has come up since the last step that did something, with nothing in it but words and a few buttons.
+    fn asks(&mut self, act: &Act) -> bool {
+        let Ok(all) = self.p.windows(&act.app) else { return false };
+        if !all.iter().any(|w| w.modal && !act.modals.contains(&w.key)) { return false; }
+        let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) else { return false };
+        let of = |r: &str| s.entries.iter().filter(|e| !e.is_note() && e.role == r).count();
+        (1..=6).contains(&of("Button")) && s.entries.iter().all(|e| e.is_note() || matches!(e.role, "Button" | "Text" | "Heading" | "Image" | "Group" | "Link" | "CheckBox"))
     }
 
     /// Has the app ended, or closed its last window? Not known if the system does not say.

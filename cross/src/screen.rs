@@ -62,18 +62,46 @@ pub fn clip(s: &str, n: usize) -> String {
 }
 
 /// Prints trees into a screen. Ids are filled in afterwards by `Ids::assign`.
-pub struct Printer<E> { pub screen: Screen<E>, last: String, pub title: String }
+pub struct Printer<E> { pub screen: Screen<E>, last: String, pub title: String, headings: Vec<String>, web: usize }
+
+/// The text of a row, printed as one line instead of one per cell.
+#[derive(Default)]
+struct RowText { columns: Vec<String>, cell: Vec<String>, column: usize, picture: String, places: bool }
+impl RowText {
+    fn name(&self) -> &str { self.columns.iter().chain(&self.cell).find(|s| !s.is_empty()).map_or("", |s| s) }
+    /// An icon and the text beside it often say the same; two cells with the same number are two numbers.
+    fn add(&mut self, s: String, picture: bool) {
+        if self.cell.last() != Some(&s) && self.picture != s { self.cell.push(s.clone()); }
+        self.picture = if picture { s } else { String::new() };
+    }
+    /// An empty cell keeps its place, or everything after it would seem to stand one column to the left.
+    fn end(&mut self) { if self.cell.is_empty() && self.places { self.columns.push(String::new()); } self.columns.append(&mut self.cell); }
+    fn line(&mut self) -> String {
+        // A table that only places things on a page is mostly empty cells.
+        if self.columns.len() < 3 || self.columns.iter().filter(|c| !c.is_empty()).count() * 2 < self.columns.len() { self.columns.retain(|c| !c.is_empty()); }
+        while self.columns.last().is_some_and(|c| c.is_empty()) { self.columns.pop(); }
+        self.columns.join(" | ")
+    }
+}
 
 impl<E: Clone> Printer<E> {
-    pub fn new() -> Self { Printer { screen: Screen::default(), last: String::new(), title: String::new() } }
+    pub fn new() -> Self { Printer { screen: Screen::default(), last: String::new(), title: String::new(), headings: vec![], web: 0 } }
     pub fn note(&mut self, s: String) { self.screen.entries.push(Entry::note(s)); }
 
     pub fn show(&mut self, n: &Node<E>) { self.node(n, "", &mut None); }
 
-    fn node(&mut self, n: &Node<E>, cell: &str, row: &mut Option<Vec<String>>) {
+    fn node(&mut self, n: &Node<E>, cell: &str, row: &mut Option<RowText>) {
+        if n.role == "WebArea" { self.web += 1; self.part(n, cell, row); self.web -= 1; } else { self.part(n, cell, row) }
+    }
+    fn part(&mut self, n: &Node<E>, cell: &str, row: &mut Option<RowText>) {
+        if self.web > 0 && n.role == "Window" {
+            let name = clip(n.label.trim(), 60);
+            self.note(format!("# a dialog is open on the page{}. Answer or close it before using what is behind it", if name.is_empty() { name } else { format!(": \"{name}\"") }));
+        }
         let mut label = n.label.trim().to_string();
         if wants_caption(n.role) { label = label.trim_end_matches([':', ' ']).to_string(); }
-        let mut value = if n.value.trim() == label { String::new() } else { n.value.clone() };
+        // Said twice is noise, but a box called "Colour" that holds "Colour" is not empty.
+        let mut value = if n.value.trim() == label && !matches!(n.role, "PopUpButton" | "ComboBox" | "TextField" | "TextArea" | "SearchField") { String::new() } else { n.value.clone() };
         if n.role == "Text" && label.is_empty() { label = std::mem::take(&mut value); }
         if !is_control(n.role) && label == self.title { label.clear(); }
 
@@ -81,7 +109,7 @@ impl<E: Clone> Printer<E> {
         if let Some(columns) = row {
             if !n.focused && matches!(n.role, "Text" | "Image" | "Cell") {
                 let s = clip(if value.is_empty() { &label } else { &value }, 80);
-                if !s.is_empty() && columns.last() != Some(&s) { columns.push(s); }
+                if !s.is_empty() { columns.add(s, n.role == "Image"); }
                 for c in &n.children { self.node(c, cell, row); }
                 return;
             }
@@ -97,6 +125,10 @@ impl<E: Clone> Printer<E> {
                 if label.is_empty() { label = caption.clone(); }
                 if label.trim_matches([':', ' ']) == caption { self.screen.entries.pop(); }
             }
+        }
+        // A box in a table is known by where it stands: "Water, February".
+        if let (true, Some(row)) = (label.is_empty() && wants_caption(n.role), row.as_ref()) {
+            label = [row.name(), self.headings.get(row.column).map_or("", |h| h)].iter().filter(|s| !s.is_empty()).map(|s| clip(s, 60)).collect::<Vec<_>>().join(", ");
         }
         // A named box is worth a line only when it is itself the thing to click, not when it just holds other things.
         if n.role == "Group" && holds_control(&n.children) { label.clear(); value.clear(); }
@@ -124,16 +156,25 @@ impl<E: Clone> Printer<E> {
         if let (Some(a), Some(b)) = (rows.first(), rows.last()) {
             if rows.len() < n.total_rows { self.note(format!("# rows {}-{} of {} (state with find searches all)", a.row, b.row, n.total_rows)); }
         }
+        let outer = std::mem::replace(&mut self.headings, n.columns.clone());
         for c in &n.children { if c.role == "Row" { self.row(c, c.row) } else { self.node(c, "", &mut None) } }
+        self.headings = outer;
     }
 
     fn row(&mut self, r: &Node<E>, number: usize) {
         let slot = self.screen.entries.len();
         self.screen.entries.push(Entry { id: "?".into(), text: String::new(), role: "Row", label: String::new(), value: String::new(),
             target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), enabled: r.enabled, focused: r.focused });
-        let mut columns = Some(vec![]);
-        for (i, c) in r.children.iter().enumerate() { self.node(c, &format!("[r{number},c{}]", i + 1), &mut columns); }
-        let mut joined = columns.unwrap_or_default().join(" | ");
+        let mut text = Some(RowText { places: r.children.iter().all(|c| c.role == "Cell"), ..Default::default() });
+        for (i, c) in r.children.iter().enumerate() {
+            if let Some(t) = &mut text { t.column = i; }
+            self.node(c, &format!("[r{number},c{}]", i + 1), &mut text);
+            if let Some(t) = &mut text { t.end(); }
+        }
+        let mut text = text.unwrap_or_default();
+        // The first row of a table on a page says what its columns are.
+        if self.web > 0 && self.headings.is_empty() && number <= 1 && self.screen.entries.len() == slot + 1 { self.headings = text.columns.clone(); }
+        let mut joined = text.line();
         if joined.is_empty() { joined = clip(&r.label, 160); }
         let mut t = format!("Row[r{number}]");
         if !joined.is_empty() { t += &format!(" \"{joined}\""); }
@@ -185,6 +226,13 @@ pub fn diff<E>(before: &Screen<E>, after: &Screen<E>) -> String {
     for e in &after.entries {
         if e.is_note() { if !notes.contains(e.text.as_str()) && !e.text.starts_with("# rows") { out.push(e.text.clone()); } continue; }
         match old.get(e.id.as_str()) { Some(t) if *t == e.text => {} Some(_) => out.push(format!("~ {}", e.line())), None => out.push(format!("+ {}", e.line())) }
+    }
+    // As many things in each list as before, and others of them in view: it scrolled, and what is out of view is still there.
+    let totals = |s: &Screen<E>| s.entries.iter().filter(|e| e.is_note() && e.text.starts_with("# rows ")).filter_map(|e| e.text.split(" of ").nth(1)?.split(' ').next()?.parse::<usize>().ok()).collect::<Vec<_>>();
+    let is_row = |l: &String| l.contains(" Row") || l.contains("[r");
+    if gone.iter().any(is_row) && out.iter().any(|l| l.starts_with("+ ") && is_row(l)) && !totals(before).is_empty() && totals(before) == totals(after) {
+        gone.retain(|l| !is_row(l));
+        out.push("# this list has as many items as before: rows with + came into view".into());
     }
     if out.len() > 80 {
         let mut t = format!("(large change: new state)\n{}", after.entries.iter().take(120).map(|e| e.line()).collect::<Vec<_>>().join("\n"));
@@ -312,5 +360,33 @@ mod tests {
         assert!(matches!(find("bin", &s.entries), Match::One(e) if e.id == "e2"));
         assert!(matches!(find("Bin", &s.entries), Match::One(e) if e.id == "e1"));
         assert!(matches!(find("BIN", &s.entries), Match::Many(v) if v.len() == 2));
+    }
+
+    #[test]
+    fn a_list_that_scrolled_lost_nothing() {
+        let list = |first: usize, total: usize| {
+            let mut s: Screen<u32> = Screen::default();
+            s.entries.push(Entry::note(format!("# rows {first}-{} of {total} (state with find searches all)", first + 1)));
+            for i in first..first + 2 { let mut e = Entry::note(format!("Row[r{i}] \"Item {i}\"")); e.id = format!("e{i}"); e.role = "Row"; s.entries.push(e); }
+            s
+        };
+        let scrolled = diff(&list(1, 90), &list(5, 90));
+        assert!(!scrolled.contains("- ") && scrolled.contains("+ e5 Row[r5]") && scrolled.contains("came into view"), "{scrolled}");
+        assert!(diff(&list(1, 90), &list(2, 89)).contains("- e1 Row[r1]"));
+    }
+
+    #[test]
+    fn a_table_of_boxes_on_a_page() {
+        let cell = |id: u32, kids: Vec<Node<u32>>| { let mut c = node(id, "Cell", "", ""); c.children = kids; c };
+        let row = |id: u32, n: usize, kids: Vec<Node<u32>>| { let mut r = node(id, "Row", "", ""); r.row = n; r.children = kids; r };
+        let text = |id: u32, s: &str| node(id, "Text", s, "");
+        let mut table = node(1, "Table", "", ""); table.total_rows = 3;
+        table.children = vec![
+            row(2, 1, vec![cell(3, vec![]), cell(4, vec![text(5, "January")]), cell(6, vec![text(7, "February")])]),
+            row(8, 2, vec![cell(9, vec![text(10, "Water")]), cell(11, vec![node(12, "TextField", "", "24")]), cell(13, vec![node(14, "TextField", "", "27")])]),
+            row(15, 3, vec![cell(16, vec![text(17, "Gas")]), cell(18, vec![text(19, "7")]), cell(20, vec![text(21, "7")])])];
+        let mut page = node(0, "WebArea", "", ""); page.children = vec![table];
+        let mut ids = Ids::default();
+        assert_eq!(lines(&screen(&mut ids, None, vec![page])), ["e1 Row[r1] \" | January | February\"", "e2 Row[r2] \"Water\"", "e3 TextField[r2,c2] \"Water, January\" = \"24\"", "e4 TextField[r2,c3] \"Water, February\" = \"27\"", "e5 Row[r3] \"Gas | 7 | 7\""]);
     }
 }

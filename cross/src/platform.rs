@@ -84,8 +84,12 @@ pub trait Platform {
     /// Open its context menu without the mouse. False if it cannot.
     fn show_menu(&mut self, _e: &Self::El) -> bool { false }
     fn focus(&mut self, w: &Window<Self::El>, e: &Self::El) -> bool;
+    /// Choose a file in a window of the file manager that shows its folder.
+    fn choose_file(&mut self, _window: u64, _file: &str) -> bool { true }
     fn select(&mut self, e: &Self::El) -> bool;
     fn scroll_into_view(&mut self, e: &Self::El) -> bool;
+    /// A row that its list has not made yet, because it is out of view: have it made and brought into view.
+    fn far_row(&mut self, _w: &Window<Self::El>, _name: &str) -> Option<Self::El> { None }
     fn text(&mut self, e: &Self::El) -> String;
     fn set_text(&mut self, e: &Self::El, text: &str) -> bool;
     /// Put `text` at the caret of the focused element of `w`, without key events. False if not possible.
