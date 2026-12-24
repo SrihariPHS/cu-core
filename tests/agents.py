@@ -45,12 +45,20 @@ check('"ONE' in ra[0] and '"TWO' in rb[0], "each agent gets the window of the do
 sa, sb = a.tool("state", app="CuTextEdit")[0], b.tool("state", app="CuTextEdit")[0]
 check('"ONE' in sa and "TWO" not in sa.split("# window")[-1] and '"TWO' in sb, "each keeps seeing its own window", (sa[:300], sb[:300]))
 area = lambda s: re.search(r"^(e\d+) TextArea", s, re.M).group(1)
+refused = []
 def edits(agent, id, word):
-    for i in range(6): r = agent.act("CuTextEdit", {"click": id}, {"key": "cmd+down"}, {"type": f"{word}{i} "})
+    for i in range(6):
+        r = agent.act("CuTextEdit", {"click": id}, {"key": "cmd+down"}, {"type": f"{word}{i} "})
+        if r[1]: refused.append(r[0][:200])
     return agent.act("CuTextEdit", {"key": "cmd+s"})
 together(lambda: edits(a, area(sa), "a"), lambda: edits(b, area(sb), "b")); time.sleep(0.6)
 ta, tb = open(one).read(), open(two).read()
 check(ta.split() == ["ONE"] + [f"a{i}" for i in range(6)] and tb.split() == ["TWO"] + [f"b{i}" for i in range(6)], "simultaneous edits and saves stay in their own documents", (ta, tb))
+check(not refused, "and none of them is refused, though the windows lie over each other", refused)
+# A click on a spot is for this agent's window too, whatever window of the app is on top there.
+place = re.search(r"TextArea.* @(\d+),(\d+),", a.tool("state", app="CuTextEdit", frames=True)[0]); spot = [int(place[1]) + 6, int(place[2]) + 8]
+b.act("CuTextEdit", {"key": "cmd+down"}); o = a.act("CuTextEdit", {"click": spot}, {"type": "X"}); o2 = b.act("CuTextEdit", {"type": "Y"}); o3 = [x.act("CuTextEdit", {"key": "cmd+s"}) for x in (a, b)]; time.sleep(0.3)
+check("X" in open(one).read().splitlines()[0] and open(two).read() == tb + "Y", "a click on a spot goes to its own window", (o, o2, o3, open(one).read(), open(two).read()))
 
 # A window that another agent opens while this one waits is not this one's.
 three = dir + "/three.txt"; open(three, "w").write("THREE\n")

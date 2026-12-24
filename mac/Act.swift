@@ -38,6 +38,7 @@ final class Act {
     private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
     private var menuPressed = false
+    private var menuAsked = false  // the last step that did something opened a menu, which can take a moment to be there
     private var stale = false      // a step ran since the last read
     private var waited = false     // the step before this one only waited
     private var nothingOpens = false  // what this step names is there already, if at all: the step before opened nothing
@@ -132,6 +133,12 @@ final class Act {
         _ = setAttr(own, kAXMainAttribute, kCFBooleanTrue)
         focus.release(); focus.take(pid, own)
         guard settledFor(0.6, here) else { throw CUError("the app did not move its caret to your window \"\(attrString(own, kAXTitleAttribute) ?? "")\"; nothing was typed") }
+    }
+
+    /// An open menu closes as soon as the app loses the keys, so a wait for what is in it has to keep them.
+    private func holdsMenu() -> Bool {
+        let open = { self.read().entries.contains { $0.text == "# open menu" || self.menuAsked && $0.role == "MenuItem" } }
+        return menuAsked ? settledFor(0.5, open) : open()
     }
 
     /// Let others use the app; anything we still need is taken again by the next step.
@@ -353,13 +360,32 @@ final class Act {
     }
 
     /// A clickable screen point for a target, scrolled into view first.
-    private func point(_ target: Target) throws -> CGPoint {
+    /// `pointer`: for the real pointer, which presses whatever window is on top there.
+    private func point(_ target: Target, pointer: Bool = false) throws -> CGPoint {
         switch target {
         case .point(let p): return p
         case .element(let e):
-            if actions(e).contains("AXScrollToVisible") { _ = perform(e, "AXScrollToVisible") }
-            guard let f = frame(e), f.width > 0, f.height > 0 else { throw CUError("it is not on screen any more. A list, menu or calendar closes when an act ends: open it and choose in the same act") }
-            return CGPoint(x: f.midX, y: f.midY)
+            let window = topWindow(attrElement(e, kAXWindowAttribute)).flatMap(frame), was = frame(e)
+            let inView = { (f: CGRect?) in f.map { f in window.map { $0.contains(CGPoint(x: f.midX, y: f.midY)) } ?? true } ?? false }
+            if actions(e).contains("AXScrollToVisible"), perform(e, "AXScrollToVisible"), !inView(was) { _ = settledFor(0.6) { inView(frame(e)) } }
+            // A click goes to a place, not to a thing. So it has to be there, and stay, or whatever scrolls by gets it.
+            var f = frame(e), other: AXUIElement?
+            let sure = settledFor(1.2) {
+                if !inView(was) || other != nil { Thread.sleep(forTimeInterval: 0.05) }
+                let now = frame(e)
+                defer { f = now }
+                guard now == f, let now else { return false }
+                other = top(at: CGPoint(x: now.midX, y: now.midY)).flatMap { hit in
+                    guard presses.contains(roleOf(hit)) || textRoles.contains(roleOf(hit)), pointer || !apart(hit, e) else { return nil }
+                    return isIn(hit, e) || isIn(e, hit) || nameOf(hit) == nameOf(e) ? nil : hit
+                }
+                return other == nil
+            }
+            guard let f, f.width > 0, f.height > 0 else { throw CUError("it is not on screen any more. A list, menu or calendar closes when an act ends: open it and choose in the same act") }
+            if !sure { throw CUError(other.map { "\"\(clip(nameOf($0), 40))\" lies over the place to click; nothing was pressed" } ?? "it keeps moving; nothing was pressed") }
+            let p = CGPoint(x: f.midX, y: f.midY)
+            if guarded { for b in try at(p) where !isIn(b, e) && !isIn(e, b) && (pointer || !apart(b, e)) { try askAbout(b) } }
+            return p
         }
     }
 
@@ -400,6 +426,7 @@ final class Act {
     // Every press goes past here right before it is made: a click each time it is repeated, and keys by what they would press
     // now. Where it cannot be known what a key presses, everything it could be counts.
 
+    private var unsure = false  // the field that was clicked last did not say that it has the caret
     private var guarded: Bool { session.host?.stopBefore != nil }
 
     /// Stops before a press that the program behind this agent wants a yes for, by all that one control is called now.
@@ -447,6 +474,26 @@ final class Act {
             node = attrElement(n, kAXParentAttribute)
         }
         return nil
+    }
+
+    /// The window a click at `p` is for. Two windows of one app can lie over each other, and the one on top there may be another
+    /// agent's, or the user's: something is clicked in the window it is in, and a bare spot is one in this agent's window.
+    private func ground(of t: Target, at p: CGPoint) -> AppWindow? {
+        let all = appWindows(pid).filter { $0.bounds.contains(p) }
+        if case .element(let e) = t { let id = windowID(e); return all.first { $0.id == id } ?? all.first }
+        guard let own = mem.window.map({ windowID($0) }), own != 0 else { return all.first }
+        let others = windowList(appElement(pid)).filter { attrString($0, kAXSubroleAttribute) == "AXStandardWindow" && !attrBool($0, kAXModalAttribute) }.map { windowID($0) }
+        return all.first { $0.id == own || !others.contains($0.id) }
+    }
+
+    /// In two windows, as far as can be told. A sheet is a window of its own.
+    private func apart(_ a: AXUIElement, _ b: AXUIElement) -> Bool { let x = windowID(a), y = windowID(b); return x != 0 && y != 0 && x != y }
+
+    private func menuNext() throws { try beforeMenu(); menuAsked = true }
+
+    private func press(_ t: Target, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) throws {
+        let p = try point(t)
+        clickAt(p, pid, ground(of: t, at: p), right: right, count: count, flags: flags)
     }
 
     private func top(at p: CGPoint) -> AXUIElement? {
@@ -508,6 +555,8 @@ final class Act {
         guard isReturn || key == "space" || commands && dialog else { return }
 
         let entries = try seen()
+        // Where the keys go is not known, so neither is what they would press.
+        if unsure { for x in entries where x.id != nil && x.role != "Text" { try ask([x.label]) } }
         // An open menu or drop-down takes the key first, for the item that is lit up in it.
         let items = entries.filter { $0.role == "MenuItem" }
         if !items.isEmpty, isReturn || key == "space" {
@@ -560,7 +609,7 @@ final class Act {
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
-        if step.isWait { leave() } else { try enter(key: step.needsKeyWindow) }
+        if !step.isWait { menuAsked = false; try enter(key: step.needsKeyWindow) } else if !holdsMenu() { leave() }
         var onText = false  // aimed at a text, which opens nothing
         nothingOpens = waited
         if case .click(_, _, _, _, let mods) = step, !mods.isDisjoint(with: [.maskCommand, .maskShift]) { nothingOpens = true }  // one more of the list that is there
@@ -608,9 +657,9 @@ final class Act {
                 if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(t, right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
                 if open() { mem.list = (e, names) }
             }
-        case .hover(let ref): hoverAt(try point(try resolve(ref)), pid)
+        case .hover(let ref): let t = try resolve(ref), p = try point(t); hoverAt(p, pid, ground(of: t, at: p))
         case .drag(let a, let b, let mods):
-            let start = try resolve(a), end = try resolve(b), from = try point(grip(start)), to = try point(grip(end))
+            let start = try resolve(a), end = try resolve(b), from = try point(grip(start), pointer: session.asked), to = try point(grip(end), pointer: session.asked)
             // Pressed and let go on the same button is a click, and what is dropped on something is given to it.
             try askBeforePressing(start, a); try askBeforePressing(end, b, dropping: true)
             var inText = false, thing: (e: AXUIElement, was: CGRect?, value: String)?
@@ -628,7 +677,7 @@ final class Act {
             if session.asked {
                 try dragPointer(from, to, pid, flags: mods)
                 if let thing, !settledFor(0.7, { moved(thing) }) { try dragPointer(from, to, pid, flags: mods) }  // nothing moved, so again is safe
-            } else { dragMouse(from, to, pid, flags: mods) }
+            } else { dragMouse(from, to, pid, ground(of: start, at: from), flags: mods) }
             syncEvents()
             // Models report a drag as done whatever they are shown, so one that moved nothing is a failure.
             let selected = !inText && words() != chosen && !words().isEmpty && !settledFor(0.4) { order() != before }
@@ -665,8 +714,8 @@ final class Act {
             try confirmCaret()
             noteOpener(combo)
             var greyed: [String: String] = [:]
-            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid)) { let sent = CACurrentMediaTime(); if !settledFor(1, { lastChange(pid) > sent }) { greyed[part] = item } } } }
-            for (key, item) in greyed { notes.append("\(key) is \"\(item)\" in the menu, which is greyed out, and nothing changed: it most likely did nothing") }
+            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid)) { let sent = CACurrentMediaTime(); greyed[part] = "\(item)\" in the menu, which is greyed out" + (settledFor(1, { lastChange(pid) > sent }) ? ": what changed may have another cause" : ", and nothing changed: it most likely did nothing") } } }
+            for (key, item) in greyed { notes.append("\(key) is \"\(item)") }
         case .replace(let ref, let find, let with, let all):
             let e = try holder(of: find, ref)
             workIn(e)
@@ -723,14 +772,16 @@ final class Act {
     /// Put the caret in a text field. Pressing one does not do that, so without this the next text lands in
     /// whichever field had the caret before.
     private func focusField(_ e: AXUIElement) throws {
+        unsure = false
         if same(focusedElement(pid), e) { return }
         _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue)
         if holdsFocus(e) { return }
         let was = focusedElement(pid)
-        clickAt(try point(.element(e)), pid)
+        try press(.element(e))
         syncEvents()
         if holdsFocus(e) { return }
         try confirmMoved(to: .element(e), from: was)
+        unsure = true
         notes.append("could not confirm the caret moved to this field: check the text below")
     }
 
@@ -742,6 +793,7 @@ final class Act {
             case .point(let p): return !there.contains(p)
             case .element(let e):
                 if same(e, f) { return false }
+                if apart(e, f) { return true }  // a sheet lies over its document, and is not part of it
                 guard let place = frame(e) else { return true }
                 return !place.contains(CGPoint(x: there.midX, y: there.midY)) && !there.contains(CGPoint(x: place.midX, y: place.midY))
             }
@@ -764,19 +816,19 @@ final class Act {
     }
 
     private func click(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
-        guard case .element(let e) = target else { if right { try beforeMenu() }; return clickAt(try point(target), pid, right: right, count: count, flags: mods) }
+        guard case .element(let e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
         if right {
-            try beforeMenu()
+            try menuNext()
             if mods.isEmpty, actions(e).contains(kAXShowMenuAction), perform(e, kAXShowMenuAction) { return }
-            return clickAt(try point(target), pid, right: true, flags: mods)
+            return try press(target, right: true, flags: mods)
         }
         if count > 1 {
             // Opening is what a double click on a file or row means; do it directly where the app offers it.
             // A folder that opens in its own window is gone before it can say that it opened.
             if mods.isEmpty, actions(e).contains("AXOpen"), perform(e, "AXOpen") || frame(e) == nil { return }
-            return clickAt(try point(target), pid, count: count, flags: mods)
+            return try press(target, count: count, flags: mods)
         }
-        if !mods.isEmpty { if mods == .maskShift || mods == .maskCommand, chooseToo(e, upTo: mods == .maskShift) { return }; return clickAt(try point(target), pid, flags: mods) }
+        if !mods.isEmpty { if mods == .maskShift || mods == .maskCommand, chooseToo(e, upTo: mods == .maskShift) { return }; return try press(target, flags: mods) }
         // Save, Next, OK... often enable a moment after the field before them is filled in.
         let enabled = { (attr(e, kAXEnabledAttribute) as? Bool) != false }
         let waited = !enabled()
@@ -808,7 +860,7 @@ final class Act {
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
         if roleOf(e) == "Row" {
             // To choose a row says nothing to an app that does something when one is clicked. In front it gets the click.
-            if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
+            if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid, ground(of: target, at: p)); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
             if setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         }
         menuPressed = roleOf(e) == "MenuItem"
@@ -820,9 +872,9 @@ final class Act {
             if !settledFor(0.6, { !there() }) { notes.append("\"\(nameOf(e))\" was pressed, and its window is still open") }
             return
         }
-        if ["PopUpButton", "MenuButton"].contains(roleOf(e)) { try beforeMenu() }
+        if ["PopUpButton", "MenuButton"].contains(roleOf(e)) { try menuNext() }
         if perform(e, kAXPressAction) || selectRow(e) { return }
-        clickAt(try point(target), pid)
+        try press(target)
     }
 
     private func isIn(_ e: AXUIElement, _ outer: AXUIElement) -> Bool {
@@ -1170,7 +1222,8 @@ final class Act {
         var aim = want
         for _ in 0..<4 {
             let start = read()
-            clickAt(spot(min(hi, max(lo, aim))), pid)
+            let p = spot(min(hi, max(lo, aim)))
+            clickAt(p, pid, ground(of: .element(e), at: p))
             syncEvents()
             guard settled({ read() != start }) else { break }
             if abs(read() - want) <= near * 2 { return }
@@ -1184,7 +1237,7 @@ final class Act {
         if text(attr(e, kAXValueAttribute)).lowercased() == title.lowercased() { return }
         if title.hasPrefix("/") || title.hasPrefix("~"), inSheet(e) { return try goToFolder((title as NSString).expandingTildeInPath) }
         if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
-        try beforeMenu()
+        try menuNext()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }
         let opened = perform(e, kAXPressAction) || perform(e, kAXShowMenuAction)
@@ -1195,7 +1248,7 @@ final class Act {
         var items: [AXUIElement] = [], titles: [String] = [], since = CACurrentMediaTime()
         let q = title.lowercased()
         func wanted() -> Int? { let low = titles.map { $0.lowercased() }; return low.firstIndex(of: q) ?? low.firstIndex { $0.hasPrefix(q) } ?? low.firstIndex { $0.contains(q) } }
-        _ = settledFor(1.2) {
+        func listed() -> Bool { settledFor(1.2) {
             for list in [menu().map { attrList($0, kAXChildrenAttribute) } ?? [], attrList(e, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" }] {
                 let names = list.map(nameOf)
                 guard names.contains(where: { !$0.isEmpty }) else { continue }
@@ -1204,7 +1257,9 @@ final class Act {
                 return wanted() != nil || CACurrentMediaTime() - since > 0.3
             }
             return false
-        }
+        } }
+        // Whatever else happens on the screen can close a menu that has just opened. Opening it once more does no harm.
+        if !listed(), items.isEmpty, menu() == nil, perform(e, kAXPressAction) { since = CACurrentMediaTime(); _ = listed() }
         guard let i = wanted() else {
             if let m = menu() { _ = perform(m, kAXCancelAction) }
             if items.isEmpty { try ask([title]); if setAttr(e, kAXValueAttribute, title as CFString), settledFor(0.5, { text(attr(e, kAXValueAttribute)).lowercased() == q }) { return } }
@@ -1396,7 +1451,7 @@ final class Act {
         let t: Target
         if let ref { t = try resolve(ref) } else { t = .element(try frontWindow()) }
         switch move {
-        case .by(let dx, let dy): scrollAt(try point(t), pid, dx: dx, dy: dy)
+        case .by(let dx, let dy): let p = try point(t); scrollAt(p, pid, ground(of: t, at: p), dx: dx, dy: dy)
         case .to(let fraction):
             guard case .element(var e) = t else { throw CUError("scroll to needs an element") }
             for _ in 0..<12 {
@@ -1408,7 +1463,7 @@ final class Act {
                 e = up
             }
             let p = try point(t)
-            for _ in 0..<12 { scrollAt(p, pid, dx: 0, dy: fraction < 0.5 ? 100 : -100) }
+            for _ in 0..<12 { scrollAt(p, pid, ground(of: t, at: p), dx: 0, dy: fraction < 0.5 ? 100 : -100) }
         }
     }
 
@@ -1479,7 +1534,7 @@ final class Act {
             if gone, hits.isEmpty, known?.role == "Row", case .element(let e)? = known?.target, attr(e, kAXRoleAttribute) != nil { Thread.sleep(forTimeInterval: 0.05); continue }
             // An app that is too busy to answer shows nothing, which does not mean that it is gone.
             if gone != hits.isEmpty || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
-                guard let old = hits.first, hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
+                guard let old = hits.first, !hits.contains(where: { menuAsked && $0.role == "MenuItem" }), hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
                 if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
             }
             let seen = CACurrentMediaTime()

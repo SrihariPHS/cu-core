@@ -4,7 +4,7 @@ menus. Nothing here may be fixed for one app: what fails is missing for all of t
 
     CU_SOCK=~/.cu/dev.sock python3 tests/strange.py [documents|homemade|lists|web]
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, time
+import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); D = tempfile.mkdtemp(prefix="cu-strange-"); PORT = "8918"
 s = socket.socket(socket.AF_UNIX); s.connect(os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))); f = s.makefile("rw"); n = failed = 0
@@ -20,7 +20,7 @@ def front(): return subprocess.run(["lsappinfo", "info", "-only", "name", subpro
 class App:
     def __init__(self, kind, **env):
         self.log_at = f"{D}/{kind}.json"
-        self.p = subprocess.Popen([ROOT + "/build/CuStrange.app/Contents/MacOS/CuStrange"], env={**os.environ, "CU_STRANGE": kind, "CU_FIXTURE_LOG": self.log_at, **env}, stderr=subprocess.DEVNULL)
+        self.p = subprocess.Popen([ROOT + "/build/CuStrange.app/Contents/MacOS/CuStrange", "-ApplePersistenceIgnoreState", "YES"], env={**os.environ, "CU_STRANGE": kind, "CU_FIXTURE_LOG": self.log_at, **env}, stderr=subprocess.DEVNULL)
         time.sleep(1.2); subprocess.run(["open", "-a", "Finder"]); time.sleep(0.6); self.id = str(self.p.pid)
     def act(self, *steps, **k): return tool("act", app=self.id, steps=list(steps), **k)
     def state(self, **k): return tool("state", app=self.id, **k)[0]
@@ -39,13 +39,20 @@ def closing(kind, throw):
                 lost = 0
                 for i in range(3):
                     before = a.log("closed") or 0; o = a.act({"key": "cmd+n"}, *write(i), step); time.sleep(0.2)
-                    asked = "# sheet" in a.state() or "dialog" in a.state(); lost += not asked or (a.log("closed") or 0) != before
-                    if asked: a.act({"click": throw}, {"wait": 150})
+                    asked = "# sheet" in a.state(); lost += not asked or (a.log("closed") or 0) != before
+                    if asked: o2 = a.act({"click": throw}, {"wait": 150}); lost += o2[1]
                 check(lost == 0, f"{kind}: {way} text, closed with {by}, is asked about", (lost, "of 3 lost", o))
         if kind == "documents":
             o = a.act({"key": "cmd+n"}, {"type": "kept text"}, {"key": "cmd+s"}, {"set": "Save As:", "value": D + "/kept"}, {"click": "Save"}); time.sleep(0.5)
             got = [open(D + "/" + x).read() for x in os.listdir(D) if x.startswith("kept")]; check(got == ["kept text"], f"{kind}: saved into a folder in one batch ({o[2]:.0f} ms)", (o, got))
             o = a.act({"type": " and more"}, {"key": "cmd+s"}, {"wait": 300}); got = [open(D + "/" + x).read() for x in os.listdir(D) if x.startswith("kept")]; check(got and "and more" in got[0], f"{kind}: saved again", (o, got))
+            a.act({"key": "cmd+n"}, {"type": "body"}); id = re.search(r"(e\d+) TextArea", a.state())[1]; a.act({"key": "cmd+w"}, {"wait_for": "Save As:"}); o = a.act({"click": id}, {"type": "stray"}); s = a.state()
+            check(o[1] and "nothing was" in o[0] and "Save As:" in s and "stray" not in s, f"{kind}: with a dialog over the text, what is meant for the text does not end up in the dialog", (o, s)); a.act({"click": throw}, {"wait": 150})
+            late = []
+            for i in range(6):  # their questions stay open, and the menus are greyed out while nobody has the keys
+                a.act({"key": "cmd+n"}, {"type": f"note {i}"}); time.sleep(i % 3 * 0.45); o = a.act({"menu": "Ablage > Fenster zumachen"})
+                if o[1] or "# sheet" not in o[0]: late.append(o)
+            check(not late, f"{kind}: closed by the menu after a pause, with more and more questions open", late)
             o = a.act({"key": "cmd+n"}, {"type": "unsaved"}, {"quit": True}); time.sleep(0.5); check(a.p.poll() is None, f"{kind}: quitting asks too", o)
         check("Finder" in front(), f"{kind}: Finder stayed in front", front())
     finally: a.end()
@@ -96,7 +103,7 @@ def web():
         check("Finder" in front(), "web: Finder stayed in front", front())
     finally: a.end(); server.terminate()
 
-parts = {"documents": lambda: closing("documents", "Don’t Save"), "homemade": lambda: closing("homemade", "Wegwerfen"), "lists": lists, "web": web}
+parts = {"documents": lambda: closing("documents", "Delete"), "homemade": lambda: closing("homemade", "Wegwerfen"), "lists": lists, "web": web}
 try:
     for p in sys.argv[1:] or parts: parts[p]()
 finally: shutil.rmtree(D, ignore_errors=True)

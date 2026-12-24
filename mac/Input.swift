@@ -254,8 +254,7 @@ func beforeMenu() throws {
     if !typingPause(within: 8, sure: 3) { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
 }
 
-func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) {
-    let window = windowAt(p, pid)
+func clickAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) {
     mouse(.mouseMoved, p, pid, window)
     for n in 1...max(1, count) {
         mouse(right ? .rightMouseDown : .leftMouseDown, p, pid, window, button: right ? .right : .left, clicks: n, flags: flags)
@@ -263,11 +262,10 @@ func clickAt(_ p: CGPoint, _ pid: pid_t, right: Bool = false, count: Int = 1, fl
     }
 }
 
-func hoverAt(_ p: CGPoint, _ pid: pid_t) { mouse(.mouseMoved, p, pid, windowAt(p, pid)) }
+func hoverAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?) { mouse(.mouseMoved, p, pid, window) }
 
 /// Press, move in small steps, release. Apps start a drag only after real movement, and drop targets need time to react.
-func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = []) {
-    let window = windowAt(a, pid)
+func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, _ window: AppWindow?, flags: CGEventFlags = []) {
     mouse(.mouseMoved, a, pid, window)
     mouse(.leftMouseDown, a, pid, window, clicks: 1, flags: flags)
     Thread.sleep(forTimeInterval: 0.04)
@@ -334,7 +332,7 @@ func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags =
     if let home { CGWarpMouseCursorPosition(home); CGAssociateMouseAndMouseCursorPosition(1) }
 }
 
-func scrollAt(_ p: CGPoint, _ pid: pid_t, dx: Int32, dy: Int32) {
+func scrollAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?, dx: Int32, dy: Int32) {
     let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
-    postMouse(e, p, pid, windowAt(p, pid))
+    postMouse(e, p, pid, window)
 }

@@ -256,7 +256,7 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
         if let top = says(0), let end = says(items.count - 1) {
             let falling = top.localizedStandardCompare(end) == .orderedDescending
             var low = 0, high = items.count - 1
-            while low < high, CACurrentMediaTime() - began < 0.4, let s = says((low + high) / 2) {
+            while low < high, CACurrentMediaTime() - began < max(0.4, limit * 0.3), let s = says((low + high) / 2) {
                 if s.localizedStandardCompare(q) == (falling ? .orderedDescending : .orderedAscending) { low = (low + high) / 2 + 1 } else { high = (low + high) / 2 }
             }
             for i in [low, low + 1, low - 1] where items.indices.contains(i) {

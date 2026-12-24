@@ -57,6 +57,8 @@ o = act({"click": "Load Data"}, {"wait_for": "Loaded"}); check(not o[1] and "Loa
 o = act({"click": "Open Sheet"}, {"set": "Sheet field", "value": "hi"}, {"click": "Confirm Sheet"}, {"wait_gone": "Confirm Sheet"})
 check(log()["status"] == "Confirmed hi", f"one batch opens a sheet, fills it and confirms ({o[2]:.0f} ms)", o)
 o = act({"right_click": "Context Area"}, {"click": "Archive"}); check(log()["status"] == "Archived", "context menu", o)
+o = act({"right_click": "Context Area"}, {"wait_for": "Duplicate", "timeout": 2}, {"wait": 700}, {"click": "Duplicate"}); check(not o[1] and log()["status"] == "Duplicated", f"a menu stays open while something in it is waited for ({o[2]:.0f} ms)", o)
+act({"right_click": "Context Area"}, {"click": "Archive"})
 o = act({"double_click": "Item 5"}); d = log(); check(d["row"] == 5 and d["rowDouble"] == 5, "double-click a table row", (o, d["row"]))
 o = act({"click": "Item 3"}, {"click": "Item 6", "mods": "shift"}, {"click": "Item 8", "mods": "cmd"}, {"click": "Item 4", "mods": "cmd"}); check(log()["rows"] == [3, 5, 6, 8], f"choose several rows in one batch ({o[2]:.0f} ms)", (o, log()["rows"]))
 o = act({"click": "Item 5"}); check(log()["rows"] == [5], "a plain click chooses only that row again", (o, log()["rows"]))

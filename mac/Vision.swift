@@ -54,9 +54,6 @@ func windowInfo(_ pid: pid_t) -> AppWindow? {
     return mine.first { $0.id == focused } ?? mine.first { $0.bounds.height > 40 } ?? mine.first
 }
 
-/// The app's on-screen window containing a point (for routing background clicks).
-func windowAt(_ point: CGPoint, _ pid: pid_t) -> AppWindow? { appWindows(pid).first { $0.bounds.contains(point) } }
-
 typealias CreateImageFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
 /// In-process capture (~10 ms). Hidden from recent SDKs but still exported; `screencapture` is the fallback.
 let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CreateImageFn.self) }

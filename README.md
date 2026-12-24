@@ -50,7 +50,9 @@ claude mcp add cu -- ~/.local/bin/cu mcp
 ```
 
 To type `cu` yourself, put `~/.local/bin` on your `PATH`. The first call starts CuCore. macOS asks for **Accessibility** (to read and press) and **Screen Recording** (for pictures and
-the words in them; the rest works without). Both belong to CuCore itself, not to each terminal or agent.
+the words in them; the rest works without). Both belong to CuCore itself, not to each terminal or agent. So every program that
+runs as you can ask CuCore to press and read, without a permission of its own; no other user of the computer can. To switch that
+off, quit CuCore and take its Accessibility permission away.
 
 Coming from 2.0: restart your agents after installing, because the old `cu` they still run does not find the new CuCore by itself.
 The answers read differently too, so a program that takes them apart has to be adapted; see [Inside your own app](#inside-your-own-app).
