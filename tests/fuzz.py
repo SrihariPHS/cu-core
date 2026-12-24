@@ -85,6 +85,7 @@ def until(ok, seconds):
 
 def person():
     """How often the user's window lost the front, and what is written in it."""
+    if mac: return mac.away, " ".join(mac.who)
     for _ in range(40):
         try: u = json.load(open(os.environ["CU_USER_LOG"], encoding="utf-8")); return u.get("lost", 0), u.get("name") or u.get("text") or ""
         except (ValueError, OSError): time.sleep(0.02)
@@ -93,7 +94,10 @@ def person():
 spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-a = Agent(); app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = None
+a = Agent(); app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = None
+if sys.platform == "darwin":  # the user is in Finder, and it is looked at every 20 ms whether they still are
+    sys.path.insert(0, here); from front import Front
+    until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1); mac = Front(); mac.__enter__(); o.user = "Finder"; front = person()
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
     spec = page(seed); r = random.Random(seed * 7919)
