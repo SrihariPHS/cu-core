@@ -18,6 +18,8 @@ pub fn tidy<E>(n: &mut Node<E>) {
         let (label, value) = (n.label.clone(), n.value.clone());
         prune(&mut n.children, &label, &value);
     }
+    // What is written in a box is its value, and not once more a text beside it.
+    if crate::screen::is_text(n.role) { n.children.retain(|c| c.role != "Text"); }
     // Text wrapped in a paragraph is one text.
     if n.role == "Text" && n.children.iter().all(|c| c.role == "Text") && !n.label.is_empty() { n.children.clear(); }
 }

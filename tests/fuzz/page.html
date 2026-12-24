@@ -7,7 +7,7 @@
 let spec,state={},n=0,open={},focusAt=null;const $=q=>document.querySelector(q),el=(t,a={},...k)=>{const e=document.createElement(t);for(const x in a)if(x.startsWith('on'))e.addEventListener(x.slice(2),a[x]);else if(a[x]===true)e.setAttribute(x,'');else if(a[x]!=null&&a[x]!==false)e.setAttribute(x,a[x]);e.append(...k);return e};
 const send=()=>fetch('/log',{method:'POST',body:JSON.stringify({n:++n,seed:spec.seed,state,open})});
 // Slow, but in order: a page that lets an old answer overtake a new one is wrong by itself.
-const last={},wait=c=>{if(spec.mood!=='slow')return 0;const t=performance.now();last[c.id]=Math.max(t+120+Math.random()*500,last[c.id]||0);return last[c.id]-t};
+const last={},wait=c=>{if(spec.mood!=='slow')return 0;const t=performance.now();last[c.id]=Math.max(t+120+Math.random()*500,(last[c.id]||0)+3);return last[c.id]-t};
 function commit(c,v,redraw=true){const go=()=>{state[c.id]=typeof v==='function'?v(state[c.id]):v;send();if(!redraw)return; // nobody can write in a box that is made anew under every letter
   if(spec.mood==='redraw')draw();else if(c.kind!=='text'&&c.kind!=='area')paint(c)};const w=wait(c);w?setTimeout(go,w):go()}
 function named(c,input){ // the ways pages say what a box is called
