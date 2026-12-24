@@ -261,6 +261,15 @@ impl Guard {
 }
 impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
 
+/// The app whose window the real mouse would touch at this place, if it is not `ours`.
+fn covered(ours: HWND, at: Point) -> Option<String> {
+    let hit = unsafe { GetAncestor(WindowFromPoint(POINT { x: at.x.round() as i32, y: at.y.round() as i32 }), GA_ROOT) };
+    let pid = app_pid(hit);
+    if hit.is_invalid() || hit == ours || pid == app_pid(ours) { return None; }
+    let path = program(pid);
+    Some(described(&path).unwrap_or_else(|| stem(&path))).filter(|n| !n.is_empty()).or(Some("another window".into()))
+}
+
 fn to_front(h: HWND) -> bool {
     unsafe {
         if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
@@ -607,7 +616,9 @@ impl Platform for Windows {
             let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
             ShellExecuteExW(&mut i).is_ok()
         };
-        let args = document.map(|d| format!("\"{}\"", d.replace('"', ""))).unwrap_or_default();
+        // A file "opened" in File Explorer is shown in its folder: Explorer would hand it to the app it belongs to.
+        let show = if stem(name).eq_ignore_ascii_case("explorer") && document.is_some_and(|d| std::path::Path::new(d).is_file()) { "/select," } else { "" };
+        let args = document.map(|d| format!("{show}\"{}\"", d.replace('"', ""))).unwrap_or_default();
         if start(name, &args) { return Ok(()); }
         // Its name in the Start menu.
         let hit = start_menu().into_iter().filter_map(|(n, id)| { let (n, q) = (n.to_lowercase(), name.to_lowercase()); let rank = if n == q { 0 } else if n.starts_with(&q) { 1 } else if n.contains(&q) { 2 } else { return None }; Some((rank, n.len(), id)) }).min();
@@ -881,7 +892,9 @@ impl Platform for Windows {
             let mut all = self.options(&x);
             for p in self.windows(&app)?.iter().filter(|p| p.popup) { if let Some(e) = self.element(window_of(p.key)).and_then(|e| e.e) { all.extend(self.options(&e)); } }
             if let Some(i) = all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q))) {
-                let done = self.select(&all[i].0) || self.press(&all[i].0)?;
+                // A page is told of the choice when the option is pressed, and not when it is only marked as the chosen one.
+                let web = matches!(&*el.framework(), "Chrome" | "Gecko");
+                let done = web && act_on(&all[i].0) || self.select(&all[i].0) || self.press(&all[i].0)?;
                 if let Some(p) = &list { unsafe { let _ = p.Collapse(); } }
                 if done { return Ok(()); }
                 let at = self.rect(&all[i].0).ok_or("the option has no place on screen")?.center();
@@ -923,7 +936,12 @@ impl Platform for Windows {
     fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> {
         let top = window_of(w.key);
         self.focus.remove(&app_pid(top));
-        if self.real(w) { return with_real_keys(mods, || self.real_mouse(at, what)); }
+        if self.real(w) {
+            // The real mouse touches whatever lies on top there.
+            let ends = if let Mouse::Drag { to } = &what { vec![at, *to] } else { vec![at] };
+            for p in ends { if let Some(who) = covered(top, p) { return Err(format!("{who} covers that place; nothing was pressed")); } }
+            return with_real_keys(mods, || self.real_mouse(at, what));
+        }
         let (h, p) = self.under(top, at);
         let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
         let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
@@ -1153,6 +1171,9 @@ fn recognize(p: &Picture) -> windows::core::Result<Vec<(String, Rect)>> {
     }
     Ok(out)
 }
+
+/// What a click on it does, as the element says itself.
+fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
 
 /// Every app in the Start menu: its name, and what starts it.
 fn start_menu() -> Vec<(String, String)> {

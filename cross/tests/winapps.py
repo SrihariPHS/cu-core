@@ -3,11 +3,18 @@
     py tests/winapps.py win_app.exe [wpf|web|notepad|calc ...]        (win_app.exe: see win_app.c; CU = path of cu.exe)"""
 import json, os, shutil, subprocess, sys, tempfile, threading, time
 import client
-from client import Agent, check
+from client import Agent, check as judge
 here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp(); USER = os.path.join(d, "user.json"); WPF = os.path.join(d, "wpf.json"); WEB = os.path.join(d, "web.json")
 os.environ.update(CU_USER_LOG=USER, CU_WPF_LOG=WPF, CU_APP_LOG=os.path.join(d, "app.json"))
-threading.Timer(280, lambda: (print("FAIL took too long", flush=True), os._exit(1))).start()
 which = sys.argv[2:] or ["wpf", "web", "notepad", "calc"]; started = []
+def end(code): [subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True) for p in started]; subprocess.run(["taskkill", "/F", "/IM", "notepad.exe"], capture_output=True); os._exit(code)
+threading.Timer(150, lambda: (print("FAIL took too long", flush=True), end(1))).start()
+def who():
+    """The window in front, asked of Windows itself."""
+    import ctypes; u = ctypes.windll.user32; u.GetForegroundWindow.restype = ctypes.c_void_p; h = u.GetForegroundWindow(); t, c, p = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(200), ctypes.c_ulong()
+    u.GetWindowTextW(ctypes.c_void_p(h), t, 200); u.GetClassNameW(ctypes.c_void_p(h), c, 200); u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(p)); return f"{h} {t.value!r} {c.value!r} pid {p.value}"
+def picture(name):
+    import base64; r = a.ask("tools/call", name="screenshot", arguments={}); [open(name + ".jpg", "wb").write(base64.b64decode(c["data"])) for c in r["content"] if c.get("type") == "image"]
 exe = os.path.join(d, "person.exe"); shutil.copy(sys.argv[1], exe); started.append(subprocess.Popen([exe, "user"])); time.sleep(2)
 def read(path):
     time.sleep(0.3)
@@ -16,11 +23,17 @@ def read(path):
         except (ValueError, OSError): time.sleep(0.1)
     return {}
 a = Agent(); lost = lambda: read(USER).get("lost", 0)
+def check(ok, what, *more):
+    """Says also in which step the user's window lost the front."""
+    global step; judge(ok, what, *more); n = lost()
+    if n != step: print(f"     the user's window lost the front {n - step}x here", flush=True); step = n
+print("in front:", who(), flush=True); picture("start"); step = lost()
 def in_front(what, most):
     """The user's window is in front again; `most`: how often an app may have been there for a blink."""
     global seen
     time.sleep(0.4); n = lost(); check("[person] front" in a.tool("apps")[0] and n - seen <= most and not read(USER)["name"], f"{what}: the user's window is in front ({n - seen}x away)", (read(USER), a.tool("apps")[0])); seen = n
 seen = lost()
+if "[person] front" not in a.tool("apps")[0]: a.act("person", {"focus": True}); print("after focus:", who(), flush=True)
 def until(app, text, seconds=30):
     end = time.time() + seconds; o = ("", True, 0)
     while time.time() < end:
@@ -30,9 +43,10 @@ def until(app, text, seconds=30):
     return o
 
 if "wpf" in which:
+    SHOP = "WPF shop"
     started.append(subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-WindowStyle", "Hidden", "-File", os.path.join(here, "wpf_app.ps1")]))
-    act = lambda *s, **k: a.act("WPF shop", *s, **k); log = lambda: read(WPF)
-    o = until("WPF shop", "Save order"); print(o[0][:2500]); in_front("WPF window opened", 2)
+    act = lambda *s, **k: a.act(SHOP, *s, **k); log = lambda: read(WPF)
+    o = until(SHOP, "Save order"); print(o[0][:2500]); in_front("WPF window opened", 2)
     check('TextField "Name"' in o[0] and 'CheckBox "Gift wrap"' in o[0] and 'Row' in o[0], f"WPF controls read ({o[2]:.0f} ms)", o)
     o = act({"set": "Name", "value": "Grace Höpper"}, {"click": "Notes"}, {"type": "first line\nsecond line"}); l = log(); check(l["name"] == "Grace Höpper" and l["notes"].replace("\r", "") == "first line\nsecond line", f"set and type into fields ({o[2]:.0f} ms)", (o, l))
     o = act({"replace": "Notes", "find": "second", "with": "last"}); check(log()["notes"].replace("\r", "") == "first line\nlast line", "edit part of a text", (o, log()))
@@ -45,11 +59,12 @@ if "wpf" in which:
     o = act({"click": "Order 400"}); check(log()["order"] == "Order 400", f"choose a row far out of view ({o[2]:.0f} ms)", (o, log()))
     o = act({"menu": "File > Mark"}); check(log()["marked"] == 1, f"menu command ({o[2]:.0f} ms)", (o, log()))
     o = act({"menu": "File > Ask..."}, {"wait_for": "Really?"}, {"click": "Yes"}, {"wait_gone": "Really?"}); check(log()["asked"] == "Yes", f"a question answered ({o[2]:.0f} ms)", (o, log()))
+    o = act({"menu": "File > Ask..."}, {"wait_for": "Something else"}); check(o[1] and "asks something first" in o[0] and "Really?" in o[0] and o[2] < 4000, f"a wait that a question holds up says so ({o[2]:.0f} ms)", o); act({"click": "No"})
     o = act({"click": "Load price"}, {"wait_for": "Price is"}); check("Price is $37" in o[0], f"wait for a slow result ({o[2]:.0f} ms)", o)
     o = act({"click": "Name"}, {"key": "end"}, {"type": "!"}, {"key": "backspace"}, {"key": "backspace"}); check(log()["name"] == "Grace Höppe", "single keys", (o, log()["name"]))
     o = act({"click": "Save order"}); check(log()["saved"] == 1, "button", (o, log()))
     in_front("working in WPF", 2)
-    b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act("WPF shop", *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
+    b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act(SHOP, *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
     [t.start() for t in ts]; [t.join() for t in ts]; l = log(); check(l["name"] == "a4" and l["notes"] == "b4", "two agents in one app take turns", (two, l)); b.close()
 
 if "web" in which:
@@ -74,7 +89,8 @@ if "notepad" in which:
     o = a.tool("open", app="notepad", file=p); o = until("notepad", "Monday"); print(o[0][:1500]); check("Monday" in o[0], f"a file opened in Notepad ({o[2]:.0f} ms)", o); in_front("Notepad opened", 3)
     o = a.act("notepad", {"replace": "Text", "find": "Monday", "with": "Friday"}) if "Text" in o[0] else o
     q = a.act("notepad", {"key": "ctrl+end"}, {"type": "Yours, Bob"}, {"key": "ctrl+s"}); time.sleep(1); t = open(p, encoding="utf-8").read().replace("\r", ""); check("Friday" in t and t.endswith("Yours, Bob"), f"edited, written on and saved ({o[2] + q[2]:.0f} ms)", (o, q, t))
-    in_front("working in Notepad", 2); o = a.act("notepad", {"quit": True}); print(o[0][:300])
+    in_front("working in Notepad", 2); o = a.tool("open", app="explorer", file=p); time.sleep(1); print(o[0][:700]); o = a.tool("state", app="explorer"); check(any("letter to Ann" in l and "*selected" in l for l in o[0].splitlines()), "a file shown in File Explorer, and chosen", o); in_front("File Explorer opened", 3)
+    q = a.act("explorer", {"set": "letter to Ann", "value": "letter to Bob.txt"}); check(os.path.exists(os.path.join(d, "letter to Bob.txt")), f"and renamed there ({q[2]:.0f} ms)", q); o = a.act("notepad", {"quit": True}); print(o[0][:300])
 
 if "calc" in which:
     o = a.tool("open", app="calc"); o = until("Calculator", "Five", 15); print(o[0][:900])
@@ -82,4 +98,4 @@ if "calc" in which:
     else:
         in_front("Calculator opened", 3)
         o = a.act("Calculator", {"click": "Seven"}, {"click": "Multiply by"}, {"click": "Six"}, {"click": "Equals"}); check("42" in o[0], f"a sum in Calculator ({o[2]:.0f} ms)", o); in_front("working in Calculator", 1)
-a.close(); [p.kill() for p in started]; print("all passed" if not client.failed else f"{client.failed} failed", flush=True); os._exit(client.failed > 0)
+picture("end-" + which[0]); print("all passed" if not client.failed else f"{client.failed} failed", flush=True); end(client.failed > 0)

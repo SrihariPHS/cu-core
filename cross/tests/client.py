@@ -7,7 +7,7 @@ CU = os.environ.get("CU", "cu")
 
 class Agent:
     def __init__(self):
-        self.p = subprocess.Popen([CU, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, env={**os.environ, "CU_TRACE": os.environ.get("CU_TRACE", "")} if "CU_TRACE" in os.environ else None)
+        self.p = subprocess.Popen([CU, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1, env={**os.environ, "CU_TRACE": os.environ.get("CU_TRACE", "")} if "CU_TRACE" in os.environ else None)
         self.n = 0; self.ask("initialize", protocolVersion="2025-06-18", clientInfo={"name": "test"})
     def send(self, method, **params):
         self.n += 1; self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n"); self.p.stdin.flush()
