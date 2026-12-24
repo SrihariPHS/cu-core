@@ -36,12 +36,16 @@ def closing(kind, throw):
         ends = {"a shortcut": {"key": "cmd+w"}, "the menu": {"menu": "Ablage > Fenster zumachen"}, "its button": {"click": "close window"}}
         for by, step in ends.items():
             for way, write in ways.items():
-                lost = 0
+                lost, how = 0, []
                 for i in range(3):
                     before = a.log("closed") or 0; o = a.act({"key": "cmd+n"}, *write(i), step); time.sleep(0.2)
-                    asked = "# sheet" in a.state(); lost += not asked or (a.log("closed") or 0) != before
-                    if asked: o2 = a.act({"click": throw}, {"wait": 150}); lost += o2[1]
-                check(lost == 0, f"{kind}: {way} text, closed with {by}, is asked about", (lost, "of 3 lost", o))
+                    asked = "# sheet" in a.state(); now = a.log("closed") or 0
+                    if not asked or now != before: lost += 1; how.append((i, "asked" if asked else "not asked", before, now, o[0][:300], a.state()[:300]))
+                    # Closed only now, and known to be before the next one starts: a busy Mac can take a while.
+                    if asked:
+                        o2 = a.act({"click": throw}, {"wait_gone": throw}); lost += o2[1]; end = time.time() + 3
+                        while (a.log("closed") or 0) == now and time.time() < end: time.sleep(0.05)
+                check(lost == 0, f"{kind}: {way} text, closed with {by}, is asked about", (lost, "of 3 lost", how, o))
         if kind == "documents":
             o = a.act({"key": "cmd+n"}, {"type": "kept text"}, {"key": "cmd+s"}, {"set": "Save As:", "value": D + "/kept"}, {"click": "Save"}); time.sleep(0.5)
             got = [open(D + "/" + x).read() for x in os.listdir(D) if x.startswith("kept")]; check(got == ["kept text"], f"{kind}: saved into a folder in one batch ({o[2]:.0f} ms)", (o, got))
@@ -99,6 +103,10 @@ def web():
         step("replace in a text box", "comments", "blue and blue", {"set": "Comments", "value": "red and red"}, {"replace": "Comments", "find": "red", "with": "blue", "all": True})
         step("typed over, with emoji", "name", "Zoë 🎉", {"click": "Name"}, {"key": "cmd+a"}, {"type": "Zoë 🎉"})
         step("one of 700 buttons side by side", "seat", 640, {"click": "Seat 640"})
+        # This page saves a box when it is left, and nothing here leaves it.
+        step("a box in a table of the page, known by row and column, and saved", "bill", "2=31", {"set": "Water, February", "value": "31"})
+        step("and one that is typed into", "bill", "3=44", {"set": "Water, March", "value": ""}, {"type": "44", "into": "Water, March"})
+        step("a button the page draws anew at every press", "candles", 3, *[{"click": "Add a candle"}] * 3)
         step("wait for a slow answer, then send", "submitted", True, {"click": "Load price"}, {"wait_for": "Price is"}, {"click": "Place order"}, {"wait_for": "Order placed"})
         check("Finder" in front(), "web: Finder stayed in front", front())
     finally: a.end(); server.terminate()
