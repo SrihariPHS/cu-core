@@ -237,6 +237,7 @@ impl Guard {
                         let pid = app_pid(now);
                         let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
                         let user = HWND(s.user as *mut _);
+                        if std::env::var_os("CU_TRACE").is_some() { eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
                             if Turn::take("front", 0).is_some() { to_front(user); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
@@ -350,6 +351,8 @@ impl Windows {
             let uia: IUIAutomation = e(CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)), "UI Automation is not available")?;
             // An app that hangs must not hang us.
             if let Ok(a) = uia.cast::<IUIAutomation2>() { let _ = a.SetConnectionTimeout(2000); let _ = a.SetTransactionTimeout(3000); }
+            // Left on, every press and every value set also gives that control the focus, and its window the front.
+            if let Ok(a) = uia.cast::<IUIAutomation2>() { let _ = a.SetAutoSetFocus(false); }
             let control = || uia.CreatePropertyCondition(UIA_IsControlElementPropertyId, &VARIANT::from(true));
             let ask = || -> windows::core::Result<IUIAutomationCacheRequest> { let r = uia.CreateCacheRequest()?; for p in PROPERTIES { let _ = r.AddProperty(p); } Ok(r) };
             let request = |everything: bool| -> windows::core::Result<IUIAutomationCacheRequest> {
@@ -387,6 +390,33 @@ impl Windows {
         let end = Instant::now() + Duration::from_millis(400);
         while said(h) != text { if Instant::now() > end { return Some(Err(format!("typed, but it reads \"{}\"", said(h)))); } std::thread::sleep(Duration::from_millis(10)); }
         Some(Ok(()))
+    }
+
+    /// A drop-down of a page. Its list would open as a window of its own, which closes when it is not in front; closed and with the
+    /// keyboard, it takes the option whose name is typed. False if it did not.
+    fn choose_on_page(&mut self, w: &Window<El>, el: &El, x: &IUIAutomationElement, q: &str) -> Res<bool> {
+        let Some(value) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return Ok(false) };
+        let reads = || unsafe { value.CurrentValue() }.map(|v| v.to_string().trim().to_lowercase()).unwrap_or_default();
+        let wait = |ms: u64, ok: &dyn Fn() -> bool| { let end = Instant::now() + Duration::from_millis(ms); loop { if ok() { return true; } if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(15)); } };
+        let all = self.options(x);
+        let names: Vec<String> = all.iter().map(|(_, n)| n.trim().to_lowercase()).collect();
+        let at = names.iter().position(|n| n == q).or_else(|| names.iter().position(|n| n.contains(q)));
+        if at.is_none() && !all.is_empty() { return Err(format!("no option \"{q}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))); }
+        let took = || { let now = reads(); match at { Some(i) => now == names[i], None => !now.is_empty() && now.contains(q) } };
+        if took() { return Ok(true); }
+        if let Some(i) = at { if act_on(&all[i].0) && wait(300, &took) { return Ok(true); } }
+        // Without the keyboard, what is typed would land in another field.
+        let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
+        if !has() { if let Some(p) = el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) { let _ = unsafe { p.Select(1) }; } }
+        if !wait(300, &has) { return Ok(false); }
+        self.type_text(w, at.map_or(q, |i| names[i].as_str()))?;
+        if wait(600, &took) { return Ok(true); }
+        // Another option begins the same way: go on from there one by one.
+        if let (Some(i), Some(now)) = (at, names.iter().position(|n| *n == reads())) {
+            for _ in 0..i.abs_diff(now) { self.key(w, if i > now { "down" } else { "up" }, Mods::default())?; }
+            if wait(400, &took) { return Ok(true); }
+        }
+        Ok(false)
     }
 
     fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
@@ -823,6 +853,20 @@ impl Platform for Windows {
         }
     }
 
+    /// Explorer often opens the folder of a file without choosing the file.
+    fn choose_file(&mut self, key: u64, file: &str) -> bool {
+        let whole = file.rsplit(['/', '\\']).next().unwrap_or(file).to_lowercase();
+        let short = whole.rsplit_once('.').map_or(whole.as_str(), |s| s.0).to_string();
+        let end = Instant::now() + Duration::from_millis(2000);
+        while Instant::now() < end {
+            let all = self.element(window_of(key)).and_then(|t| t.e).map(|t| self.options(&t)).unwrap_or_default();
+            // Explorer may leave the ending of a name out.
+            if let Some((row, _)) = all.iter().find(|(_, n)| n.to_lowercase() == whole).or_else(|| all.iter().find(|(_, n)| n.to_lowercase() == short)) { if self.select(row) { return true; } }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        false
+    }
+
     fn select(&mut self, el: &El) -> bool { el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select().is_ok() && p.CurrentIsSelected().is_ok_and(|b| b.as_bool()) }) }
 
     fn scroll_into_view(&mut self, el: &El) -> bool {
@@ -943,6 +987,7 @@ impl Platform for Windows {
             }
         } else if let Some(done) = self.type_into_combo(w, el, option) { return done; }
         let x = el.e.clone().ok_or("this drop-down has no list")?;
+        if matches!(&*el.framework(), "Chrome" | "Gecko") && self.choose_on_page(w, el, &x, &q)? { return Ok(()); }
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let opened = list.as_ref().is_some_and(|p| unsafe { p.Expand().is_ok() }) || self.press(el)?;
         if !opened { let at = self.rect(el).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
@@ -952,19 +997,6 @@ impl Platform for Windows {
             let mut all = self.options(&x);
             for p in self.windows(&app)?.iter().filter(|p| p.popup) { if let Some(e) = self.element(window_of(p.key)).and_then(|e| e.e) { all.extend(self.options(&e)); } }
             if let Some(i) = all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q))) {
-                // A page is told of the choice when the option is pressed, and not when it is only marked as the chosen one.
-                let web = matches!(&*el.framework(), "Chrome" | "Gecko");
-                let name = all[i].1.clone();
-                if web {
-                    let end = |ms| Instant::now() + Duration::from_millis(ms);
-                    let took = |x: &mut Self, until: Instant| loop { if x.text(el) == name { return true; } if Instant::now() > until { return false; } std::thread::sleep(Duration::from_millis(20)); };
-                    if act_on(&all[i].0) && took(self, end(400)) { return Ok(()); }
-                    // Closed and with the keyboard, it takes the option whose name is typed.
-                    if let Some(p) = &list { unsafe { let _ = p.Collapse(); } }
-                    let _ = unsafe { x.SetFocus() };
-                    self.type_text(w, &name)?;
-                    if took(self, end(600)) { return Ok(()); }
-                }
                 let done = self.select(&all[i].0) || self.press(&all[i].0)?;
                 if let Some(p) = &list { unsafe { let _ = p.Collapse(); } }
                 if done { return Ok(()); }

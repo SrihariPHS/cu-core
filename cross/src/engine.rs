@@ -200,6 +200,10 @@ impl<P: Platform> Engine<P> {
         // The file manager shows a file in its folder.
         let folder = |f: &str| if app.id.eq_ignore_ascii_case("explorer") && std::path::Path::new(f).is_file() { std::path::Path::new(f).parent().map(|p| p.to_string_lossy().into_owned()) } else { None };
         let shown = arg(a, "file").filter(|f| !f.contains("://")).and_then(|f| { let f = folder(f).unwrap_or_else(|| f.into()); self.show_document(&app, &f) });
+        let shown = shown.or_else(|| {
+            let (file, window) = (arg(a, "file").filter(|f| folder(f).is_some())?, self.apps.get(&app.pid)?.window?);
+            if self.p.choose_file(window, file) { None } else { Some("this is the folder of the file, which could not be chosen in it".into()) }
+        });
         // A window can be there before anything in it is.
         let end = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < end && !stopped() && self.read(&app, None, false)?.entries.iter().filter(|e| !e.is_note()).count() < 3 { sleep(60); }
