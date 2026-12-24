@@ -684,7 +684,7 @@ final class Act {
             let stayed = thing.map { t in !settledFor(0.6) { moved(t) } } ?? false
             // Without a picture (Stage Manager has it parked) only what has a name can be judged.
             if selected || stayed || picture != nil && !settledFor(0.6, { lastChange(pid) > began || windowInfo(pid)?.bounds != place || thumbnail(pid).map { looksDifferent(picture!, $0) } ?? true }) {
-                throw CUError((selected ? "it selected text and moved nothing." : "nothing moved.") + (session.asked ? "" : " A card on a web page or a file is carried by the system, which follows the real pointer only: send the drag again with foreground:true (it borrows the pointer for a second)"))
+                throw CUError((selected ? "it selected text and moved nothing." : stayed ? "nothing moved." : "it was sent, and no change can be seen in the window.") + (session.asked ? "" : " A card on a web page or a file is carried by the system, which follows the real pointer only: send the drag again with foreground:true (it borrows the pointer for a second)"))
             }
         case .set(let ref, let value):
             // The name box that the step before opened, still holding the name it was given.

@@ -351,8 +351,8 @@ func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot 
     let due = sharedLock.withLock {
         guard let last = webSwitch[pid] else { webSwitch[pid] = WebSwitch(at: now); return true }
         if snap.hasWebContent { webSwitch[pid]!.shown = window; webSwitch[pid]!.times = 1; return false }
-        // A question or a panel has no page, and neither has an app without a window.
-        guard snap.elementCount > 0, let w = snap.focusedWindow, ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? ""), !attrBool(w, kAXModalAttribute) else { return false }
+        // A question or a panel has no page, neither has an app without a window, and what lies under a sheet is not read.
+        guard snap.elementCount > 0, !snap.entries.contains(where: { $0.text.hasPrefix("# sheet") }), let w = snap.focusedWindow, ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? ""), !attrBool(w, kAXModalAttribute) else { return false }
         guard now - last.at > (last.shown == window ? 3 : min(60, 5 * pow(4, Double(last.times - 1)))) else { return false }
         webSwitch[pid]!.at = now; webSwitch[pid]!.times += 1; return true
     }
