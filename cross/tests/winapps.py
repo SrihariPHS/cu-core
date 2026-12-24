@@ -27,8 +27,6 @@ def check(ok, what, *more):
     """Says also in which step the user's window lost the front."""
     global step; judge(ok, what, *more); n = lost()
     if n != step: print(f"     the user's window lost the front {n - step}x here", flush=True); step = n
-if "GITHUB_ACTIONS" in os.environ and "CoreWindow" in who(): # Windows' own first steps lie over the whole screen of a new machine
-    print("closing:", who()); subprocess.run(["taskkill", "/F", "/PID", who().rsplit(" ", 1)[1]], capture_output=True); time.sleep(1.5)
 print("in front:", who(), flush=True); picture("start"); step = lost()
 def in_front(what, most):
     """The user's window is in front again; `most`: how often an app may have been there for a blink."""
