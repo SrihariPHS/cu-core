@@ -26,7 +26,9 @@ def page(seed):
     kinds = [o.kind] * 4 if o.kind else r.sample(kinds, r.randint(6, 13))
     for i, k in enumerate(kinds):
         c = dict(id=i, kind=k, name=names.pop() + r.choice(ENDS), style=r.randrange(4), on=r.choice(["input", "change"]), gap=r.random() < 0.15, value="", after=r.choice([0, 150, 600]))
-        if r.random() < 0.15 and controls: c["name"] = controls[-1]["name"].split(" ")[0] + " " + r.choice(["again", "two", "of host"])  # one name begins like another
+        if r.random() < 0.15 and controls:  # one name begins like another
+            like = controls[-1]["name"].split(" ")[0] + " " + r.choice(["again", "two", "of host"])
+            if all(x["name"] != like for x in controls): c["name"] = like
         if k in ("number", "range"): c["step"] = r.choice([1, 5, 10] if k == "range" else [1, 1, 5]); c["min"] = 0; c["max"] = c["step"] * r.choice([10, 20, 100]); c["value"] = str(c["step"] * 2)
         if k in ("select", "radio", "list", "tabs", "menu"):
             free = [x for x in OPTIONS if not set(x) & used]
@@ -43,13 +45,14 @@ def move(r, c, now):
     """A way to do something to this control: the steps, and what the page then knows."""
     k, name, v = c["kind"], c["name"], now
     if k in ("text", "area", "rich", "late"):
-        w = r.choice(WORDS) + ("\nand a second line" if k == "area" and r.random() < 0.3 else ""); first = [{"click": "Add " + name}] if k == "late" and not c.get("shown") else []; c["shown"] = True
+        w = r.choice(WORDS) + ("\nand a second line" if k == "area" and r.random() < 0.3 else ""); first = [{"click": "Add " + name}] if k == "late" and not c.get("shown") else []
         ways = ["set", "set", "over"] + (["type", "into"] if not v else ["replace"] if v.split(" ")[0] and v.count(v.split(" ")[0]) == 1 and k != "rich" else [])
         way = r.choice(ways) if not first else r.choice(["set", "into"] if not v else ["set"])
+        leave = [{"key": "tab"}] if c["on"] == "change" and k in ("text", "area") else []  # typing is only typing: this box tells the page when it is left
         if way == "set": return first + [{"set": name, "value": w}], w, way
         if way == "into": return first + [{"type": w, "into": name}], w, way
-        if way == "type": return [{"click": name}, {"type": w}], w, way
-        if way == "over": return [{"click": name}, {"key": ALL}, {"type": w}], w, way
+        if way == "type": return [{"click": name}, {"type": w}] + leave, w, way
+        if way == "over": return [{"click": name}, {"key": ALL}, {"type": w}] + leave, w, way
         a = v.split(" ")[0]; return [{"replace": name, "find": a, "with": "NEW"}], v.replace(a, "NEW", 1), way
     if k in ("number", "range"): x = c["step"] * r.randint(0, c["max"] // c["step"]); return [{"set": name, "value": r.choice([x, str(x)])}], str(x), "set"
     if k == "date": x = f"{r.randint(1990, 2040)}-{r.randint(1, 12):02}-{r.randint(1, 28):02}"; return [{"set": name, "value": x}], x, "set"
@@ -93,8 +96,9 @@ def person():
 
 spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
+a = Agent(); a.tool("apps")  # before the browser: Chromium on Linux looks once, as it starts, whether anybody wants to read it
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-a = Agent(); app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = None
+app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = None
 if sys.platform == "darwin":  # the user is in Finder, and it is looked at every 20 ms whether they still are
     sys.path.insert(0, here); from front import Front
     until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1); mac = Front(); mac.__enter__(); o.user = "Finder"; front = person()
@@ -123,7 +127,7 @@ for seed in range(o.seed, o.seed + o.pages):
         if bad and bad[-1][4:6] == (seed, turn):
             [print(*b[:7], "\n      ", *b[7:], flush=True) for b in bad if b[4:6] == (seed, turn)]
             if o.v: print("       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
-        for c in spec["controls"]: c["value"] = known().get(c["id"], c["value"])
+        for c in spec["controls"]: c["value"] = known().get(c["id"], c["value"]); c["shown"] = str(c["id"]) in log.get("open", {})
         if err and re.search("dialog|Remove", t): a.act(app, {"click": "Keep it"})
 table = collections.Counter((b[0], b[2], b[3], b[1]) for b in bad)
 print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {time.time() - start:.0f} s"); [print(f"{n:4} ", *k) for k, n in table.most_common(40)]
