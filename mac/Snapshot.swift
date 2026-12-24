@@ -77,6 +77,7 @@ let actionable: Set<String> = [
 ]
 let toggles: Set<String> = ["CheckBox", "RadioButton", "Switch", "Toggle"]
 /// Controls that are meaningless without a name: when they have none, the text just before them is it.
+let holdsValue: Set<String> = ["PopUpButton", "ComboBox", "TextField", "TextArea", "SearchField"]
 let wantsCaption: Set<String> = ["PopUpButton", "MenuButton", "TextField", "TextArea", "SearchField", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell"]
 let subroleNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement", "CloseButton": "close window",
                     "MinimizeButton": "minimize window", "ZoomButton": "zoom window", "FullScreenButton": "full screen"]
@@ -403,7 +404,23 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func note(_ line: String) { snap.entries.append(Entry(id: nil, text: line)) }
 
     /// `row` collects the plain text of a table row, printed as one line instead of one per cell.
-    final class RowText { var columns: [String] = [] }
+    final class RowText {
+        var columns: [String] = [], cell: [String] = [], column = 0, picture = ""
+        var name: String { (columns + cell).first { !$0.isEmpty } ?? "" }
+        /// An icon and the text beside it often say the same; two cells with the same number are two numbers.
+        func add(_ s: String, picture isPicture: Bool) {
+            if cell.last != s, picture != s { cell.append(s) }
+            picture = isPicture ? s : ""
+        }
+        /// An empty cell keeps its place where its column can be told, or everything after it would seem to stand one to the left.
+        func end(keep: Bool) { columns += cell.isEmpty && keep ? [""] : cell; cell = [] }
+        func line(tidy: Bool) -> String {
+            // A table that only places things on the page is mostly empty cells.
+            if tidy, columns.count < 3 || columns.filter({ !$0.isEmpty }).count * 2 < columns.count { columns.removeAll { $0.isEmpty } }
+            while columns.last == "" { columns.removeLast() }; return columns.joined(separator: " | ")
+        }
+    }
+    var webDepth = 0, headings: [String] = []  // of the table being read
 
     func noteSearch(_ node: Node, of total: Int) {
         if node.searched > 0, node.searched < total { snap.short = true; note("# window note: looked through \(node.searched) of \(total) rows so far; the same again goes on from there, or use the app's own search") }
@@ -411,6 +428,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
     func show(_ node: Node, cell: String = "", row: RowText? = nil) {
         let role = node.role, subrole = node.subrole, element = node.element
+        if role == "WebArea" { webDepth += 1 }
+        defer { if role == "WebArea" { webDepth -= 1 } }
         if skipRoles.contains(role) || ["MinimizeButton", "ZoomButton", "FullScreenButton"].contains(subrole) { return }
         if role == "Sheet" || role == "Drawer" { snap.windows.append(ElementKey(element)) }
         if role == "Sheet", !node.children.contains(where: { $0.role == "Sheet" }) { note("# sheet \"\(clip(text(node[.description]), 40))\" (answer it first)") }
@@ -420,10 +439,16 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
 
         if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
 
+        if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
+            let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
+            note("# a dialog is open on the page\(name.isEmpty ? "" : ": \"\(clip(name, 60))\""). Answer or close it before using what is behind it")
+        }
+
         let shownRole = role == "StaticText" ? "Text" : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
         var label = [text(node[.title]), text(node[.description]), text(node[.placeholder])].first { !$0.isEmpty } ?? ""
         var value = text(node[.value])
-        if value == label { value = "" }
+        // Said twice is noise, but a box called "Colour" that holds "Colour" is not empty. (Some give their placeholder as value.)
+        if value == label, !(holdsValue.contains(shownRole) && [text(node[.title]), text(node[.description])].contains(label)) { value = "" }
         if role == "StaticText" && label.isEmpty { label = value; value = "" }
         if role == "Heading" { value = "" }  // its level
         if layoutRoles.contains(role) && label == windowTitle || role == "StaticText" && label == windowTitle { label = "" }
@@ -437,15 +462,19 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if label.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == caption { snap.entries.removeLast() }  // now the control's own name
             }
             if label.isEmpty { label = text(node[.help]) }
+            // A box in a table of a page is known by where it stands: "Water, February".
+            if label.isEmpty, webDepth > 0, let row, wantsCaption.contains(shownRole) {
+                label = [row.name, row.column < headings.count ? headings[row.column] : ""].filter { !$0.isEmpty }.map { clip($0, 60) }.joined(separator: ", ")
+            }
             if label.isEmpty { let i = text(node[.identifier]); if !i.isEmpty && !i.hasPrefix("_") && !i.hasPrefix("NS") { label = i } }
         }
         if role == "MenuItem" && label.isEmpty { return }  // separator
 
         let isFocused = same(focused, element)
         // Inside a table row plain text joins the row's own line; anything you can operate keeps its own id.
-        if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && !(value.isEmpty && label.isEmpty)) {
+        if let row, !isFocused || role == "StaticText", ["StaticText", "Image", "Cell"].contains(role) || (role == "TextField" && webDepth == 0 && !(value.isEmpty && label.isEmpty)) {
             let s = value.isEmpty ? label : value
-            if role != "Cell", !s.isEmpty, row.columns.last != s { row.columns.append(clip(s, 80)) }
+            if role != "Cell", !s.isEmpty { row.add(clip(s, 80), picture: role == "Image") }
             for child in node.children { show(child, cell: cell, row: row) }
             return
         }
@@ -485,13 +514,22 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 note("# rows \(number(a, 0))-\(number(b, rows.count - 1)) of \(table.total) in view (state with find searches all)")
             }
             noteSearch(node, of: table.total)
+            let outer = headings
+            headings = table.columns
+            defer { headings = outer }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
-                for (c, cell) in r.children.enumerated() { show(cell, cell: "[r\(number),c\(c + 1)]", row: collected) }
-                let joined = collected.columns.joined(separator: " | ")
+                let written = snap.entries.count
+                for (c, cell) in r.children.enumerated() {
+                    collected.column = c
+                    show(cell, cell: "[r\(number),c\(c + 1)]", row: collected)
+                    collected.end(keep: webDepth > 0 || c < table.columns.count && !table.columns[c].isEmpty)
+                }
+                if webDepth > 0, i == 0, headings.isEmpty, snap.entries.count == written { headings = collected.columns }
+                let joined = collected.line(tidy: webDepth > 0)
                 var line = "Row[r\(number)]" + (joined.isEmpty ? "" : " \"\(joined)\"")
                 if (r[.selected] as? Bool) == true { line += " *selected" }
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
@@ -702,6 +740,13 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
     for e in after.entries {
         guard let id = e.id else { if oldNotes.remove(e.text) == nil && !e.text.hasPrefix("# rows") { out.append(e.text) }; continue }
         if let was = old[id] { if was != e.text { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
+    }
+    // As many things in each list as before, and others of them in view: it scrolled, and what is out of view is still there.
+    let totals = { (s: Snapshot) in s.entries.filter { $0.id == nil && ($0.text.hasPrefix("# showing ") || $0.text.hasPrefix("# rows ")) }.compactMap { $0.text.components(separatedBy: " of ").last?.split(separator: " ").first.flatMap { Int($0) } } }
+    let isRow = { (l: String) in l.contains(" Row") || l.contains("[r") }
+    if gone.contains(where: isRow), out.contains(where: { $0.hasPrefix("+ ") && isRow($0) }), !totals(before).isEmpty, totals(before) == totals(after) {
+        gone.removeAll(where: isRow)
+        out.append("# this list has as many items as before: rows with + came into view")
     }
     if out.isEmpty && gone.isEmpty { return "" }
     if out.count > 80 {

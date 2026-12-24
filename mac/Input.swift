@@ -80,6 +80,14 @@ private let serverConnection = dlsym(skyLight, "SLSMainConnectionID").map { unsa
 private let windowOwner = dlsym(skyLight, "SLSGetWindowOwner").map { unsafeBitCast($0, to: WindowOwnerFn.self) }
 private let connectionPID = dlsym(skyLight, "SLSConnectionGetPID").map { unsafeBitCast($0, to: ConnectionPIDFn.self) }
 
+/// The process and window that really draw `e`, when that is not its app.
+func foreignOwner(_ e: AXUIElement, _ pid: pid_t) -> (pid: pid_t, window: UInt32)? {
+    var window: UInt32 = 0, connection: Int32 = 0, owner: pid_t = 0
+    guard axGetWindow?(e, &window) == 0, window != 0, let serverConnection, let windowOwner, let connectionPID,
+          windowOwner(serverConnection(), window, &connection) == 0, connectionPID(connection, &owner) == 0, owner > 0, owner != pid else { return nil }
+    return (owner, window)
+}
+
 /// Where keys for this app must go: the process and window of its focused element. Open and Save panels of
 /// sandboxed apps are drawn by a separate system process; accessibility hides that, and keys sent to the app
 /// itself never reach them, so ask the window server who really owns the window.
@@ -88,19 +96,13 @@ func keyTarget(_ pid: pid_t) -> (pid: pid_t, window: UInt32) {
     let window = attrElement(appElement(pid), kAXFocusedWindowAttribute)
     if window.map(isOverlay) ?? true { return (pid, 0) }
     guard let focused = focusedElement(pid) else { return (pid, workingWindowID(pid)) }
-    func foreignOwner(_ e: AXUIElement) -> (pid: pid_t, window: UInt32)? {
-        var window: UInt32 = 0, connection: Int32 = 0, owner: pid_t = 0
-        guard axGetWindow?(e, &window) == 0, window != 0, let serverConnection, let windowOwner, let connectionPID,
-              windowOwner(serverConnection(), window, &connection) == 0, connectionPID(connection, &owner) == 0, owner > 0, owner != pid else { return nil }
-        return (owner, window)
-    }
-    if let hit = foreignOwner(focused) { return hit }
+    if let hit = foreignOwner(focused, pid) { return hit }
     // A sheet on top of the panel ("Go to folder") does not say which window it is in: ask its neighbours, then the panel under it.
     var node = attrElement(focused, kAXParentAttribute)
     for _ in 0..<60 {
         guard let n = node, !["Window", "Application"].contains(roleOf(n)) else { break }
         if roleOf(n) == "Sheet" {
-            for child in attrList(n, kAXChildrenAttribute).prefix(12) { if let hit = foreignOwner(child) { return hit } }
+            for child in attrList(n, kAXChildrenAttribute).prefix(12) { if let hit = foreignOwner(child, pid) { return hit } }
         }
         node = attrElement(n, kAXParentAttribute)
     }
@@ -109,12 +111,12 @@ func keyTarget(_ pid: pid_t) -> (pid: pid_t, window: UInt32) {
 
 /// Answers with the menu command behind the shortcut when that is greyed out: the app then most likely ignored the key.
 @discardableResult
-func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
+func pressKey(_ combo: String, _ pid: pid_t, keys: Bool, command: ((AXUIElement) -> Void)? = nil) throws -> String? {
     if combo.count == 1, keyOf(combo.first!) == nil { typeKeys(combo, pid); return nil }  // a character, exactly as written ("+", "A")
     let (flags, keyName) = parseCombo(combo)
     // Ctrl+End and cmd+End mean the end of the text everywhere else; on a Mac that is cmd+down, and End only scrolls.
     if keyName == "end" || keyName == "home", !flags.isDisjoint(with: [.maskCommand, .maskControl]), let f = focusedElement(pid), textRoles.contains(roleOf(f)) {
-        return try pressKey((flags.contains(.maskShift) ? "shift+" : "") + "cmd+" + (keyName == "end" ? "down" : "up"), pid, keys: keys)
+        return try pressKey((flags.contains(.maskShift) ? "shift+" : "") + "cmd+" + (keyName == "end" ? "down" : "up"), pid, keys: keys, command: command)
     }
     // 1. A menu shortcut: press the menu item itself (works in the background, any app).
     //    Not while a system panel has the keys: cmd+shift+g there means "go to folder", not the app's Find Previous.
@@ -127,6 +129,7 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool) throws -> String? {
     }
     var greyed: String?
     if to.pid == pid || new, let item = menuItemFor(combo, pid) {
+        command?(item)
         if try pressMenuItem({ menuItemFor(combo, pid) }) { return nil }
         if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
     }
@@ -286,6 +289,33 @@ private func sameApp(_ a: pid_t, _ b: pid_t) -> Bool {
     return x == y
 }
 
+/// Whose window the pointer would touch at `p`, if not this app's. Asked of the screen and not of the order of windows: some of
+/// those are invisible, and Stage Manager lies over the edge of the screen unseen.
+func cover(at p: CGPoint, _ pid: pid_t) -> pid_t? {
+    var hit: AXUIElement?, owner: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit else { return nil }
+    AXUIElementGetPid(hit, &owner)
+    guard owner != 0, owner != pid, NSRunningApplication(processIdentifier: owner)?.bundleIdentifier != "com.apple.WindowManager", !sameApp(owner, pid) else { return nil }
+    return owner
+}
+
+/// The shortest way for a window at `frame` to go so that none of `points` in it is under a window of `owners`.
+func wayOut(_ points: [CGPoint], _ frame: CGRect, from owners: Set<pid_t>) -> CGVector? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    let over = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t).map(owners.contains) ?? false }
+        .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.insetBy(dx: -8, dy: -8) }
+    // Accessibility counts from the top of the first screen, AppKit from its bottom.
+    guard let top = NSScreen.screens.first?.frame.maxY else { return nil }
+    let screens = NSScreen.screens.map { s in CGRect(x: s.visibleFrame.minX, y: top - s.visibleFrame.maxY, width: s.visibleFrame.width, height: s.visibleFrame.height) }
+    var ways: [CGVector] = []
+    for x in stride(from: -1600.0, through: 1600, by: 40) { for y in stride(from: -1000.0, through: 1000, by: 40) { ways.append(CGVector(dx: x, dy: y)) } }
+    return ways.sorted { hypot($0.dx, $0.dy) < hypot($1.dx, $1.dy) }.first { w in
+        // Its title bar stays below the menu bar, or the system puts it somewhere else.
+        screens.contains { s in frame.minY + w.dy >= s.minY && points.allSatisfy { s.insetBy(dx: 10, dy: 10).contains(CGPoint(x: $0.x + w.dx, y: $0.y + w.dy)) } }
+            && points.allSatisfy { p in !over.contains { $0.contains(CGPoint(x: p.x + w.dx, y: p.y + w.dy)) } }
+    }
+}
+
 /// The same with the real pointer, which is put back afterwards. The system itself carries a card of a web page or a file
 /// and follows nothing else. Only for an act that asked for the front.
 func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags = []) throws {
@@ -299,13 +329,8 @@ func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags =
         still = real.contains { r in shown.contains { abs($0.minX - r.minX) < 2 && abs($0.minY - r.minY) < 2 && abs($0.width - r.width) < 2 } } ? still + 1 : 0
         Thread.sleep(forTimeInterval: 0.05)
     }
-    // What the pointer would touch, not the order of windows: some of those are invisible.
-    var hit: AXUIElement?, owner: pid_t = 0
-    let asked = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(a.x), Float(a.y), &hit)
-    if asked == .success, let hit { AXUIElementGetPid(hit, &owner) }
     guard isFront(pid) else { throw CUError("the app did not stay in front") }
-    let who = NSRunningApplication(processIdentifier: owner)?.bundleIdentifier  // Stage Manager lies over the edge of the screen unseen
-    if owner != 0, owner != pid, who != "com.apple.WindowManager", !sameApp(owner, pid) { throw CUError("\(NSRunningApplication(processIdentifier: owner)?.localizedName ?? "another window") covers the place to drag from") }
+    for (p, end) in [(a, "from"), (b, "to")] { if let who = cover(at: p, pid) { throw CUError("\(NSRunningApplication(processIdentifier: who)?.localizedName ?? "another window") covers the place to drag \(end)") } }
     let home = CGEvent(source: nil)?.location
     func send(_ type: CGEventType, _ p: CGPoint) {
         let e = CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: type, mouseCursorPosition: p, mouseButton: .left)

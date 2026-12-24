@@ -45,6 +45,8 @@ try:
         o = act({"set": "Delivery time", "value": said}); check(not o[1] and log().get("at") == want, f"set a time: {said}", (o, log().get("at")))
     o = act({"set": "Delivery day", "value": "soon"}); check(o[1] and "2027-03-14" in o[0], "what is no date is an error that shows how to write one", o)
     o = act({"click": "Day Delivery day"}, {"type": "21"}); check(log().get("day") == "2026-11-21", "click the day and type over it", (o, log().get("day")))
+    o = act({"set": "Water, February", "value": "31"}); t = a.tool("state", app=APP)[0]; check(log().get("bill") == "2=31" and 'Row[r3] "Gas | 7 | 7 | 9"' in t and 'Row[r1] " | January | February | March"' in t, "a box in a table of the page, known by its row and column, and saved", (o, log().get("bill"), [l for l in t.splitlines() if "Gas" in l or "Water" in l or "January" in l]))
+    o = act({"click": "Add a candle"}, {"click": "Add a candle"}, {"click": "Add a candle"}); check(log().get("candles") == 3, "press a button three times that the page draws anew each time", (o, log().get("candles")))
     o = act({"click": "Load price"}, {"wait_for": "Price is"}, {"click": "Place order"}, {"wait_for": "Order placed"}); check(not o[1] and log().get("submitted"), "wait for a slow answer, then send", o)
     o = act({"set": "Seats", "value": 7}); check(not o[1] and log().get("seats") == "7", f"a number field ({o[2]:.0f} ms)", (o, log().get("seats")))
     o = act({"set": "Seats", "value": "many"}); check(o[1] and log().get("seats") == "7", "takes nothing else", (o, log().get("seats")))

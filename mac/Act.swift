@@ -23,7 +23,7 @@ final class Act {
     private(set) var app: NSRunningApplication
     private var pid: pid_t { app.processIdentifier }
     private var mem: AppMemory { memory(pid) }
-    private let focus = KeyFocus()
+    private var focus = KeyFocus()
     private let deadline = CACurrentMediaTime() + actBudget
     private let session = Session.current
     private var turn: Turn?           // this app's input, while we have it
@@ -43,6 +43,11 @@ final class Act {
     private var waited = false     // the step before this one only waited
     private var nothingOpens = false  // what this step names is there already, if at all: the step before opened nothing
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
+    private var placesBefore: Set<ElementKey>?  // the windows and sheets there were before the last step that did something
+    private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
+    private var inMenu = false     // the last shortcut is a command in the app's menu
+    /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
+    private var question: (command: String, there: Set<ElementKey>, focus: AXUIElement?)?
     private(set) var notes: [String] = []
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
@@ -76,9 +81,18 @@ final class Act {
         known = (known ?? []).union(all.map(ElementKey.init))
         let passed = appTurn(pid).handovers
         defer { handovers = passed }
-        guard mayOpen, let mine = new.first, passed == handovers else { return }
-        mem.window = mine
-        if focus.reaches(pid) { focus.release(); focus.take(pid, mine) }
+        guard mayOpen, !new.isEmpty, passed == handovers else { return }
+        // Several at once: an app that is still bringing back its windows. The one it works in is the one that was asked for.
+        let at = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
+        work(in: new.first { same($0, at) } ?? new[0])
+    }
+    private func work(in window: AXUIElement) {
+        mem.window = window
+        if focus.reaches(pid) { focus.release(); focus.take(pid, window) }
+        // A busy app can say for a while that the caret is still in the window before.
+        _ = settledFor(0.6) {
+            same(topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute)), window) && focusedElement(pid).map { same(topWindow(attrElement($0, kAXWindowAttribute)), window) } ?? true
+        }
         stale = true
     }
 
@@ -90,6 +104,7 @@ final class Act {
                 throw CUError(session.isCancelled ? "stopped" : "another agent kept this app busy; try again")
             }
             turn = t
+            if let mine = lentKeys.back(pid, session) { focus = mine }
             if known == nil { handovers = t.handovers }
             followNewWindow()
             if let own = mem.window, isBehindTab(own, pid) {
@@ -125,6 +140,8 @@ final class Act {
         func here() -> Bool {
             let window = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
             if window.map(isOverlay) ?? true { return true }
+            // A question on a panel on our window does not always say what it hangs on.
+            if let raw = attrElement(appElement(pid), kAXFocusedWindowAttribute), roleOf(raw) == "Sheet", nested(on: [own]).contains(where: { same($0, raw) }) { return true }
             guard same(window, own) else { return false }
             guard let f = focusedElement(pid), let top = topWindow(attrElement(f, kAXWindowAttribute)) else { return true }
             return same(top, own)
@@ -142,11 +159,64 @@ final class Act {
     }
 
     /// Let others use the app; anything we still need is taken again by the next step.
-    func leave() {
-        syncEvents(); focus.release()
+    /// `done`: the act is over. A box of its own that closes without the keys keeps them until the next one.
+    func leave(done: Bool = false) {
+        syncEvents()
+        if done, turn != nil, focus.reaches(pid), !isFront(pid), let w = attrElement(appElement(pid), kAXFocusedWindowAttribute), roleOf(w) == "Window", !isOverlay(w), attrString(w, kAXSubroleAttribute) != "AXStandardWindow" {
+            lentKeys.lend(focus, pid, session)
+            focus = KeyFocus()
+        }
+        focus.release()
         if turn != nil, let userTab, isFront(pid), !same(userTab, mem.window), isBehindTab(userTab, pid) { _ = showTab(userTab, pid) }
         userTab = nil
         turn?.give(session); turn = nil
+    }
+
+    /// Everything that can hold a question: the app's windows, and what hangs on them.
+    private func places() -> [AXUIElement] { windowList(appElement(pid)) + nested() }
+    /// The sheets on them, and the ones on those: a panel that asks whether to replace a file.
+    private func nested(on windows: [AXUIElement]? = nil, _ depth: Int = 0) -> [AXUIElement] {
+        (windows ?? windowList(appElement(pid))).flatMap { w in
+            let sheets = attrList(w, kAXChildrenAttribute).filter { roleOf($0) == "Sheet" }
+            return sheets + (sheets.isEmpty || depth > 2 ? [] : nested(on: sheets, depth + 1))
+        }
+    }
+
+    /// Something that only has a few buttons and something to say: nothing goes on until it is answered.
+    private func isQuestion(_ w: AXUIElement) -> Bool {
+        guard roleOf(w) == "Sheet" || attrBool(w, kAXModalAttribute) || attrString(w, kAXSubroleAttribute) == "AXDialog" else { return false }
+        var level = [w], roles: [String: Int] = [:]
+        for _ in 0..<6 {
+            for e in level { roles[roleOf(e), default: 0] += 1 }
+            level = Array(level.flatMap { roleOf($0) == "Button" ? [] : attrList($0, kAXChildrenAttribute).prefix(12) }.prefix(60))
+        }
+        return (1...6).contains(roles["Button"] ?? 0) && roles["StaticText"] != nil
+            && !["TextField", "TextArea", "ComboBox", "Table", "Outline", "List", "Browser", "WebArea", "ProgressIndicator", "BusyIndicator"].contains { roles[$0] != nil }
+    }
+
+    /// Called with a menu command right before it is given. An app may hang its question on the window that lies on top of its
+    /// others, whichever has the keys: that has to be this agent's, or the question comes up in somebody else's.
+    private func willAsk(_ item: AXUIElement) {
+        inMenu = true
+        let name = nameOf(item)
+        guard question == nil, name.hasSuffix("…") || name.hasSuffix("...") else { return }
+        let real = { (w: AXUIElement) in attrString(w, kAXSubroleAttribute) == "AXStandardWindow" }, top = { windowList(appElement(self.pid)).first(where: real) }
+        if let own = mem.window, real(own), let first = top(), !same(first, own), perform(own, kAXRaiseAction) { _ = settledFor(0.3) { same(top(), own) } }
+        question = (name.trimmingCharacters(in: CharacterSet(charactersIn: " ….")), Set(places().map(ElementKey.init)), focusedElement(pid))
+    }
+
+    /// Keys that follow such a command are meant for what it asks, and until that is there the window behind would get them.
+    private func awaitQuestion() throws {
+        guard let q = question else { return }
+        question = nil
+        syncEvents()
+        let inText = { (e: AXUIElement?) in e.map { textRoles.contains(roleOf($0)) } ?? false }
+        let new = { self.places().first { !q.there.contains(ElementKey($0)) } }
+        guard settledFor(inText(q.focus) ? 0.8 : 1.2, { new() != nil || inText(focusedElement(pid)) && !same(focusedElement(pid), q.focus) }) else { return }
+        _ = settledFor(0.3) { inText(focusedElement(pid)) }
+        if let sheet = new(), roleOf(sheet) == "Sheet", let on = topWindow(sheet), let own = mem.window, !same(on, own) {
+            throw CUError("what \"\(q.command)\" asks came up in another window of the app, \"\(attrString(on, kAXTitleAttribute) ?? "")\"; nothing more was pressed. That window may be someone else's: open one of your own, or go there with {window:\"title\"}")
+        }
     }
 
     private func current() -> Snapshot { mem.latest ?? read() }
@@ -408,6 +478,47 @@ final class Act {
         return attrList(w, kAXChildrenAttribute).filter { ["MenuButton", "StaticText", "Button"].contains(roleOf($0)) }.map { attrString($0, kAXTitleAttribute) ?? "" }.joined(separator: "|") + "\(edited)"
     }
 
+    /// Has the panel that `e` is in, a sheet or a window of its own, taken its press? It is gone then, or asks something back
+    /// ("already exists"). Not by asking the button: that goes on answering after its panel has closed.
+    private func answered(_ e: AXUIElement) -> () -> Bool {
+        var panel: AXUIElement? = e
+        for _ in 0..<60 { guard let p = panel, !["Sheet", "Window"].contains(roleOf(p)) else { break }; panel = attrElement(p, kAXParentAttribute) }
+        let before = Set(places().map(ElementKey.init))
+        return { let now = self.places(); return !now.contains { same($0, panel) } || now.contains { !before.contains(ElementKey($0)) } }
+    }
+
+    /// The button that ends a system Save or Open panel is often off while its app is behind. It goes by the panel's own window,
+    /// which belongs to another process: with the keys there, and kept there, it comes on. One that is on already is pressed as it is.
+    private func pressInPanel(_ e: AXUIElement, within seconds: Double) throws -> Bool {
+        let start = CACurrentMediaTime(), done = answered(e)
+        var given = false
+        while CACurrentMediaTime() - start < seconds {
+            if (attr(e, kAXEnabledAttribute) as? Bool) == true {
+                try askAbout(e)
+                _ = perform(e, kAXPressAction)
+                if settledFor(0.5, done) { return true }
+            }
+            if !given, let to = foreignOwner(e, pid) { focus.release(); focus.move(to.pid, to.window); given = true }
+            usleep(2000)
+        }
+        return done()
+    }
+
+    private func setPlace(_ w: AXUIElement, _ p: CGPoint) { var p = p; _ = setAttr(w, kAXPositionAttribute, AXValueCreate(.cgPoint, &p)!) }
+
+    /// The real pointer touches whatever lies on top, and a question of macOS itself stays there until the user answers it. So the
+    /// window goes out from under it for the time of the drag. Answers with the window that was moved and its place.
+    private func uncover(_ from: inout CGPoint, _ to: inout CGPoint, _ start: Target, _ end: Target) throws -> (AXUIElement, CGPoint)? {
+        let owners = Set([from, to].compactMap { cover(at: $0, pid) })
+        guard !owners.isEmpty else { return nil }
+        let window = { (t: Target) -> AXUIElement? in if case .element(let e) = t { return topWindow(attrElement(e, kAXWindowAttribute)) }; return self.mem.window }
+        guard let w = window(start), same(w, window(end)), let place = frame(w), let way = wayOut([from, to], place, from: owners) else { return nil }
+        setPlace(w, CGPoint(x: place.minX + way.dx, y: place.minY + way.dy))
+        guard settledFor(0.6, { frame(w).map { abs($0.minX - place.minX - way.dx) < 2 && abs($0.minY - place.minY - way.dy) < 2 } ?? false }) else { setPlace(w, place.origin); return nil }
+        from = CGPoint(x: from.x + way.dx, y: from.y + way.dy); to = CGPoint(x: to.x + way.dx, y: to.y + way.dy)
+        return (w, place.origin)
+    }
+
     /// What to take hold of, and to drop on: the middle of a row is mostly empty. Dragging from there chooses rows, and what is
     /// dropped there lands beside the row and not in it.
     private func grip(_ t: Target) -> Target {
@@ -609,7 +720,8 @@ final class Act {
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
-        if !step.isWait { menuAsked = false; try enter(key: step.needsKeyWindow) } else if !holdsMenu() { leave() }
+        switch step { case .key, .type(_, into: nil): try awaitQuestion(); case .waitFor, .wait: break; default: question = nil }
+        if !step.isWait { menuAsked = false; try enter(key: step.needsKeyWindow); placesBefore = Set(places().map(ElementKey.init)) } else if question == nil, !holdsMenu() { leave() }
         var onText = false  // aimed at a text, which opens nothing
         nothingOpens = waited
         if case .click(_, _, _, _, let mods) = step, !mods.isDisjoint(with: [.maskCommand, .maskShift]) { nothingOpens = true }  // one more of the list that is there
@@ -659,7 +771,10 @@ final class Act {
             }
         case .hover(let ref): let t = try resolve(ref), p = try point(t); hoverAt(p, pid, ground(of: t, at: p))
         case .drag(let a, let b, let mods):
-            let start = try resolve(a), end = try resolve(b), from = try point(grip(start), pointer: session.asked), to = try point(grip(end), pointer: session.asked)
+            let start = try resolve(a), end = try resolve(b)
+            var from = try point(grip(start), pointer: session.asked), to = try point(grip(end), pointer: session.asked)
+            let home = session.asked ? try uncover(&from, &to, start, end) : nil
+            defer { if let (window, place) = home { setPlace(window, place) } }
             // Pressed and let go on the same button is a click, and what is dropped on something is given to it.
             try askBeforePressing(start, a); try askBeforePressing(end, b, dropping: true)
             var inText = false, thing: (e: AXUIElement, was: CGRect?, value: String)?
@@ -709,12 +824,17 @@ final class Act {
             try confirmCaret()
             if into == nil, let opened { try awaitField(opened) }
             takeWholeName(s)
+            let box = s.last?.isNewline == true ? goToBox() : nil
             try typeGuarded(s)
+            if let box { leaveGoTo(box) }
+            if into != nil, s.last?.isNewline != true, let e = focusedElement(pid) { fills(e) }
         case .key(let combo, let times):
             try confirmCaret()
-            noteOpener(combo)
+            noteOpener(combo); inMenu = false
             var greyed: [String: String] = [:]
-            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid)) { let sent = CACurrentMediaTime(); greyed[part] = "\(item)\" in the menu, which is greyed out" + (settledFor(1, { lastChange(pid) > sent }) ? ": what changed may have another cause" : ", and nothing changed: it most likely did nothing") } } }
+            let box = ["return", "enter"].contains(parseCombo(combo).key) ? goToBox() : nil
+            defer { if let box { leaveGoTo(box) } }
+            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid), command: willAsk) { let sent = CACurrentMediaTime(); greyed[part] = "\(item)\" in the menu, which is greyed out" + (settledFor(0.5, { lastChange(pid) > sent }) ? ": what changed may have another cause" : ", and nothing changed: it most likely did nothing"); opener = nil } } }
             for (key, item) in greyed { notes.append("\(key) is \"\(item)") }
         case .replace(let ref, let find, let with, let all):
             let e = try holder(of: find, ref)
@@ -725,8 +845,8 @@ final class Act {
             try confirmCaret()
             // While a dialog of the whole app waits, a menu command is pressed and nothing comes of it.
             if let m = windowList(appElement(pid)).first(where: { attrBool($0, kAXModalAttribute) }), !same(m, mem.window) { notes.append("a dialog of the app is open\(attrString(m, kAXTitleAttribute).map { $0.isEmpty ? "" : " (\"\($0)\")" } ?? ""): menu commands may do nothing until it is answered") }
-            opener = (path, focusedElement(pid), true)
-            guard try pressMenuItem({ let item = try resolveMenu(pid, path); try ask(names(item)); return item }) else { throw CUError("that menu item is disabled now") }
+            opener = (path, focusedElement(pid), true); inMenu = false
+            guard try pressMenuItem({ let item = try resolveMenu(pid, path); try ask(names(item)); willAsk(item); return item }) else { throw CUError("that menu item is disabled now") }
         case .scroll(let ref, let move): try scroll(ref, move)
         case .scrollTo(let ref):
             let e = try element(ref)
@@ -738,6 +858,11 @@ final class Act {
             let w = try window(titled: title, pid)
             focus.release()
             mem.window = w  // this agent's window from now on; nothing on screen has to move
+            // The app has to have taken note of it before the next key, or that would follow the window that had the keys until now.
+            if session.asked, isFront(pid) { _ = setAttr(w, kAXMainAttribute, kCFBooleanTrue); _ = perform(w, kAXRaiseAction) }
+            focus.take(pid, w)
+            _ = settledFor(0.5) { same(topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute)), w) }
+            focusedBefore = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
         case .app(let name):
             leave()
             app = try launch(name, nil)
@@ -785,6 +910,20 @@ final class Act {
         notes.append("could not confirm the caret moved to this field: check the text below")
     }
 
+    /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows
+    /// the new text and nothing has been saved. The caret goes back afterwards: a Return may be next. Chromium tells the page
+    /// by itself.
+    private func leaveBox() {
+        guard let box = filled else { return }
+        filled = nil
+        guard same(focusedElement(pid), box), setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
+        syncEvents()
+        _ = settledFor(0.3) { !same(focusedElement(pid), box) }
+        if attr(box, kAXRoleAttribute) != nil { _ = setAttr(box, kAXFocusedAttribute, kCFBooleanTrue) }
+        stale = true
+    }
+    private func fills(_ e: AXUIElement) { if ["TextField", "TextArea"].contains(roleOf(e)), !isChromium(pid), isWeb(e) { filled = e } }
+
     /// The caret is still in another field than the one that was clicked: what is typed next would go there.
     private func confirmMoved(to t: Target, from was: AXUIElement?) throws {
         func stuck() -> Bool {
@@ -817,6 +956,8 @@ final class Act {
 
     private func click(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
         guard case .element(let e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
+        // Not for what turned up since, such as a town offered for what was written: it would go away.
+        if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil { leaveBox() }
         if right {
             try menuNext()
             if mods.isEmpty, actions(e).contains(kAXShowMenuAction), perform(e, kAXShowMenuAction) { return }
@@ -832,10 +973,15 @@ final class Act {
         // Save, Next, OK... often enable a moment after the field before them is filled in.
         let enabled = { (attr(e, kAXEnabledAttribute) as? Bool) != false }
         let waited = !enabled()
-        if waited, !settledFor(0.4, enabled) {
-            // A system Save or Open panel can keep its buttons greyed out for as long as its app is behind another one.
-            guard inSheet(e), keyTarget(pid).pid != pid else { throw CUError("it is disabled (greyed out)") }
-            if chooseAgain(), settledFor(0.6, enabled) { try askAbout(e); if perform(e, kAXPressAction) { return } }
+        // The one that ends a system panel can be on now and off again before the press gets there.
+        let panel = (waited || attrString(e, kAXIdentifierAttribute) == "OKButton") && roleOf(e) == "Button" && foreignOwner(e, pid) != nil && inSheet(e)
+        // Where a file is chosen the keys seldom help, and choosing it again does.
+        let file = panel && !enabled() ? chosenFile() : nil
+        if panel, try pressInPanel(e, within: file == nil ? 3 : 0.4) { return }
+        if panel || waited && !settledFor(0.4, enabled) {
+            // Or it stays that way for as long as its app is behind another one.
+            guard panel else { throw CUError("it is disabled (greyed out)") }
+            if let file { for _ in 0..<2 where chooseAgain(file) { if try pressInPanel(e, within: 1) { return } } }
             focus.release()
             // Not with the app in hand: the agent that has the front may be waiting for this very app.
             if !frontTurn.take(session, within: 0) {
@@ -844,13 +990,14 @@ final class Act {
                 do { try enter(key: false) } catch { frontTurn.give(session); throw error }
             }
             defer { frontTurn.give(session) }
-            let took = CACurrentMediaTime(), name = nameOf(e)
+            let took = CACurrentMediaTime(), name = nameOf(e), tookIt = answered(e)
             try inFront(app) {
                 guard settledFor(1, enabled) else { throw CUError("it is disabled (greyed out)") }
                 try askAbout(e)
                 _ = perform(e, kAXPressAction)
-                guard settledFor(2, { attr(e, kAXRoleAttribute) == nil }) else { throw CUError("\"\(name)\" was pressed, but the panel is still open") }
+                _ = settledFor(0.5, tookIt)
             }
+            guard settledFor(4, tookIt) else { throw CUError("\"\(name)\" was pressed, but the panel is still open") }
             notes.append("this system panel only accepts \"\(name)\" in front, so the app was in front for \(String(format: "%.1f", CACurrentMediaTime() - took)) s")
             return
         }
@@ -953,11 +1100,17 @@ final class Act {
     private func awaitField(_ o: (step: String, focus: AXUIElement?, sure: Bool), quietly: Bool = false) throws {
         syncEvents()
         let inText = { (e: AXUIElement?) in e.map { textRoles.contains(roleOf($0)) } ?? false }
-        if inText(o.focus) { waitQuiet(pid, atMost: 0.25); return }
+        // Not when that text is in the document behind a panel: a busy Mac can say so for a while after the panel has opened.
+        let ours = mem.window == nil || same(topWindow(attrElement(o.focus ?? appElement(pid), kAXWindowAttribute)), mem.window)
+        if inText(o.focus), ours {
+            waitQuiet(pid, atMost: 0.25)
+            let f = focusedElement(pid)
+            if f == nil || inText(f) { return }
+        }
         // A list takes letters too: it looks for an item that starts with them. Nobody means that after a shortcut.
         func inList() -> Bool { focusedElement(pid).map { ["Outline", "Table", "List", "Browser", "Row"].contains(roleOf($0)) } ?? false }
-        guard settledFor(o.sure ? 1.2 : 0.6, { inText(focusedElement(pid)) }) || o.sure && inList() && settledFor(2, { inText(focusedElement(pid)) }), let field = focusedElement(pid) else {
-            if o.sure, !quietly, inList() { throw CUError("after \(o.step) no text field opened, and a list has the keys; nothing was typed. Look with state before going on") }
+        guard settledFor(o.sure ? 1.2 : 0.6, { inText(focusedElement(pid)) }) || o.sure && inMenu && inList() && settledFor(2, { inText(focusedElement(pid)) }), let field = focusedElement(pid) else {
+            if o.sure, !quietly, inList() { throw CUError("after \(o.step) no text field opened\(inMenu ? "" : ", no menu here has that shortcut"), and a list has the keys; nothing was typed. Look with state before going on") }
             if o.sure && !quietly { notes.append("after \(o.step) no text field had the caret, so what was typed may not have landed: check below") }
             return
         }
@@ -1054,7 +1207,7 @@ final class Act {
             let done = write(e, kAXValueAttribute, s) && settledFor(isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
             if !done {
                 // The app ignores set values: select everything and type over it.
-                guard textRoles.contains(role) else { throw CUError("value not settable; try click + type") }
+                guard textRoles.contains(role) else { throw CUError(attr(e, kAXRoleAttribute) == nil ? "it is not on screen any more: look with state" : "value not settable; try click + type") }
                 var all = CFRange(location: 0, length: ((attrString(e, kAXValueAttribute) ?? "") as NSString).length)
                 if !setAttr(e, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!) { try pressKey("cmd+a", pid, keys: true) }
                 syncEvents()
@@ -1069,6 +1222,7 @@ final class Act {
                     notes.append("the field now reads \"\(clip(now, 60))\"")
                 }
             }
+            fills(e)
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
         }
@@ -1144,27 +1298,51 @@ final class Act {
         Thread.sleep(forTimeInterval: 0.15)  // it looks the path up as it is entered
         try pressKey("return", pid, keys: true)
         syncEvents()
+        if orFile { focus.release() }  // see leaveGoTo
         guard settledFor(2, { attr(field, kAXRoleAttribute) == nil || (focusedElement(pid).map { !same($0, field) } ?? true) }) else { throw CUError("the panel did not accept the folder \(path)") }
         waitQuiet(pid, atMost: 0.4)
         stale = true
     }
 
+    /// The box of a panel's "Go to folder" sheet, if that has the caret.
+    private func goToBox() -> AXUIElement? { focusedElement(pid).flatMap { attrString($0, kAXIdentifierAttribute) == "PathTextField" ? $0 : nil } }
+    /// Return closes that sheet a while later, and the panel then looks for the file. If its app still has the keys by then without
+    /// being in front, the panel goes on taking the file for not chosen, and its button stays off.
+    private func leaveGoTo(_ box: AXUIElement) {
+        syncEvents()
+        focus.release()
+        let left = { self.focusedElementIs(not: box) }
+        if !settledFor(1.2, left), let path = attrString(box, kAXValueAttribute), FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath) {
+            focus.take(pid, attrElement(appElement(pid), kAXFocusedWindowAttribute))
+            _ = try? pressKey("return", pid, keys: true)  // it was still looking the path up
+            syncEvents(); focus.release(); _ = settledFor(1.2, left)
+        }
+        _ = settledFor(0.6) { self.nested().allSatisfy { s in !attrList(s, kAXChildrenAttribute).contains { attrString($0, kAXIdentifierAttribute) == "PathTextField" } } }
+        waitQuiet(pid, atMost: 0.4)
+        stale = true
+    }
+    private func focusedElementIs(not e: AXUIElement) -> Bool { attr(e, kAXRoleAttribute) == nil || (focusedElement(pid).map { !same($0, e) } ?? true) }
+
     /// An Open panel that comes up in the folder it was in last shows the file it is sent to, but goes on taking it for
     /// not chosen. Going elsewhere and back makes it look again.
-    private func chooseAgain() -> Bool {
-        var node = focusedElement(pid), file: URL?
+    private func chooseAgain(_ file: URL) -> Bool {
+        focus.release(); focus.take(pid, attrElement(appElement(pid), kAXFocusedWindowAttribute))
+        return (try? goToFolder(file.pathComponents.count > 2 ? "/" : NSHomeDirectory())) != nil && (try? goToFolder(file.path, orFile: true)) != nil
+    }
+    /// The one file or folder that is chosen in the panel that has the keyboard.
+    private func chosenFile() -> URL? {
         func url(_ e: AXUIElement, _ depth: Int) -> URL? {
             if let u = attr(e, kAXURLAttribute) as? NSURL, u.isFileURL { return u.filePathURL }
             return depth == 0 ? nil : attrList(e, kAXChildrenAttribute).prefix(6).lazy.compactMap { url($0, depth - 1) }.first
         }
+        var node = focusedElement(pid)
         for _ in 0..<5 {
-            guard let n = node, file == nil else { break }
+            guard let n = node else { break }
             let chosen = attrList(n, kAXSelectedChildrenAttribute) + attrList(n, kAXSelectedRowsAttribute)
-            if let one = chosen.first, chosen.allSatisfy({ same($0, one) }) { file = url(one, 3) }
+            if let one = chosen.first, chosen.allSatisfy({ same($0, one) }), let file = url(one, 3) { return file }
             node = attrElement(n, kAXParentAttribute)
         }
-        guard let file else { return false }
-        return (try? goToFolder(file.pathComponents.count > 2 ? "/" : NSHomeDirectory())) != nil && (try? goToFolder(file.path, orFile: true)) != nil
+        return nil
     }
 
     private func settled(_ ok: () -> Bool) -> Bool {
@@ -1515,7 +1693,8 @@ final class Act {
     private func waitFor(_ wanted: String, gone: Bool, timeout: Double, new: Bool = false) throws {
         let q = wanted.lowercased(), began = CACurrentMediaTime()
         let stop = min(deadline, began + timeout)
-        var searched = CFTimeInterval(0)
+        var searched = CFTimeInterval(0), there = Set(places().map(ElementKey.init)), asking: (e: AXUIElement, since: CFTimeInterval)?
+        if let shown = placesBefore { there = shown }
         // An id is that element, not text that happens to read "e1".
         let known = mem.targets[wanted]
         let hit = { (e: Entry) in known != nil ? e.id == wanted : e.says(q) }
@@ -1532,11 +1711,23 @@ final class Act {
             }
             // A row can be scrolled out of view and still be there.
             if gone, hits.isEmpty, known?.role == "Row", case .element(let e)? = known?.target, attr(e, kAXRoleAttribute) != nil { Thread.sleep(forTimeInterval: 0.05); continue }
+            // What was waited for is the name of a window that our steps opened, and that is where the next ones belong.
+            if !gone, known == nil, mayOpen, hits.isEmpty || hits.allSatisfy({ $0.text.hasPrefix("# other windows") }), appTurn(pid).handovers == handovers,
+               let w = windowList(appElement(pid)).first(where: { w in !there.contains(ElementKey(w)) && !same(w, mem.window) && (attrString(w, kAXTitleAttribute) ?? "").lowercased().contains(q) }) { work(in: w); return }
             // An app that is too busy to answer shows nothing, which does not mean that it is gone.
             if gone != hits.isEmpty || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
                 guard let old = hits.first, !hits.contains(where: { menuAsked && $0.role == "MenuItem" }), hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
                 if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
             }
+            // A question often does not show the name of its command: what was waited for is there all the same.
+            if hits.isEmpty, !gone, let asked = question, asked.command.lowercased().contains(q) || q.contains(asked.command.lowercased()), places().contains(where: { !asked.there.contains(ElementKey($0)) }) {
+                notes.append("what \"\(asked.command)\" asks is open, and does not show that name"); return
+            }
+            if !gone, hits.isEmpty, let q = places().first(where: isQuestion) {
+                if asking.map({ !same($0.e, q) }) ?? true { asking = (q, CACurrentMediaTime()) }
+                // One that was open before may only be saying what the app is doing: that gets longer.
+                if CACurrentMediaTime() - asking!.since > (there.contains(ElementKey(q)) ? 2.5 : 1.2) { waitedInVain = true; throw CUError("\"\(clip(wanted, 60))\" did not appear, because the app asks something first: answer that") }
+            } else { asking = nil }
             let seen = CACurrentMediaTime()
             // In a long table it may have arrived out of view: look at the likeliest rows now, at all of them before giving up.
             if hits.isEmpty, !gone, known == nil, seen - began > 0.4, lastChange(pid) > searched || searched == 0 { searched = seen; if inTable(q, within: 0) { return } }
@@ -1554,7 +1745,12 @@ final class Act {
         syncEvents()
         waitQuiet(pid, atMost: 0.4)
         var snap = read()
-        leave()
+        if filled != nil, !snap.entries.contains(where: { e in e.isControl && !(e.id.map { id in before.entries.contains { $0.id == id } } ?? true) }) {
+            leaveBox()
+            waitQuiet(pid, atMost: 0.3)
+            snap = read()
+        }
+        leave(done: true)
         let start = CACurrentMediaTime()
         // A new page whose title came before its content.
         let title = { let d = diff(before, snap); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }

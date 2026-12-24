@@ -36,8 +36,8 @@ let tools: [[String: Any]] = [
         "foreground": ["type": "boolean", "description": "bring the app to the front for this act, then give the screen back. Default is background"], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "Picture of an app's window (or the whole screen). Use [x,y] pixels of it as targets in act. Only needed for things state cannot show.",
      "inputSchema": ["type": "object", "properties": ["app": ["type": "string"]]]],
-    ["name": "open", "description": "Start an app in the background, or open a file or url in it (quicker and surer than its Open dialog), and return its state.",
-     "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "file": ["type": "string", "description": "path or url to open in the app"]]]],
+    ["name": "open", "description": "Start an app in the background, or open a file or url in it (quicker and surer than its Open dialog), and return its state. Finder with a folder shows it, with a file it shows and selects that file: no need to go there by keys.",
+     "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "file": ["type": "string", "description": "full path or url to open in the app"]]]],
 ]
 
 func mcp(_ msg: [String: Any]) -> String? {

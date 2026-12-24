@@ -52,6 +52,7 @@ final class KeyFocus {
 
     func take(_ pid: pid_t, _ window: AXUIElement?) {
         guard postRecord != nil else { return }
+        lentKeys.end(pid, except: self)
         let focused = focusedWindowID(pid), front = isFront(pid)
         var target = windowID(window)
         if target == 0 || same(topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute)), window) { target = focused }
@@ -64,6 +65,17 @@ final class KeyFocus {
         Thread.sleep(forTimeInterval: 0.02)
     }
 
+    /// The same for a panel that another process draws in the app's window.
+    func move(_ pid: pid_t, _ window: UInt32) {
+        guard postRecord != nil, holder?.window != window else { return }
+        release()
+        record(pid, window, type: 0x0d, focus: 0x01)
+        record(pid, window, type: 0x01, focus: 0)
+        record(pid, window, type: 0x02, focus: 0)
+        holder = (pid, window, nil)
+        Thread.sleep(forTimeInterval: 0.02)
+    }
+
     func release() {
         guard let h = holder else { return }
         holder = nil
@@ -73,6 +85,30 @@ final class KeyFocus {
         } else { record(h.pid, h.window, type: 0x0d, focus: 0x02) }
     }
 }
+
+/// Some boxes close as soon as their app loses the keys ("Go to Folder" when it is a window of its own). An agent that opens one
+/// and looks at it before it goes on would never get to use it. So the keys stay with the app from that act to the next: until
+/// the same agent works there again, another one needs them, or half a minute is over.
+final class LentKeys {
+    private let lock = NSLock()
+    private var held: [pid_t: (keys: KeyFocus, session: Session)] = [:]
+
+    func lend(_ keys: KeyFocus, _ pid: pid_t, _ session: Session) {
+        lock.withLock { held[pid] = (keys, session) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { [weak keys] in
+            guard let keys, self.lock.withLock({ guard self.held[pid]?.keys === keys else { return false }; self.held[pid] = nil; return true }) else { return }
+            keys.release()
+        }
+    }
+    /// What this agent left with the app, to go on with.
+    func back(_ pid: pid_t, _ session: Session) -> KeyFocus? {
+        lock.withLock { guard let h = held[pid], h.session === session else { return nil }; held[pid] = nil; return h.keys }
+    }
+    func end(_ pid: pid_t, except keys: KeyFocus) {
+        lock.withLock { () -> KeyFocus? in guard let h = held[pid], h.keys !== keys else { return nil }; held[pid] = nil; return h.keys }?.release()
+    }
+}
+let lentKeys = LentKeys()
 
 typealias FrontProcessFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
 typealias PIDForPSNFn = @convention(c) (UnsafeRawPointer, UnsafeMutablePointer<pid_t>) -> Int32

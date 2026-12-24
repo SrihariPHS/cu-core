@@ -134,7 +134,21 @@ func act(_ args: [String: Any]) throws -> Reply {
     let steps = try Step.parse(args["steps"])
     if steps.count == 1, case .quit = steps[0], let name = args["app"] as? String, !name.isEmpty, runningApp(name) == nil { return Reply(text: "\(name) is not running") }
     let app = try launch(args["app"] as? String ?? "", nil)
-    if (args["foreground"] as? Bool) == true { return try inFront(app) { try act(app, steps, args) } }
+    if (args["foreground"] as? Bool) == true {
+        // Some boxes close when their app is no longer in front.
+        let pid = app.processIdentifier
+        var box: (window: AXUIElement, title: String)?
+        var reply = try inFront(app) {
+            let reply = try act(app, steps, args)
+            if let w = memory(pid).window, attrString(w, kAXSubroleAttribute) != "AXStandardWindow" { box = (w, title(w)) }
+            return reply
+        }
+        if let box, !isFront(pid) {
+            Thread.sleep(forTimeInterval: 0.15)
+            if attr(box.window, kAXRoleAttribute) == nil { reply.text += "\nnote: \"\(box.title)\" closed as this act ended and the app went behind again: open it and use it in one act" }
+        }
+        return reply
+    }
     // Behind means behind: a browser comes to the front by itself when its page asks something.
     if !isFront(app.processIdentifier), let url = app.bundleURL { frontGuard.keepBehind(url, 30, start: true) }
     defer { if let url = app.bundleURL { frontGuard.keepBehind(url, 3, start: false) } }
@@ -264,6 +278,18 @@ func openApp(_ args: [String: Any]) throws -> Reply {
     let name = args["app"] as? String ?? ""
     // It is this agent's turn in the app until its document is there: another one waiting for a window of its own would
     // take this one for it, and type there.
+    // A file "opened" in Finder is shown in its folder. Finder itself would hand it to the app it belongs to, or do nothing.
+    if runningApp(name)?.bundleIdentifier == "com.apple.finder", let document, !document.contains("://") {
+        let path = (document as NSString).expandingTildeInPath
+        var folder: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &folder), !folder.boolValue || NSWorkspace.shared.isFilePackage(atPath: path) {
+            var reply = try openApp(["app": name, "file": (path as NSString).deletingLastPathComponent])
+            // Its folder can still be filling.
+            let shown = FileManager.default.displayName(atPath: path)
+            do { _ = try act(["app": name, "steps": [["click": shown]], "return_state": false]) } catch { reply.text = "note: its folder is open, but the file could not be chosen in it: \(error)\n" + reply.text; return reply }
+            return try state(["app": name])
+        }
+    }
     let (app, note) = if document != nil, let app = runningApp(name) { try withTurn(app.processIdentifier) { try open(name, document, windowList(appElement(app.processIdentifier))) } } else { try open(name, document, []) }
     var reply = try state(["app": "\(app.processIdentifier)"])
     reply.text = note + reply.text

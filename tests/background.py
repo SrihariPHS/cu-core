@@ -18,6 +18,14 @@ def tool(name, **args):
     t = time.perf_counter(); r = json.loads(f.readline())["result"]
     return r["content"][0]["text"], r["isError"], (time.perf_counter() - t) * 1000
 def act(app, *steps): return tool("act", app=app, steps=list(steps))
+def agent():
+    """Another agent: a connection of its own."""
+    c = socket.socket(socket.AF_UNIX); c.connect(SOCK); g = c.makefile("rw")
+    def call(name, **args):
+        g.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n"); g.flush()
+        r = json.loads(g.readline())["result"]; return r["content"][0]["text"], r["isError"]
+    call.keep = c
+    return call
 def front(): return next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
 def read(p): return subprocess.run(["textutil", "-convert", "txt", "-stdout", p], capture_output=True, text=True).stdout if os.path.exists(p) else None
 def check(ok, what, detail=""):
@@ -75,6 +83,16 @@ tool("open", app="Finder", file=yard); act("Finder", {"key": "cmd+2"}, {"wait": 
 o = tool("act", app="Finder", foreground=True, steps=[{"drag": "two.txt", "to": "bin"}]); time.sleep(0.8); check(os.listdir(yard + "/bin") == ["two.txt"], f"a file dragged into a folder in list view ({o[2]:.0f} ms)", (o, os.listdir(yard), os.listdir(yard + "/bin")))
 o = act("Finder", {"key": "cmd+shift+n"}, {"type": "party 🎉\n"}); time.sleep(0.8); check("party 🎉" in os.listdir(yard), "a folder with an emoji in its name", (o, os.listdir(yard)))
 act("Finder", {"key": "cmd+w"})
+# A command that asks something ("Go to Folder…") hangs its question on the app's top window: it has to be this agent's, also when
+# another agent has opened one over it since. And the box has to be there for keys that follow at once, and for the next act.
+for x in ("mine", "theirs"): os.makedirs(f"{DIR}/{x}"); open(f"{DIR}/{x}/letter.txt", "w").close(); os.makedirs(f"{DIR}/{x}/in {x}")
+at = lambda w, a=tool: a("state", app="Finder")[0].count(f'"in {w} |') == 1
+o = tool("open", app="Finder", file=DIR + "/mine/letter.txt"); act("Finder", {"key": "cmd+2"}, {"wait": 400}); check(at("mine") and "*selected" in "".join(l for l in tool("state", app="Finder")[0].splitlines() if '"letter.txt |' in l), "a file opened in Finder is shown, and chosen, in its folder", o)
+other = agent(); other("open", app="Finder", file=DIR + "/theirs"); time.sleep(0.6)
+o = act("Finder", {"key": "cmd+shift+g"}, {"key": "cmd+a"}, {"type": DIR + "/yard"}, {"key": "enter"}, {"wait_for": "party 🎉"}); check(not o[1] and at("theirs", other), f"Go to Folder in a window that lies under another agent's ({o[2]:.0f} ms)", (o, other("state", app="Finder")[0][:300]))
+o = act("Finder", {"key": "cmd+shift+g"}); time.sleep(1.5); p = act("Finder", {"type": DIR + "/mine"}, {"key": "enter"}, {"wait_for": "in mine"}); check(not p[1] and at("theirs", other), f"the same in two acts, with a pause ({o[2]:.0f} + {p[2]:.0f} ms)", (o, p))
+o = act("Finder", {"key": "cmd+shift+g"}, {"wait_for": "Go to Folder"}, {"key": "escape"}); check(not o[1] and o[2] < 3000, f"waiting for a question by the name of its command ({o[2]:.0f} ms)", o)
+other("act", app="Finder", steps=[{"key": "cmd+w"}]); act("Finder", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
 for i, name in enumerate(("one", "two")):
     o = act("CuTextEdit", {"key": "cmd+n"}, {"type": f"saved {name}"}, {"key": "cmd+s"}, {"set": "Save As:", "value": f"{DIR}/inner/{name}"}, {"click": "Save"}, {"wait_gone": "Save As"}); time.sleep(0.4)
