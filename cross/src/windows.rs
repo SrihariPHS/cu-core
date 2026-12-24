@@ -513,29 +513,89 @@ impl Windows {
         (a, a + units(now.chars().skip(start).take(len).collect()))
     }
 
-    /// Put text into a field that is drawn by its app (WPF, WinUI, store apps) at its caret, and leave the caret after it.
-    fn splice(&self, el: &El, text: &str) -> Option<bool> {
+    /// The text of a field that is drawn by its app (WPF, WinUI, store apps), and where the selection in it starts and how long it is.
+    fn caret(&self, el: &El) -> Option<(Vec<u16>, usize, usize)> {
         unsafe {
             let value: IUIAutomationValuePattern = el.pattern(UIA_ValuePatternId)?;
-            if value.CurrentIsReadOnly().ok()?.as_bool() { return Some(false); }
-            let was = value.CurrentValue().ok()?.to_string();
+            if value.CurrentIsReadOnly().ok()?.as_bool() { return None; }
+            let units: Vec<u16> = value.CurrentValue().ok()?.to_string().encode_utf16().collect();
             let words: IUIAutomationTextPattern = el.pattern(UIA_TextPatternId)?;
             let doc = words.DocumentRange().ok()?;
             let picked = words.GetSelection().ok()?.GetElement(0).ok()?;
             let before = doc.Clone().ok()?;
             before.MoveEndpointByRange(TextPatternRangeEndpoint_End, &picked, TextPatternRangeEndpoint_Start).ok()?;
             let (a, n) = (before.GetText(-1).ok()?.len(), picked.GetText(-1).ok()?.len());
-            let units: Vec<u16> = was.encode_utf16().collect();
-            if a + n > units.len() { return None; }
+            (a + n <= units.len()).then_some((units, a, n))
+        }
+    }
+
+    fn pick(&self, el: &El, start: usize, len: usize) -> Option<()> {
+        unsafe {
+            let r = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange().ok()?;
+            r.MoveEndpointByRange(TextPatternRangeEndpoint_End, &r, TextPatternRangeEndpoint_Start).ok()?;
+            if start > 0 { r.Move(TextUnit_Character, start as i32).ok()?; }
+            r.MoveEndpointByRange(TextPatternRangeEndpoint_End, &r, TextPatternRangeEndpoint_Start).ok()?;
+            if len > 0 { r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, len as i32).ok()?; }
+            r.Select().ok()
+        }
+    }
+
+    /// Put `text` where `n` characters from `a` on were, and leave the caret after it.
+    fn put(&self, el: &El, units: &[u16], a: usize, n: usize, text: &str) -> Option<bool> {
+        unsafe {
+            let value: IUIAutomationValuePattern = el.pattern(UIA_ValuePatternId)?;
             let new = format!("{}{}{}", String::from_utf16_lossy(&units[..a]), text, String::from_utf16_lossy(&units[a + n..]));
             value.SetValue(&BSTR::from(new.as_str())).ok()?;
-            let caret = words.DocumentRange().ok()?;
-            let _ = caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
-            let _ = caret.Move(TextUnit_Character, (a + text.encode_utf16().count()) as i32);
-            let _ = caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start);
-            let _ = caret.Select();
+            self.pick(el, a + text.encode_utf16().count(), 0);
             Some(value.CurrentValue().ok()?.to_string().replace("\r\n", "\n").replace('\r', "\n") == new.replace("\r\n", "\n").replace('\r', "\n"))
         }
+    }
+    fn splice(&self, el: &El, text: &str) -> Option<bool> { let (units, a, n) = self.caret(el)?; self.put(el, &units, a, n, text) }
+
+    /// Such a field takes no keys while its window is behind, so what an editing key does is done to its text. False for any other key.
+    fn edit(&self, el: &El, key: &str, m: Mods) -> bool {
+        let Some((units, a, n)) = self.caret(el) else { return false };
+        let (end, len, line) = (a + n, units.len(), |c: &u16| *c == 10 || *c == 13);
+        // A sign can be two units long, and so is the end of a line.
+        let back = |p: usize| if p == 0 { 0 } else if p > 1 && ((0xdc00..0xe000).contains(&units[p - 1]) || units[p - 1] == 10 && units[p - 2] == 13) { p - 2 } else { p - 1 };
+        let on = |p: usize| if p >= len { len } else if p + 1 < len && ((0xd800..0xdc00).contains(&units[p]) || units[p] == 13 && units[p + 1] == 10) { p + 2 } else { p + 1 };
+        let start_of = |p: usize| if m.ctrl { 0 } else { units[..p].iter().rposition(line).map_or(0, |i| i + 1) };
+        let end_of = |p: usize| if m.ctrl { len } else { units[p..].iter().position(line).map_or(len, |i| p + i) };
+        if m.alt || m.meta || m.ctrl && !matches!(key, "home" | "end" | "a") { return false; }
+        let go = |p: usize| self.pick(el, p, 0).is_some();
+        match key {
+            "a" if m.ctrl && !m.shift => self.pick(el, 0, len).is_some(),
+            "delete" | "backspace" => { let from = if n > 0 { a } else { back(a) }; self.put(el, &units, from, end - from, "") == Some(true) }
+            "forwarddelete" | "del" => { let to = if n > 0 { end } else { on(a) }; self.put(el, &units, a, to - a, "") == Some(true) }
+            "home" if m.shift => { let s = start_of(a); self.pick(el, s, end - s).is_some() }
+            "end" if m.shift => self.pick(el, a, end_of(end) - a).is_some(),
+            "left" if m.shift => { let s = back(a); self.pick(el, s, end - s).is_some() }
+            "right" if m.shift => self.pick(el, a, on(end) - a).is_some(),
+            "home" => go(start_of(a)), "end" => go(end_of(end)),
+            "left" => go(if n > 0 { a } else { back(a) }), "right" => go(if n > 0 { end } else { on(a) }),
+            _ => false,
+        }
+    }
+
+    /// Give a control the keyboard within its own window, which stays where it is.
+    fn give_keys(&self, top: HWND, h: HWND) -> bool {
+        if gui(top).hwndFocus == h { return true; }
+        unsafe {
+            let (me, there) = (GetCurrentThreadId(), thread(h).0);
+            let joined = me != there && AttachThreadInput(me, there, true).as_bool();
+            let _ = SetFocus(Some(h));
+            if joined { let _ = AttachThreadInput(me, there, false); }
+        }
+        gui(top).hwndFocus == h
+    }
+
+    /// A window that was never in front can have nothing that takes the keys, and lets them go to waste. If it has one text box, that
+    /// is what they are for. False if there are several, and nobody said which.
+    fn someone_listens(&self, top: HWND) -> bool {
+        let f = gui(top).hwndFocus;
+        if !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } && !(f == top && class(top) != "Edit") { return true; }
+        let boxes: Vec<HWND> = each_window(Some(top)).into_iter().filter(|h| edits(*h) && style(*h).0 & ES_READONLY as u32 == 0 && unsafe { IsWindowVisible(*h).as_bool() && IsWindowEnabled(*h).as_bool() }).collect();
+        match boxes.len() { 0 => true, 1 => self.give_keys(top, boxes[0]), _ => false }
     }
 
     /// Everything that can be picked under an element.
@@ -739,22 +799,28 @@ impl Platform for Windows {
             let kind = class(h);
             // Browsers put their whole page in one window: that one having the keyboard says nothing about the field.
             if !kind.starts_with("Chrome_") && !kind.starts_with("Mozilla") {
-                unsafe {
-                    let (me, there) = (GetCurrentThreadId(), thread(h).0);
-                    let joined = me != there && AttachThreadInput(me, there, true).as_bool();
-                    // Giving a control the keyboard also makes its window the active one, and Windows lets a program that was only
-                    // just started come to the front once. Without the lock that one time was here, in front of the user.
-                    let locked = LockSetForegroundWindow(LSFW_LOCK).is_ok();
-                    let _ = SetFocus(Some(h));
-                    if locked { let _ = LockSetForegroundWindow(LSFW_UNLOCK); }
-                    if joined { let _ = AttachThreadInput(me, there, false); }
-                }
-                return gui(top).hwndFocus == h;
+                return self.give_keys(top, h);
             }
         }
         if matches!(&*el.framework(), "XAML" | "WPF") && el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).is_some() { self.focus.insert(app_pid(top), el.clone()); return true; }
         self.focus.remove(&app_pid(top));
         false
+    }
+
+    fn far_row(&mut self, w: &Window<El>, name: &str) -> Option<El> {
+        unsafe {
+            let top = self.uia.ElementFromHandle(window_of(w.key)).ok()?;
+            let lists = top.FindAll(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_IsItemContainerPatternAvailablePropertyId, &VARIANT::from(true)).ok()?).ok()?;
+            for i in 0..lists.Length().ok()? {
+                let Ok(list) = lists.GetElement(i).and_then(|l| l.GetCurrentPatternAs::<IUIAutomationItemContainerPattern>(UIA_ItemContainerPatternId)) else { continue };
+                let Ok(row) = list.FindItemByProperty(None, UIA_NamePropertyId, &VARIANT::from(BSTR::from(name))) else { continue };
+                if let Ok(p) = row.GetCurrentPatternAs::<IUIAutomationVirtualizedItemPattern>(UIA_VirtualizedItemPatternId) { let _ = p.Realize(); }
+                let el = El::of(row);
+                self.scroll_into_view(&el);
+                return Some(el);
+            }
+            None
+        }
     }
 
     fn select(&mut self, el: &El) -> bool { el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select().is_ok() && p.CurrentIsSelected().is_ok_and(|b| b.as_bool()) }) }
@@ -810,6 +876,7 @@ impl Platform for Windows {
 
     fn insert_text(&mut self, w: &Window<El>, text: &str) -> bool {
         let h = window_of(w.key);
+        if !self.real(w) && !self.focus.contains_key(&app_pid(h)) { self.someone_listens(h); }
         let to = gui(h).hwndFocus;
         if !to.is_invalid() && edits(to) && style(to).0 & ES_READONLY as u32 == 0 {
             // A single line ends the typing with a key press the app may be waiting for.
@@ -826,14 +893,7 @@ impl Platform for Windows {
             let (a, b) = self.units(el, h, start, len);
             return send(h, EM_SETSEL, a, b as isize).is_some();
         }
-        let pick = || unsafe {
-            let r = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange().ok()?;
-            r.MoveEndpointByRange(TextPatternRangeEndpoint_End, &r, TextPatternRangeEndpoint_Start).ok()?;
-            if start > 0 { r.Move(TextUnit_Character, start as i32).ok()?; }
-            r.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, len as i32).ok()?;
-            r.Select().ok()
-        };
-        pick().is_some()
+        self.pick(el, start, len).is_some()
     }
 
     fn replace(&mut self, el: &El, start: usize, len: usize, text: &str) -> bool {
@@ -894,7 +954,18 @@ impl Platform for Windows {
             if let Some(i) = all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q))) {
                 // A page is told of the choice when the option is pressed, and not when it is only marked as the chosen one.
                 let web = matches!(&*el.framework(), "Chrome" | "Gecko");
-                let done = web && act_on(&all[i].0) || self.select(&all[i].0) || self.press(&all[i].0)?;
+                let name = all[i].1.clone();
+                if web {
+                    let end = |ms| Instant::now() + Duration::from_millis(ms);
+                    let took = |x: &mut Self, until: Instant| loop { if x.text(el) == name { return true; } if Instant::now() > until { return false; } std::thread::sleep(Duration::from_millis(20)); };
+                    if act_on(&all[i].0) && took(self, end(400)) { return Ok(()); }
+                    // Closed and with the keyboard, it takes the option whose name is typed.
+                    if let Some(p) = &list { unsafe { let _ = p.Collapse(); } }
+                    let _ = unsafe { x.SetFocus() };
+                    self.type_text(w, &name)?;
+                    if took(self, end(600)) { return Ok(()); }
+                }
+                let done = self.select(&all[i].0) || self.press(&all[i].0)?;
                 if let Some(p) = &list { unsafe { let _ = p.Collapse(); } }
                 if done { return Ok(()); }
                 let at = self.rect(&all[i].0).ok_or("the option has no place on screen")?.center();
@@ -984,6 +1055,7 @@ impl Platform for Windows {
         mods.shift |= shift;
         if self.real(w) { return with_real_keys(mods, || { strike(vk, extended, true); strike(vk, extended, false); Ok(()) }); }
         if mods.meta { return Err("keys with Windows go to the system, not to an app: use foreground".into()); }
+        if let Some(el) = self.focus.get(&app_pid(window_of(w.key))) { if self.edit(el, key, mods) { return Ok(()); } } else { self.someone_listens(window_of(w.key)); }
         let h = self.keys_go_to(window_of(w.key));
         let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as isize;
         let alt = mods.alt && !mods.ctrl;
@@ -1002,6 +1074,7 @@ impl Platform for Windows {
             }
             return Ok(());
         }
+        if !self.focus.contains_key(&app_pid(h)) && !self.someone_listens(h) { return Err("no field in this window has the caret, so nothing was typed: click the one you mean first".into()); }
         let to = self.keys_go_to(h);
         for c in text.chars() {
             match c { '\n' => self.key(w, "return", Mods::default())?, '\t' => self.key(w, "tab", Mods::default())?, c => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { post(to, WM_CHAR, *u as usize, 1)?; } } }
@@ -1011,7 +1084,7 @@ impl Platform for Windows {
 
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).map(key_of) }
-    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
+    fn bring_to_front(&mut self, key: u64) -> bool { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; self.guard.stand_down(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool {
         let (p, s) = (at.unwrap_or_default(), size.unwrap_or_default());
@@ -1043,10 +1116,14 @@ impl Platform for Windows {
         let Some(turn) = Turn::take(&app.pid.to_string(), ms) else { return false };
         self.turn = Some(turn);
         self.guard.arm(app.pid, "", Duration::from_secs(30));
+        // While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or
+        // presses Alt.
+        let locked = unsafe { LockSetForegroundWindow(LSFW_LOCK) };
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("front locked: {}", locked.is_ok()); }
         true
     }
     /// A busy app can open the window that was asked for, and put it in front, well after the act is over.
-    fn leave(&mut self) { self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
+    fn leave(&mut self) { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
 }
 
 // ---- keys

@@ -377,6 +377,8 @@ impl<P: Platform> Engine<P> {
             Match::Many(all) => return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))),
             Match::None => {}
         }
+        let w = self.window(&act.app.clone())?.0;
+        if let Some(e) = self.p.far_row(&w, name) { return Ok(Target::El(e)); }
         if let Ok(spots) = self.spots(&act.app.clone()) {
             if let Match::One(hit) = find(name, &spots) { act.notes.push(format!("\"{name}\" found by reading the picture")); return Ok(hit.target.clone().unwrap()); }
         }
@@ -529,6 +531,9 @@ impl<P: Platform> Engine<P> {
                     if !self.p.set_text(&e, &whole.replacen(find.as_str(), with, turns)) { return Err("this text cannot be edited in place: click it and type".into()); }
                     break;
                 }
+                // What is typed next belongs in this text.
+                let w = self.enter(act)?;
+                self.p.focus(&w, &e);
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
             }

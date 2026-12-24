@@ -19,6 +19,7 @@ jobs:
     # Windows Server on Intel, and Windows 11 on ARM.
     strategy: { fail-fast: false, matrix: { os: [windows-latest, windows-11-arm] } }
     runs-on: ${{ matrix.os }}
+    env: { CU_TRACE: 1 }
     defaults: { run: { working-directory: cross, shell: bash } }
     steps:
       - uses: actions/checkout@v4

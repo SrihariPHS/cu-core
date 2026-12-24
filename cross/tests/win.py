@@ -27,6 +27,9 @@ def check(ok, what, *more):
     global seen
     judge(ok, what, *more); now = log(USER)["lost"]
     if now != seen: print(f"     the user's window lost the front {now - seen}x here", flush=True); steals.append(what); seen = now
+if "GITHUB_ACTIONS" in os.environ: # Windows' own first steps lie over the whole screen of a new machine
+    import ctypes; u = ctypes.windll.user32; u.GetForegroundWindow.restype = ctypes.c_void_p; h = ctypes.c_void_p(u.GetForegroundWindow()); c, p = ctypes.create_unicode_buffer(200), ctypes.c_ulong(); u.GetClassNameW(h, c, 200); u.GetWindowThreadProcessId(h, ctypes.byref(p))
+    if c.value == "Windows.UI.Core.CoreWindow": subprocess.run(["taskkill", "/F", "/PID", str(p.value)], capture_output=True); time.sleep(1.5)
 shop = app("shop"); time.sleep(3); user = app("person", "user"); time.sleep(2)
 a = Agent(); act = lambda *s, **k: a.act("shop", *s, **k); start = seen = log(USER)["lost"]
 out, _, ms = a.tool("state", app="shop"); check('TextField "Name"' in out and 'CheckBox "Gift wrap"' in out and '"Country" = "Australia"' in out, f"standard controls read ({ms:.0f} ms)", out)

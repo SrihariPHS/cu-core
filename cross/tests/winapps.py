@@ -27,6 +27,8 @@ def check(ok, what, *more):
     """Says also in which step the user's window lost the front."""
     global step; judge(ok, what, *more); n = lost()
     if n != step: print(f"     the user's window lost the front {n - step}x here", flush=True); step = n
+if "GITHUB_ACTIONS" in os.environ and "CoreWindow" in who(): # Windows' own first steps lie over the whole screen of a new machine
+    print("closing:", who()); subprocess.run(["taskkill", "/F", "/PID", who().rsplit(" ", 1)[1]], capture_output=True); time.sleep(1.5)
 print("in front:", who(), flush=True); picture("start"); step = lost()
 def in_front(what, most):
     """The user's window is in front again; `most`: how often an app may have been there for a blink."""
@@ -62,6 +64,7 @@ if "wpf" in which:
     o = act({"menu": "File > Ask..."}, {"wait_for": "Something else"}); check(o[1] and "asks something first" in o[0] and "Really?" in o[0] and o[2] < 4000, f"a wait that a question holds up says so ({o[2]:.0f} ms)", o); act({"click": "No"})
     o = act({"click": "Load price"}, {"wait_for": "Price is"}); check("Price is $37" in o[0], f"wait for a slow result ({o[2]:.0f} ms)", o)
     o = act({"click": "Name"}, {"key": "end"}, {"type": "!"}, {"key": "backspace"}, {"key": "backspace"}); check(log()["name"] == "Grace Höppe", "single keys", (o, log()["name"]))
+    o = act({"set": "Notes", "value": "one\ntwo"}, {"click": "Notes"}, {"key": "ctrl+home"}, {"key": "end"}, {"type": "!"}, {"key": "ctrl+end"}, {"key": "shift+home"}, {"type": "2"}); check(log()["notes"].replace("\r", "") == "one!\n2", "keys that move and select in a text of two lines", (o, log()["notes"]))
     o = act({"click": "Save order"}); check(log()["saved"] == 1, "button", (o, log()))
     in_front("working in WPF", 2)
     b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act(SHOP, *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
@@ -93,9 +96,9 @@ if "notepad" in which:
     q = a.act("explorer", {"set": "letter to Ann", "value": "letter to Bob.txt"}); check(os.path.exists(os.path.join(d, "letter to Bob.txt")), f"and renamed there ({q[2]:.0f} ms)", q); o = a.act("notepad", {"quit": True}); print(o[0][:300])
 
 if "calc" in which:
-    o = a.tool("open", app="calc"); o = until("Calculator", "Five", 15); print(o[0][:900])
-    if "Five" not in o[0]: print("skipped: no Calculator here")
+    o = a.tool("open", app="calc"); o = until("Calculator", '"Equals"', 15); n = lambda new, old: new if f'"{new}"' in o[0] else old
+    if '"Equals"' not in o[0]: check(False, "Calculator", o)
     else:
         in_front("Calculator opened", 3)
-        o = a.act("Calculator", {"click": "Seven"}, {"click": "Multiply by"}, {"click": "Six"}, {"click": "Equals"}); check("42" in o[0], f"a sum in Calculator ({o[2]:.0f} ms)", o); in_front("working in Calculator", 1)
+        o = a.act("Calculator", {"click": n("Seven", "7")}, {"click": n("Multiply by", "Multiply")}, {"click": n("Six", "6")}, {"click": "Equals"}); check("42" in o[0], f"a sum in Calculator ({o[2]:.0f} ms)", o); in_front("working in Calculator", 1)
 picture("end-" + which[0]); print("all passed" if not client.failed else f"{client.failed} failed", flush=True); end(client.failed > 0)
