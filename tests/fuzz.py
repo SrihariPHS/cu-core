@@ -85,7 +85,7 @@ def until(ok, seconds):
 
 def person():
     """How often the user's window lost the front, and what is written in it."""
-    if mac: return mac.away, " ".join(mac.who)
+    if mac: return mac.away + mac.keys, " ".join(sorted(mac.who))
     for _ in range(40):
         try: u = json.load(open(os.environ["CU_USER_LOG"], encoding="utf-8")); return u.get("lost", 0), u.get("name") or u.get("text") or ""
         except (ValueError, OSError): time.sleep(0.02)
