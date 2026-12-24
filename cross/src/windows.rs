@@ -293,11 +293,11 @@ fn to_front(h: HWND) -> bool {
 // ---- reading
 
 #[rustfmt::skip]
-const PROPERTIES: [UIA_PROPERTY_ID; 30] = [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+const PROPERTIES: [UIA_PROPERTY_ID; 32] = [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
     UIA_ClassNamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_IsPasswordPropertyId, UIA_FrameworkIdPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_BoundingRectanglePropertyId, UIA_AriaRolePropertyId,
     UIA_IsValuePatternAvailablePropertyId, UIA_ValueValuePropertyId, UIA_ValueIsReadOnlyPropertyId, UIA_IsTogglePatternAvailablePropertyId, UIA_ToggleToggleStatePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsRangeValuePatternAvailablePropertyId, UIA_RangeValueValuePropertyId, UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId,
-    UIA_IsTextPatternAvailablePropertyId, UIA_GridRowCountPropertyId, UIA_IsInvokePatternAvailablePropertyId];
+    UIA_IsTextPatternAvailablePropertyId, UIA_GridRowCountPropertyId, UIA_IsInvokePatternAvailablePropertyId, UIA_IsGridItemPatternAvailablePropertyId, UIA_GridItemColumnPropertyId];
 
 /// An element with what it said when asked, and how to get to its children if they did not come along with it.
 struct Seen<'a>(IUIAutomationElement, Option<&'a Step>);
@@ -332,6 +332,8 @@ fn role(s: &Seen, web: bool) -> &'static str {
         UIA_EditControlTypeId => if can(UIA_IsValuePatternAvailablePropertyId) || can(UIA_IsTextPatternAvailablePropertyId) { if multiline(s) { "TextArea" } else { "TextField" } } else { "Text" },
         UIA_DocumentControlTypeId => if web || matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") { "WebArea" } else { "TextArea" },
         UIA_HyperlinkControlTypeId => "Link", UIA_ImageControlTypeId => "Image", UIA_ListControlTypeId | UIA_TreeControlTypeId => "List", UIA_DataGridControlTypeId | UIA_TableControlTypeId => "Table",
+        // Browsers call the cells of a table what they call its rows.
+        UIA_DataItemControlTypeId if can(UIA_IsGridItemPatternAvailablePropertyId) && matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") => "Cell",
         UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TreeItemControlTypeId => "Row", UIA_MenuControlTypeId => "Menu", UIA_MenuBarControlTypeId => "MenuBar", UIA_MenuItemControlTypeId => "MenuItem",
         UIA_ProgressBarControlTypeId => "Progress", UIA_SliderControlTypeId => "Slider", UIA_SpinnerControlTypeId => "Stepper", UIA_TabControlTypeId => "TabGroup", UIA_TabItemControlTypeId => "Tab",
         UIA_TextControlTypeId => if s.text(UIA_AriaRolePropertyId) == "heading" { "Heading" } else { "Text" }, UIA_WindowControlTypeId => "Window",
@@ -461,11 +463,17 @@ impl Windows {
         if matches!(role, "TextField" | "Stepper") || (matches!(role, "PopUpButton" | "MenuItem") && n.expanded != Some(true)) { return Some(n); }
         if role == "TextArea" { return Some(n); }
         let web = web || role == "WebArea";
-        for c in s.children() {
+        let mut inside = s.children();
+        // Rows out of view were left out. Of a small table on a page they are wanted, as everything below the fold is.
+        let whole = if web && role == "Table" && (1..=60).contains(&n.total_rows) && inside.len() < n.total_rows { self.all.as_ref().and_then(|r| unsafe { s.0.BuildUpdatedCache(r) }.ok()) } else { None };
+        if let Some(t) = whole { inside = Seen(t, None).children(); }
+        for c in inside {
             if c.kind() == UIA_HeaderControlTypeId && matches!(role, "Table" | "List") { n.columns = c.children().iter().map(|h| h.text(UIA_NamePropertyId)).collect(); continue; }
             if let Some(mut k) = self.node(&c, web, false, minimized, focus, typed, limit) {
                 // Cells of a table say their content as text or as value.
                 if role == "Row" && matches!(k.role, "Text" | "TextField" | "Group") && k.children.is_empty() { if k.label.is_empty() || (!k.value.is_empty() && k.role == "TextField") { k.label = std::mem::take(&mut k.value); } k.role = "Cell"; }
+                // An empty cell is not mentioned: it is missed by the number of the next one.
+                if web && role == "Row" && k.role == "Cell" { while n.children.len() < c.int(UIA_GridItemColumnPropertyId).clamp(0, 200) as usize { n.children.push(Node::new(k.el.clone(), "Cell")); } }
                 n.children.push(k);
             }
         }
