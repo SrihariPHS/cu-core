@@ -6,12 +6,14 @@ and random steps on them. After every act the page's own events say what really 
 
 wrong    done was said, and the page knows something else. This must never happen.
 refused  an error was given for something that can be done.
+FRONT    the user's window lost the front, or got text that was meant for the app. Only with --user: a window that writes
+         {"lost": times, "name": its text} to the file named by CU_USER_LOG (cross/tests/win_app.c, user_app.py).
 Any page can be repeated with --seed N --pages 1."""
 import argparse, collections, http.server, json, os, random, re, shlex, subprocess, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(here, "..", "cross", "tests"))
 from client import Agent
 p = argparse.ArgumentParser(); p.add_argument("--app", default=""); p.add_argument("--open"); p.add_argument("--pages", type=int, default=20); p.add_argument("--seed", type=int, default=1); p.add_argument("--acts", type=int, default=6)
-p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("-v", action="store_true"); o = p.parse_args()
+p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("-v", action="store_true"); o = p.parse_args()
 MOODS = ["calm", "slow", "redraw", "stall", "shift"]; ALL = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
 THINGS = "Amber Birch Cedar Delta Ember Fjord Grove Hazel Iris Jade Kelp Lilac Maple North Ocean Pearl Quartz River Stone Tulip Umber Violet Willow Yarrow Zephyr".split()
 ENDS = ["", "", " name", " of guest", " (optional)", " No. 2", " & more", " über", " – total"]
@@ -81,20 +83,29 @@ def until(ok, seconds):
         time.sleep(0.02)
     return ok()
 
+def person():
+    """How often the user's window lost the front, and what is written in it."""
+    for _ in range(40):
+        try: u = json.load(open(os.environ["CU_USER_LOG"], encoding="utf-8")); return u.get("lost", 0), u.get("name") or u.get("text") or ""
+        except (ValueError, OSError): time.sleep(0.02)
+    return 0, ""
+
 spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-a = Agent(); app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []
+a = Agent(); app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = None
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
     spec = page(seed); r = random.Random(seed * 7919)
     if not until(lambda: known(), 25): print("the page did not come up", seed); done["no page"] += 1; continue
     a.act(app, {"wait_for": f"Page {seed}", "timeout": 10})
+    if o.user and not front: a.act(o.user, {"focus": True}); time.sleep(1); front = person()
     for turn in range(o.acts):
         now = {c["id"]: c["value"] for c in spec["controls"]}; steps, whose, want = [], [], dict(now)
         for c in r.sample(spec["controls"], min(len(spec["controls"]), r.randint(1, 4))):
             s, w, way = move(r, c, want[c["id"]]); steps += s; whose += [(c, way)] * len(s); want[c["id"]] = w
-        t, err, ms = a.act(app, *steps); took.append(ms / len(steps))
+        t, err, ms = a.act(app, *steps); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
+        if o.user and (now_front := person()) != front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}")); front = now_front
         if err:
             m = re.search(r"step (\d+)", t); at = int(m[1]) - 1 if m else 0; c, way = whose[min(at, len(whose) - 1)]; done["refused"] += 1; done["steps"] += at
             until(lambda: False, 1.0); bad.append(("refused", spec["mood"], c["kind"], way, seed, turn, steps[at] if at < len(steps) else None, t.split("\n")[0][:300]))
@@ -105,12 +116,15 @@ for seed in range(o.seed, o.seed + o.pages):
                     if known().get(c["id"]) != want[c["id"]]:
                         mine = [(s, w) for s, (x, w) in zip(steps, whose) if x is c]
                         bad.append(("WRONG" if mine else "TOUCHED", spec["mood"], c["kind"] + ("/" + c["on"] if c["kind"] in ("text", "area") else ""), mine[0][1] if mine else "-", seed, turn, steps if not mine else [s for s, _ in mine], f"wanted {want[c['id']]!r}, page knows {known().get(c['id'])!r}", t[:500]))
-        if o.v or bad and bad[-1][4:6] == (seed, turn): [print(*b[:7], "\n      ", *b[7:], flush=True) for b in bad if b[4:6] == (seed, turn)]
+        if bad and bad[-1][4:6] == (seed, turn):
+            [print(*b[:7], "\n      ", *b[7:], flush=True) for b in bad if b[4:6] == (seed, turn)]
+            if o.v: print("       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
         for c in spec["controls"]: c["value"] = known().get(c["id"], c["value"])
         if err and re.search("dialog|Remove", t): a.act(app, {"click": "Keep it"})
 table = collections.Counter((b[0], b[2], b[3], b[1]) for b in bad)
 print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {time.time() - start:.0f} s"); [print(f"{n:4} ", *k) for k, n in table.most_common(40)]
+print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lambda m: -m[0])[:8]]
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
 if browser: browser.kill()
-sys.stdout.flush(); os._exit(bool(done["WRONG"] or done["no page"]))
+sys.stdout.flush(); os._exit(bool(done["WRONG"] or done["FRONT"] or done["no page"]))
