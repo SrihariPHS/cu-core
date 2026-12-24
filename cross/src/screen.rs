@@ -73,7 +73,8 @@ impl<E: Clone> Printer<E> {
     fn node(&mut self, n: &Node<E>, cell: &str, row: &mut Option<Vec<String>>) {
         let mut label = n.label.trim().to_string();
         if wants_caption(n.role) { label = label.trim_end_matches([':', ' ']).to_string(); }
-        let mut value = if n.value.trim() == label { String::new() } else { n.value.clone() };
+        // Said twice is noise, but a box called "Colour" that holds "Colour" is not empty.
+        let mut value = if n.value.trim() == label && !matches!(n.role, "PopUpButton" | "ComboBox" | "TextField" | "TextArea" | "SearchField") { String::new() } else { n.value.clone() };
         if n.role == "Text" && label.is_empty() { label = std::mem::take(&mut value); }
         if !is_control(n.role) && label == self.title { label.clear(); }
 
@@ -185,6 +186,13 @@ pub fn diff<E>(before: &Screen<E>, after: &Screen<E>) -> String {
     for e in &after.entries {
         if e.is_note() { if !notes.contains(e.text.as_str()) && !e.text.starts_with("# rows") { out.push(e.text.clone()); } continue; }
         match old.get(e.id.as_str()) { Some(t) if *t == e.text => {} Some(_) => out.push(format!("~ {}", e.line())), None => out.push(format!("+ {}", e.line())) }
+    }
+    // As many things in each list as before, and others of them in view: it scrolled, and what is out of view is still there.
+    let totals = |s: &Screen<E>| s.entries.iter().filter(|e| e.is_note() && e.text.starts_with("# rows ")).filter_map(|e| e.text.split(" of ").nth(1)?.split(' ').next()?.parse::<usize>().ok()).collect::<Vec<_>>();
+    let is_row = |l: &String| l.contains(" Row") || l.contains("[r");
+    if gone.iter().any(is_row) && out.iter().any(|l| l.starts_with("+ ") && is_row(l)) && !totals(before).is_empty() && totals(before) == totals(after) {
+        gone.retain(|l| !is_row(l));
+        out.push("# this list has as many items as before: rows with + came into view".into());
     }
     if out.len() > 80 {
         let mut t = format!("(large change: new state)\n{}", after.entries.iter().take(120).map(|e| e.line()).collect::<Vec<_>>().join("\n"));
@@ -312,5 +320,18 @@ mod tests {
         assert!(matches!(find("bin", &s.entries), Match::One(e) if e.id == "e2"));
         assert!(matches!(find("Bin", &s.entries), Match::One(e) if e.id == "e1"));
         assert!(matches!(find("BIN", &s.entries), Match::Many(v) if v.len() == 2));
+    }
+
+    #[test]
+    fn a_list_that_scrolled_lost_nothing() {
+        let list = |first: usize, total: usize| {
+            let mut s: Screen<u32> = Screen::default();
+            s.entries.push(Entry::note(format!("# rows {first}-{} of {total} (state with find searches all)", first + 1)));
+            for i in first..first + 2 { let mut e = Entry::note(format!("Row[r{i}] \"Item {i}\"")); e.id = format!("e{i}"); e.role = "Row"; s.entries.push(e); }
+            s
+        };
+        let scrolled = diff(&list(1, 90), &list(5, 90));
+        assert!(!scrolled.contains("- ") && scrolled.contains("+ e5 Row[r5]") && scrolled.contains("came into view"), "{scrolled}");
+        assert!(diff(&list(1, 90), &list(2, 89)).contains("- e1 Row[r1]"));
     }
 }

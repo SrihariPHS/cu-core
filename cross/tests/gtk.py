@@ -24,7 +24,10 @@ def act(*s, **k):
     if typing and (after["lost"], after["clicks"]) != (before["lost"], before["clicks"]) and "Open Sheet" not in str(s): print("     disturbed the user:", s, before["lost"], "->", after["lost"], "clicks", after["clicks"])
     if typing and "TheUser" not in sh("xdotool", "getactivewindow", "getwindowname"): print("     active window is wrong after", s, sh("xprop", "-root", "_NET_ACTIVE_WINDOW"))
     return r
-sh("wmctrl", "-a", "TheUser"); time.sleep(0.3)
+# The windows of both programs may still be on their way, and the last one to come gets the front.
+for _ in range(20):
+    sh("wmctrl", "-a", "TheUser"); time.sleep(0.3)
+    if all("TheUser" in (sh("xdotool", "getactivewindow", "getwindowname"), time.sleep(0.2))[0] for _ in range(3)): break
 check("TheUser" in next((l for l in a.tool("apps")[0].splitlines() if l.endswith(" front")), ""), "the user's window is in front", a.tool("apps"))
 sh("xdotool", "mousemove", "700", "500"); lost = user()["lost"]
 typing = True; typed = 0

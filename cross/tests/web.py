@@ -23,6 +23,7 @@ o = act({"set": "Gift wrap", "value": True}, {"click": "Fast"}); l = log(); chec
 o = act({"set": "Quantity", "value": 5}); check(log().get("qty") == "5", "slider", (o, log().get("qty")))
 o = act({"click": "Load price"}, {"wait_for": "Price is"}); check("Price is $37" in o[0], f"wait for a slow result ({o[2]:.0f} ms)", o)
 o = act({"click": "HIT ME"}); e = log()["events"]; check(any(x[0] == "mousedown" and 80 < x[1] < 200 for x in e), "click words drawn on a canvas", (o, e))
+o = act({"click": "Add a candle"}, {"click": "Add a candle"}, {"click": "Add a candle"}); check(log().get("candles") == 3, "press a button three times that the page draws anew each time", (o, log().get("candles")))
 o = act({"click": "Place order"}, {"wait_for": "Order placed"}); check(log().get("submitted") and "Order placed for Grace" in o[0], "press a button far below the fold", o)
 u = json.load(open(USER)); check(u["lost"] == start and u["clicks"] == 0 and not u["text"], "the user's window kept its focus throughout", u)
 a.close(); [p.kill() for p in (server, person)]; done()
