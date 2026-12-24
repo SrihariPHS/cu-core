@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        args: ["edge --seed 0", "edge --seed 1000", "edge --seed 2000 --covered", "edge --seed 3000 --mood calm", "edge --seed 4000 --mood stall", "edge --seed 5000 --mood redraw"]
+        args: ["wpf --seed 0", "wpf --seed 1000 --mood calm", "winforms --seed 0", "winforms --seed 1000 --mood calm"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
