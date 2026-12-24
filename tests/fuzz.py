@@ -137,6 +137,6 @@ print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {
 print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lambda m: -m[0])[:8]]
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
-if typist: typist.stop()
+if typist: print(f'the user typed {typist.total} letters meanwhile'); typist.stop()
 if browser: browser.kill()
 sys.stdout.flush(); os._exit(bool(done["WRONG"] or done["FRONT"] or done["no page"]))

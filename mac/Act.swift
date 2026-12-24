@@ -603,7 +603,7 @@ final class Act {
     /// In two windows, as far as can be told. A sheet is a window of its own.
     private func apart(_ a: AXUIElement, _ b: AXUIElement) -> Bool { let x = windowID(a), y = windowID(b); return x != 0 && y != 0 && x != y }
 
-    private func menuNext() throws { try beforeMenu(); menuAsked = true }
+    private func menuNext() throws { try beforeMenu(pid); menuAsked = true }
 
     private func press(_ t: Target, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) throws {
         let p = try point(t)

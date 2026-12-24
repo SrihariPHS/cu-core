@@ -24,7 +24,7 @@ class Typist:
     KEYS = dict(zip("asdfhgzxcvbqweryt", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17]))
     def __init__(self, app, log, pause=0.045):
         g = self.g = Front.services; g.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p; g.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]; g.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]; g.CFRelease.argtypes = [ctypes.c_void_p]; g.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-        self.log, self.sent, self.busy, self.on, self.pause = log, "", threading.Lock(), True, pause
+        self.log, self.sent, self.busy, self.on, self.pause, self.total = log, "", threading.Lock(), True, pause, 0
         self.p = subprocess.Popen([app], env={**os.environ, "CU_FUZZ_LOOK": "user", "CU_USER_LOG": log}); time.sleep(1.5); threading.Thread(target=self.run, daemon=True).start()
     def run(self):
         r = random.Random(1)
@@ -32,7 +32,7 @@ class Typist:
             with self.busy:
                 k = r.choice(list(self.KEYS))
                 for d in (True, False): e = self.g.CGEventCreateKeyboardEvent(None, self.KEYS[k], d); self.g.CGEventSetFlags(e, 0); self.g.CGEventPost(0, e); self.g.CFRelease(e); time.sleep(0.008)
-                self.sent += k
+                self.sent += k; self.total += 1
             time.sleep(self.pause)
     def got(self):
         try: return json.load(open(self.log))["text"]

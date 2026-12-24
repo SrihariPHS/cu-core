@@ -1,6 +1,7 @@
 // Focus without raise: an app's window becomes key while the user's app stays in front.
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import Foundation
 import QuartzCore
 
@@ -101,6 +102,8 @@ final class UserKeys {
         guard let owner, let pidForPSN, owner(&psn, &id) == 0, pidForPSN(psn, &pid) == 0, pid > 0 else { return nil }
         return pid
     }
+    /// While somebody asks for a password, macOS shows key presses to nobody else.
+    var guarding: Bool { lock.withLock { owner != nil && !working.isEmpty && tap.map(CGEvent.tapIsEnabled) ?? false } && !IsSecureEventInputEnabled() }
     func begin(_ pid: pid_t) {
         lock.withLock { working[pid, default: 0] += 1; if tap == nil { start() } }
         if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
