@@ -1,6 +1,6 @@
 {
   "server": "aside",
-  "binary": "/Users/srihari/.local/bin/munim-computer-use",
+  "binary": "~/.local/bin/munim-computer-use",
   "version": "0.17.0",
   "expected_version": "0.17.0",
   "server_info": {
@@ -1752,7 +1752,7 @@
     {
       "name": "Terminal",
       "pass": true,
-      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 4958) with 1 window. Read it with get_app_state app=\"4958\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:26:54 on ttys002 You have new mail. srihari@Sriharis-M\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)"
+      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 4958) with 1 window. Read it with get_app_state app=\"4958\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:26:54 on ttys002 You have new mail. user@mac\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)"
     },
     {
       "name": "Calendar",
@@ -1812,7 +1812,7 @@
     {
       "name": "Terminal",
       "pass": true,
-      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 5579) with 1 window. Read it with get_app_state app=\"5579\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:32:29 on ttys002 You have new mail. srihari@Sriharis-M\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)",
+      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 5579) with 1 window. Read it with get_app_state app=\"5579\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:32:29 on ttys002 You have new mail. user@mac\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)",
       "wall_ms": 5224,
       "calls": 9
     },
@@ -1885,7 +1885,7 @@
     "terminal": {
       "name": "Terminal",
       "pass": true,
-      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 5579) with 1 window. Read it with get_app_state app=\"5579\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:32:29 on ttys002 You have new mail. srihari@Sriharis-M\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)",
+      "detail": "launch ok=True 'launched Terminal \u2014 it is running as Terminal (pid 5579) with 1 window. Read it with get_app_state app=\"5579\"'; activate ok=True; snap1 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True}; ctrl+c ok=True resp='pressed ctrl+c'; click surface eid=e2 line='[e2] TextArea \"shell\" value=\"Last login: Wed Dec  9 17:32:29 on ttys002 You have new mail. user@mac\u2026\" (focused)' ok=True; type_text ok=True resp='typed 17 characters'; Return ok=True; snap2 ok=True ev={'elements': 6, 'windows': 1, 'has_window_word': True, 'windows_ge_1': True} marker_visible=False evidence=[]; quit: cmd+q ok=True 'pressed cmd+q'; NOTE marker_visible=False (pass is the protocol criterion: snapshot ok windows>=1)",
       "wall_ms": 5224,
       "calls": 9
     },

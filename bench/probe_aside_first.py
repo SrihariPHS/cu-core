@@ -1,7 +1,8 @@
+import os
 import json, subprocess, threading, queue, time
 def run(label, first_query):
     subprocess.run(["pkill","-x","Clock"]); time.sleep(0.6)
-    p = subprocess.Popen(["/Users/srihari/.local/bin/munim-computer-use"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+    p = subprocess.Popen([os.path.expanduser("~/.local/bin/munim-computer-use")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
     q = queue.Queue()
     threading.Thread(target=lambda: [q.put(l) for l in p.stdout], daemon=True).start()
     def call(obj, timeout=120):

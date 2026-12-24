@@ -1,4 +1,4 @@
-[2026-12-09T14:31:49] START coreuse-only verify-20 driver (subagent B) server=/Users/srihari/.local/bin/coreuse only=all
+[2026-12-09T14:31:49] START coreuse-only verify-20 driver (subagent B) server=~/.local/bin/coreuse only=all
 [2026-12-09T14:31:49] ADAPTATIONS: JSON elements AX-roles label=title|description|value; full=true+force_fresh for verify snapshots (default interactive-only excludes StaticText); click match needs app field; press_key chords cmd+q confirm; windows=len(windows); ImageCapture bundle fallback com.apple.Image_Capture if com.apple.ImageCapture fails.
 [2026-12-09T14:31:49] NOTE: prior subagent-A leftovers possible (Notes 'verify-20-note', blank Stickies); recorded in evidence, not silently passed.
 [2026-12-09T14:31:54] [Calculator] PASS wall=3402ms calls=12 retries=0 :: display shows 15 | display StaticText values=['7+8', '15'] windows=1

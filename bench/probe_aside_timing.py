@@ -1,3 +1,4 @@
+import os
 import json, subprocess, threading, queue, time, sys
 def run(binary, name):
     p = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
@@ -29,6 +30,6 @@ def run(binary, name):
         tool("press_key", {"key":"cmd+q","app":"com.apple.clock","confirm":True})
     p.stdin.close(); p.wait(timeout=10)
 subprocess.run(["pkill","-x","Clock"]); time.sleep(0.8)
-print("=== ASIDE cold (fresh process) ==="); run("/Users/srihari/.local/bin/munim-computer-use","aside")
+print("=== ASIDE cold (fresh process) ==="); run(os.path.expanduser("~/.local/bin/munim-computer-use"),"aside")
 time.sleep(0.8)
-print("=== COREUSE cold ==="); run("/Users/srihari/.local/bin/coreuse","coreuse")
+print("=== COREUSE cold ==="); run(os.path.expanduser("~/.local/bin/coreuse"),"coreuse")

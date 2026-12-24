@@ -9,14 +9,14 @@ result JSONs (values below match the files exactly).
 
 Artifacts:
 
-- coreuse driver: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/bench_coreuse.py
-- coreuse results: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/coreuse-results.json
-- agent-desktop driver: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/bench_agentdesktop.py
-- agent-desktop results: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/agentdesktop-results.json
+- coreuse driver: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/bench_coreuse.py
+- coreuse results: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/coreuse-results.json
+- agent-desktop driver: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/bench_agentdesktop.py
+- agent-desktop results: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/agentdesktop-results.json
 
-Servers: coreuse 1.0.0 (20 tools, `/Users/srihari/.local/bin/coreuse`) vs
+Servers: coreuse 1.0.0 (20 tools, `~/.local/bin/coreuse`) vs
 agent-desktop 1.4.0 (75 tools listed, MCP 2024-11-05,
-`/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop`, spawned as
+`~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop`, spawned as
 `agent-desktop mcp`, headless, never `--headed`). Both: 0 server restarts, 0
 45-second per-call timeouts in the final runs. Both drivers were iterated by their
 subagents before the final clean run; numbers here are the final runs only.

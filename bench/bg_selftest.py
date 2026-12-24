@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Background self-test: Finder stays frontmost while coreuse drives other apps behind it.
 Asserts frontmost app name unchanged after EVERY tool call."""
+import os
 import json, subprocess, threading, queue, time, sys
 
 def frontmost():
@@ -11,7 +12,7 @@ def frontmost():
     except Exception as e:
         return f"<probe failed {e}>"
 
-p = subprocess.Popen(["/Users/srihari/.local/bin/coreuse"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+p = subprocess.Popen([os.path.expanduser("~/.local/bin/coreuse")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
 q = queue.Queue()
 threading.Thread(target=lambda: [q.put(l) for l in p.stdout], daemon=True).start()
 checks = []

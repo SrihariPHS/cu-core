@@ -3,7 +3,7 @@
 For: `coreuse` implementation synthesis. Date: 2026-12-09 (this Mac, darwin arm64).
 Method: Code Mode `search({namespace:"munim-computer-use"})` enumeration (41 tools,
 full descriptions + TypeScript signatures preserved verbatim in
-[munim-tools.json](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/coreuse-research/munim/munim-tools.json)),
+[munim-tools.json](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/coreuse-research/munim/munim-tools.json)),
 plus non-destructive binary inspection (`file`, `ls -l`, `codesign -dvv`, `otool -L`,
 `strings`, `nm`). No desktop/browser tools were invoked live; no clipboard was read;
 no secrets touched. Claims below are tagged **[doc]** (tool description/signature),
@@ -20,7 +20,7 @@ no secrets touched. Claims below are tagged **[doc]** (tool description/signatur
 | Code-signed: Developer ID Application: Sheehan Munim (6T5J6U2UVT), hardened runtime v14.0, timestamp 2026-12-05 | `codesign -dvv` **[bin]**; "Apple-notarized" per `~/.config/opencode/AGENTS.md` **[doc]** |
 | Version 0.17.0 | `AGENTS.md` only — binary has **no working `--version`** (see §9) **[doc]** |
 | Swift program, module `munim_computer_use`, with `runJSONRPCLoop` (stdio MCP) and `installExitCleanupSignals` | `nm` symbols **[bin]** |
-| Registered in `~/.config/opencode/opencode.json:98-104` as bare `command: ["/Users/srihari/.local/bin/munim-computer-use"]`, no args/env/profile | read of config **[doc]** |
+| Registered in `~/.config/opencode/opencode.json:98-104` as bare `command: ["~/.local/bin/munim-computer-use"]`, no args/env/profile | read of config **[doc]** |
 | Permissions granted (per AGENTS.md): Accessibility + Screen Recording on the binary; the launching app may also need them | AGENTS.md **[doc]** |
 
 Linked frameworks that matter (`otool -L`, both archs) **[bin]**: Foundation, AppKit,

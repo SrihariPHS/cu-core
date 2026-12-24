@@ -38,5 +38,5 @@ micro desktop_type: median_ms=None min_ms=None max_ms=None reps_ms=[]
 outliers count=0 unexplained=0
 Reminders exact error: {'code': 'ACTION_FAILED', 'message': 'Selection was delivered but its effect could not be verified'}
 loadavg={'start': {'1m': 33.95, '5m': 27.36, '15m': 26.76, 'list': [33.95, 27.36, 26.76], 'at': '2026-12-11T21:31:14.576453+00:00'}, 'mid': {'1m': 37.89, '5m': 31.17, '15m': 28.32, 'list': [37.89, 31.17, 28.32], 'at': '2026-12-11T21:32:14.740134+00:00'}, 'end': {'1m': 21.61, '5m': 27.53, '15m': 27.16, 'list': [21.61, 27.53, 27.16], 'at': '2026-12-11T21:33:28.354859+00:00'}}
-results=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run2-ad/agentdesktop-results.json
-driver=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run2-ad/bench.py
+results=~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run2-ad/agentdesktop-results.json
+driver=~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verifier-mini/h2h-20261212/run2-ad/bench.py

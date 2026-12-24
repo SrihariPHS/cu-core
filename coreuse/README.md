@@ -40,7 +40,7 @@ access is requested or used.
 
 ```jsonc
 // ~/.config/opencode/opencode.json  (mcp section)
-"coreuse": { "type": "local", "command": ["/Users/srihari/.local/bin/coreuse"], "enabled": true }
+"coreuse": { "type": "local", "command": ["~/.local/bin/coreuse"], "enabled": true }
 ```
 
 (Not auto-registered by the installer — add the snippet yourself.)

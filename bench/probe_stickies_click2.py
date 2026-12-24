@@ -1,3 +1,4 @@
+import os
 import json, subprocess, threading, queue, time
 def gui_count():
     r = subprocess.run(["osascript","-e",'tell application "System Events" to tell process "Stickies" to get name of every window'],capture_output=True,text=True,timeout=15)
@@ -5,7 +6,7 @@ def gui_count():
     return len(parts), r.stdout.strip()[:150]
 subprocess.run(["osascript","-e",'tell application "Stickies" to activate'],capture_output=True); time.sleep(0.6)
 print("before:", gui_count())
-p = subprocess.Popen(["/Users/srihari/.local/bin/coreuse"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+p = subprocess.Popen([os.path.expanduser("~/.local/bin/coreuse")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
 q = queue.Queue()
 threading.Thread(target=lambda: [q.put(l) for l in p.stdout], daemon=True).start()
 def call(obj, timeout=45):

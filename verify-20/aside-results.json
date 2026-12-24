@@ -1,5 +1,5 @@
 {
- "server": "/Users/srihari/.local/bin/munim-computer-use",
+ "server": "~/.local/bin/munim-computer-use",
  "started_at": "2026-12-09T03:22:11.137208+00:00",
  "ended_at": "2026-12-09T03:29:21.156531+00:00",
  "complete": true,

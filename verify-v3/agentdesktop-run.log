@@ -38,5 +38,5 @@ micro desktop_type: median_ms=143.8 min_ms=116.4 max_ms=209.6 reps_ms=[116.4, 20
 outliers count=1 unexplained=1
 Reminders exact error: {'code': 'ACTION_FAILED', 'message': 'Selection was delivered but its effect could not be verified'}
 loadavg={'start': {'1m': 18.82, '5m': 24.33, '15m': 21.2, 'list': [18.82, 24.33, 21.2], 'at': '2026-12-09T07:47:23.696705+00:00'}, 'mid': {'1m': 26.74, '5m': 25.35, '15m': 21.81, 'list': [26.74, 25.35, 21.81], 'at': '2026-12-09T07:48:32.626174+00:00'}, 'end': {'1m': 29.6, '5m': 25.52, '15m': 22.22, 'list': [29.6, 25.52, 22.22], 'at': '2026-12-09T07:50:27.821050+00:00'}}
-results=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/agentdesktop-results.json
-driver=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/bench_agentdesktop_v3.py
+results=~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/agentdesktop-results.json
+driver=~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/bench_agentdesktop_v3.py

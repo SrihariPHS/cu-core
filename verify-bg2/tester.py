@@ -21,7 +21,7 @@ import datetime
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
-BIN = "/Users/srihari/.local/bin/coreuse"
+BIN = os.path.expanduser("~/.local/bin/coreuse")
 PROGRESS = BASE / "tester-progress.jsonl"
 CALLSLOG = BASE / "tester-calls.jsonl"
 RESULTS = BASE / "coreuse-bg-results.json"

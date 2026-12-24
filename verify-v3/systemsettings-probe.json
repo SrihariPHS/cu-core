@@ -103,7 +103,7 @@
       "ms": 37.87,
       "isError": false,
       "error": null,
-      "text_snip": "{\"binary\":\"\\/Users\\/srihari\\/.local\\/bin\\/coreuse\",\"accessibility_settings_url\":\"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\",\"screen_recording\":true,\"accessibility\":true,\"screen_recording_settings_url\":\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\",\"note\":\"Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.\"}",
+      "text_snip": "{\"binary\":\"~\\/.local\\/bin\\/coreuse\",\"accessibility_settings_url\":\"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\",\"screen_recording\":true,\"accessibility\":true,\"screen_recording_settings_url\":\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\",\"note\":\"Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.\"}",
       "text_len": 430,
       "windows_hint": 0
     },

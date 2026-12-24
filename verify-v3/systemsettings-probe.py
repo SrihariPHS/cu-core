@@ -6,7 +6,7 @@ supports it, (c) get_app_state after. Terminates its own server subprocess.
 NOT part of recorded pass; results appended to coreuse-results.json by caller.
 """
 import json, os, subprocess, select, time, sys
-BIN = "/Users/srihari/.local/bin/coreuse"
+BIN = os.path.expanduser("~/.local/bin/coreuse")
 proc = subprocess.Popen([BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 nid = 0; buf = b""
 def req(method, params, timeout=45):
@@ -55,4 +55,4 @@ finally:
         proc.kill(); proc.wait(timeout=5)
     out["server_pid"]=proc.pid; out["server_poll_after_stop"]=proc.poll()
 print(json.dumps(out,indent=2,default=str))
-open("/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/systemsettings-probe.json","w").write(json.dumps(out,indent=2,default=str))
+open(os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3/systemsettings-probe.json"),"w").write(json.dumps(out,indent=2,default=str))
