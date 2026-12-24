@@ -1,0 +1,41 @@
+<!doctype html><meta charset=utf-8><title>Fuzz</title>
+<style>body{font:15px system-ui;margin:16px;max-width:760px}section>div{margin:9px 0}[role=listbox] li,[role=menu] div{padding:3px 8px}[aria-selected=true]{background:#bdf}[role=dialog]{position:fixed;top:120px;left:80px;background:#fff;border:2px solid #333;padding:20px}.gap{height:500px}.sw{border:1px solid;padding:2px 9px;display:inline-block}</style>
+<div id=banner></div><h1 id=h></h1><section id=form></section>
+<script>
+// Draws the controls it is told to, in the mood it is told to, and reports what it was really told by events. state[id] is what the
+// "app" knows; the boxes on the screen are only its picture.
+let spec,state={},n=0,open={},focusAt=null;const $=q=>document.querySelector(q),el=(t,a={},...k)=>{const e=document.createElement(t);for(const x in a)if(x.startsWith('on'))e.addEventListener(x.slice(2),a[x]);else if(a[x]===true)e.setAttribute(x,'');else if(a[x]!=null&&a[x]!==false)e.setAttribute(x,a[x]);e.append(...k);return e};
+const send=()=>fetch('/log',{method:'POST',body:JSON.stringify({n:++n,seed:spec.seed,state})});
+const wait=()=>spec.mood==='slow'?120+Math.random()*500:0;
+function commit(c,v,redraw=true){const go=()=>{state[c.id]=typeof v==='function'?v(state[c.id]):v;send();if(redraw&&spec.mood==='redraw')draw();else if(c.kind!=='text'&&c.kind!=='area')paint(c)};const w=wait();w?setTimeout(go,w):go()}
+function named(c,input){ // the ways pages say what a box is called
+  if(c.style===0)return el('label',{},c.name+' ',input);
+  if(c.style===1){input.id='i'+c.id;return el('span',{},el('label',{for:'i'+c.id},c.name),' ',input)}
+  if(c.style===2){input.setAttribute('aria-label',c.name);return el('span',{},input)}
+  input.setAttribute('placeholder',c.name);return el('span',{},input)}
+const make={
+ text:c=>{const i=el('input',{type:c.type||'text',[c.on==='input'?'oninput':'onchange']:e=>commit(c,e.target.value,c.on!=='input')});i.value=state[c.id];return named(c,i)},
+ area:c=>{const i=el('textarea',{rows:2,[c.on==='input'?'oninput':'onchange']:e=>commit(c,e.target.value,c.on!=='input')});i.value=state[c.id];return named(c,i)},
+ number:c=>{const i=el('input',{type:'number',min:c.min,max:c.max,step:c.step,onchange:e=>commit(c,e.target.value)});i.value=state[c.id];return named({...c,style:c.style%3},i)},
+ range:c=>{const i=el('input',{type:'range',min:c.min,max:c.max,step:c.step,onchange:e=>commit(c,e.target.value)});i.value=state[c.id];return named({...c,style:c.style%3},i)},
+ date:c=>{const i=el('input',{type:'date',onchange:e=>commit(c,e.target.value,false)});i.value=state[c.id];return named({...c,style:c.style%3},i)},
+ select:c=>{const i=el('select',{onchange:e=>commit(c,e.target.value)},...c.options.map(o=>el('option',{selected:state[c.id]===o},o)));return named({...c,style:c.style%3},i)},
+ check:c=>{const i=el('input',{type:'checkbox',onchange:e=>commit(c,e.target.checked)});i.checked=state[c.id];return el('label',{},i,' '+c.name)},
+ radio:c=>el('fieldset',{},el('legend',{},c.name),...c.options.map(o=>{const i=el('input',{type:'radio',name:'r'+c.id,onchange:()=>commit(c,o)});i.checked=state[c.id]===o;return el('label',{},i,' '+o+' ')})),
+ toggle:c=>el('div',{class:'sw',role:'switch',tabindex:0,'aria-checked':String(state[c.id]),'aria-label':c.name,onclick:()=>commit(c,v=>!v)},c.name),
+ count:c=>el('button',{onclick:()=>commit(c,v=>v+1)},c.name),
+ rich:c=>{const d=el('div',{contenteditable:'true',role:'textbox','aria-label':c.name,style:'border:1px solid #999;min-height:22px',oninput:e=>commit(c,e.target.textContent,false)});d.textContent=state[c.id];return d},
+ list:c=>el('ul',{role:'listbox','aria-label':c.name},...c.options.map(o=>el('li',{role:'option',tabindex:-1,'aria-selected':String(state[c.id]===o),onclick:()=>commit(c,o)},o))),
+ tabs:c=>el('div',{role:'tablist','aria-label':c.name},...c.options.map(o=>el('button',{role:'tab','aria-selected':String(state[c.id]===o),onclick:()=>commit(c,o)},o))),
+ cells:c=>el('table',{border:1},el('tr',{},el('th'),...c.cols.map(x=>el('th',{},x))),...c.rows.map(r=>el('tr',{},el('th',{},r),...c.cols.map(k=>{const i=el('input',{size:6,onchange:e=>commit(c,v=>({...v,[r+', '+k]:e.target.value}))});i.value=state[c.id][r+', '+k];return el('td',{},i)})))),
+ fold:c=>el('div',{},el('button',{'aria-expanded':String(state[c.id]),onclick:()=>commit(c,v=>!v)},c.name),state[c.id]?el('p',{},'What is inside '+c.name):''),
+ late:c=>{const box=el('div',{},el('button',{onclick:()=>setTimeout(()=>{open[c.id]=true;paint(c)},c.after)},'Add '+c.name));if(open[c.id]){const i=el('input',{'aria-label':c.name,oninput:e=>commit(c,e.target.value,false)});i.value=state[c.id];box.append(i)}return box},
+ ask:c=>{const box=el('div',{},el('button',{onclick:()=>setTimeout(()=>{open[c.id]=true;paint(c)},c.after)},'Remove '+c.name));if(open[c.id]){const end=v=>{open[c.id]=false;commit(c,x=>x+v)};box.append(el('div',{role:'dialog','aria-label':'Remove '+c.name+'?'},el('p',{},'Really remove '+c.name+'?'),el('button',{onclick:()=>end(1)},'Yes, remove it'),' ',el('button',{onclick:()=>end(0)},'Keep it')))}return box},
+ menu:c=>{const box=el('div',{},el('button',{'aria-haspopup':'menu','aria-expanded':String(!!open[c.id]),onclick:()=>{open[c.id]=!open[c.id];paint(c)}},c.name));if(open[c.id])box.append(el('div',{role:'menu','aria-label':c.name},...c.options.map(o=>el('div',{role:'menuitem',tabindex:-1,onclick:()=>{open[c.id]=false;commit(c,o)}},o))));return box}};
+function paint(c){const d=$('#c'+c.id);if(!d)return;const f=document.activeElement&&d.contains(document.activeElement);d.replaceChildren(make[c.kind](c),...(['count','menu','ask'].includes(c.kind)?[el('small',{},' '+JSON.stringify(state[c.id]))]:[]));if(f)d.querySelector('input,textarea,select,button,[tabindex]')?.focus()}
+function draw(){$('#h').textContent='Page '+spec.seed;const y=scrollY;const f=document.activeElement?.closest?.('[id^=c]')?.id;$('#form').replaceChildren(...spec.controls.map(c=>el('div',{id:'c'+c.id,class:c.gap?'gap':null})));spec.controls.forEach(paint);scrollTo(0,y);if(f)$('#'+f+' :is(input,textarea,select,button,[tabindex])')?.focus()}
+async function next(){const r=await fetch('/spec?after='+(spec?spec.seed:-1));const s=await r.json();if(!spec||s.seed!==spec.seed){if(spec)return location.reload();spec=s;for(const c of s.controls)state[c.id]=c.value;draw();send()}setTimeout(next,60)}
+next();
+setInterval(()=>{if(!spec)return;if(spec.mood==='stall'&&Math.random()<.35){const t=performance.now()+150+Math.random()*500;while(performance.now()<t);}
+ if(spec.mood==='shift'){$('#banner').replaceChildren(...(Math.random()<.5?[el('p',{style:'background:#fd8;padding:14px'},'News of the hour: number '+Math.floor(Math.random()*99))]:[]))}},420);
+</script>
