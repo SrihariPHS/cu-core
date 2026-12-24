@@ -1383,32 +1383,32 @@ final class Act {
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
         let read = { (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
         let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
-        let near = max((hi - lo) * 0.004, 1e-6)
+        /// How far off, and what still counts as there: only what is lost in the rounding.
+        let off = { abs(read() - want) }, exact = max((hi - lo) * 1e-6, 1e-9), near = max((hi - lo) * 0.002, exact)
         let isSlider = roleOf(e) == "Slider"
         if isSlider && (want < lo || want > hi) { throw CUError("range is \(lo)..\(hi)") }
-        if setAttr(e, kAXValueAttribute, want as CFNumber), settled({ abs(read() - want) <= near }) { return }
+        if off() <= exact { return }
+        if setAttr(e, kAXValueAttribute, want as CFNumber), settled({ off() <= exact }) { return }
         // One step up or down shows how far a step goes: if whole steps land on the value, step there.
-        func nudge() -> Double {
-            let was = read()
-            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return 0 }
-            _ = settled { read() != was }
-            return abs(read() - was)
-        }
         var step = 0.0
-        if abs(read() - want) > near {
-            step = nudge()
-            let left = step > 0 ? abs(read() - want) / step : .infinity
-            if left <= 100, abs(left - left.rounded()) < 0.02 {
-                for _ in 0..<Int(left.rounded()) { if nudge() == 0 { break } }
-            }
+        func nudge() -> Bool {
+            let was = read()
+            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction), settled({ read() != was }) else { return false }
+            step = abs(read() - was)
+            return true
         }
-        if abs(read() - want) <= near { return }
+        let start = off()
+        if nudge() {
+            if off() > start { _ = nudge() }  // it was as near as a step can bring it: back
+            else if off() / step <= 100, start > near || step <= near { while off() >= step * 0.98, nudge() {} }
+        }
+        if off() <= exact { return }
         /// It goes in steps, and this is the nearest one. Further off is not what was asked for.
         func nearest() throws {
-            guard abs(read() - want) <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))") }
+            guard off() <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))") }
             notes.append("closest reachable value is \(read())")
         }
-        guard isSlider, let f = frame(e), hi > lo else { return try nearest() }
+        guard off() > near, isSlider, let f = frame(e), hi > lo else { return try nearest() }
         // Click the track where the value sits (the knob jumps there), then correct for the knob's own width.
         let vertical = f.height > f.width
         func spot(_ v: Double) -> CGPoint {
@@ -1416,16 +1416,15 @@ final class Act {
             return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
         }
         var aim = want
-        for _ in 0..<4 {
+        for _ in 0..<6 {
             let start = read()
             let p = spot(min(hi, max(lo, aim)))
             clickAt(p, pid, ground(of: .element(e), at: p))
             syncEvents()
-            guard settled({ read() != start }) else { break }
-            if abs(read() - want) <= near * 2 { return }
+            guard settled({ read() != start }), off() > near else { break }
             aim += want - read()
         }
-        if abs(read() - want) > near * 2 { try nearest() }
+        if off() > exact { try nearest() }
     }
 
     /// Open a popup and press the item with this title.
