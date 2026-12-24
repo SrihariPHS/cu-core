@@ -220,6 +220,13 @@ let app = NSApplication.shared; app.setActivationPolicy(.regular)
 let bar = NSMenu(), first = NSMenuItem(), edit = NSMenuItem(), menu = NSMenu(title: "Edit"); bar.addItem(first); first.submenu = NSMenu(); first.submenu!.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 for (t, a, k) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { menu.addItem(withTitle: t, action: Selector((a)), keyEquivalent: k) }
 edit.submenu = menu; bar.addItem(edit); app.mainMenu = bar
+if look == "user" {  // the window of somebody who is typing; it writes down what it got, and how often it lost the front
+    final class Person: NSObject, NSTextViewDelegate { var lost = 0, text = ""; func say() { try? JSONSerialization.data(withJSONObject: ["lost": lost, "text": text]).write(to: URL(fileURLWithPath: env["CU_USER_LOG"]!), options: .atomic) }; func textDidChange(_ n: Notification) { text = (n.object as! NSTextView).string; say() } }
+    let me = Person(), w = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 460, height: 260), styleMask: [.titled], backing: .buffered, defer: false), s = NSTextView.scrollableTextView(), t = s.documentView as! NSTextView
+    t.isRichText = false; t.isAutomaticTextCompletionEnabled = false; t.isAutomaticSpellingCorrectionEnabled = false; t.isAutomaticTextReplacementEnabled = false; t.delegate = me; w.title = "Somebody typing"; w.contentView = s
+    NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { _ in me.lost += 1; me.say() }
+    w.makeKeyAndOrderFront(nil); w.makeFirstResponder(t); app.activate(ignoringOtherApps: true); me.say(); withExtendedLifetime(me) { app.run() }
+}
 let window = NSWindow(contentRect: NSRect(x: 160, y: 120, width: 780, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false); window.title = "Fuzz"; window.isReleasedWhenClosed = false
 var classic: Classic?, view: WKWebView?
 switch look {

@@ -105,6 +105,7 @@ final class Act {
                 throw CUError(session.isCancelled ? "stopped" : "another agent kept this app busy; try again")
             }
             turn = t
+            userKeys.begin(pid)
             if let mine = lentKeys.back(pid, session) { focus = mine }
             if known == nil { handovers = t.handovers }
             followNewWindow()
@@ -170,6 +171,7 @@ final class Act {
         focus.release()
         if turn != nil, let userTab, isFront(pid), !same(userTab, mem.window), isBehindTab(userTab, pid) { _ = showTab(userTab, pid) }
         userTab = nil
+        if turn != nil { userKeys.end(pid) }
         turn?.give(session); turn = nil
     }
 

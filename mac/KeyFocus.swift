@@ -86,6 +86,57 @@ final class KeyFocus {
     }
 }
 
+/// An app that opens a menu takes the keyboard from whoever has it, even in the background, and the menu closes if it is taken back.
+/// So while an agent works in an app, a key the user presses that would go there goes to the app in front instead. The rest of the
+/// time nothing here looks at keys, and what is looked at is not kept.
+final class UserKeys {
+    private let lock = NSLock()
+    private var working: [pid_t: Int] = [:], leaving = Set<pid_t>(), down: [Int64: pid_t] = [:], tap: CFMachPort?
+    private typealias Owner = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<UInt64>) -> Int32
+    private let owner = dlsym(skyLight, "SLPSGetKeyFocusProcess").map { unsafeBitCast($0, to: Owner.self) }
+
+    /// The app that gets what is typed now.
+    private func typedInto() -> pid_t? {
+        var psn = [UInt32](repeating: 0, count: 2), id: UInt64 = 0, pid: pid_t = 0
+        guard let owner, let pidForPSN, owner(&psn, &id) == 0, pidForPSN(psn, &pid) == 0, pid > 0 else { return nil }
+        return pid
+    }
+    func begin(_ pid: pid_t) {
+        lock.withLock { working[pid, default: 0] += 1; if tap == nil { start() } }
+        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+    func end(_ pid: pid_t) {
+        lock.withLock { leaving.insert(pid); working[pid] = working[pid].flatMap { $0 > 1 ? $0 - 1 : nil } }
+        rest()
+    }
+    /// Stops looking, once no app that was worked in has the keyboard any more.
+    private func rest(_ tries: Int = 0) {
+        lock.lock(); defer { lock.unlock() }
+        guard working.isEmpty, let tap else { return }
+        guard let to = typedInto(), leaving.contains(to), to != frontPid(), tries < 10 else { leaving = []; return CGEvent.tapEnable(tap: tap, enable: false) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { self.rest(tries + 1) }
+    }
+    private func start() {
+        let keys = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
+        tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: keys, callback: { _, type, e, _ in userKeys.route(type, e) }, userInfo: nil)
+        guard let tap, let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
+        let t = Thread { CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes); CFRunLoopRun() }
+        t.qualityOfService = .userInteractive; t.start()
+    }
+    fileprivate func route(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        let same = Unmanaged.passUnretained(e)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return same }
+        let key = e.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyUp, let to = lock.withLock({ down.removeValue(forKey: key) }) { e.postToPid(to); return nil }
+        // cmd+tab, cmd+space and cmd+` belong to the system. Anything else is for the app the user is in.
+        guard type == .keyDown, !(e.flags.contains(.maskCommand) && [48, 49, 50].contains(key)), let into = typedInto(), let front = frontPid(), into != front else { return same }
+        guard lock.withLock({ guard working[into] != nil || leaving.contains(into) else { return false }; down[key] = front; return true }) else { return same }
+        e.postToPid(front)
+        return nil
+    }
+}
+let userKeys = UserKeys()
+
 /// Some boxes close as soon as their app loses the keys ("Go to Folder" when it is a window of its own). An agent that opens one
 /// and looks at it before it goes on would never get to use it. So the keys stay with the app from that act to the next: until
 /// the same agent works there again, another one needs them, or half a minute is over.

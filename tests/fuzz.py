@@ -8,12 +8,13 @@ wrong    done was said, and the page knows something else. This must never happe
 refused  an error was given for something that can be done.
 FRONT    the user's window lost the front, or got text that was meant for the app. Only with --user: a window that writes
          {"lost": times, "name": its text} to the file named by CU_USER_LOG (cross/tests/win_app.c, user_app.py).
+--front: the app is brought to the front for every act. --typing (Mac): the user types all the while, in a window of their own.
 Any page can be repeated with --seed N --pages 1."""
 import argparse, collections, http.server, json, os, random, re, shlex, subprocess, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(here, "..", "cross", "tests"))
 from client import Agent
 p = argparse.ArgumentParser(); p.add_argument("--app", default=""); p.add_argument("--open"); p.add_argument("--pages", type=int, default=20); p.add_argument("--seed", type=int, default=1); p.add_argument("--acts", type=int, default=6)
-p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("-v", action="store_true"); o = p.parse_args()
+p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("--typing", action="store_true"); p.add_argument("--front", action="store_true"); p.add_argument("-v", action="store_true"); o = p.parse_args()
 MOODS = ["calm", "slow", "redraw", "stall", "shift"]; ALL = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
 THINGS = "Amber Birch Cedar Delta Ember Fjord Grove Hazel Iris Jade Kelp Lilac Maple North Ocean Pearl Quartz River Stone Tulip Umber Violet Willow Yarrow Zephyr".split()
 ENDS = ["", "", " name", " of guest", " (optional)", " No. 2", " & more", " über", " – total"]
@@ -88,7 +89,7 @@ def until(ok, seconds):
 
 def person():
     """How often the user's window lost the front, and what is written in it."""
-    if mac: return mac.away + mac.keys, " ".join(sorted(mac.who))
+    if mac: return mac.away + (0 if typist else mac.keys), (typist.wrong() if typist else "") + " ".join(sorted(mac.who))
     for _ in range(40):
         try: u = json.load(open(os.environ["CU_USER_LOG"], encoding="utf-8")); return u.get("lost", 0), u.get("name") or u.get("text") or ""
         except (ValueError, OSError): time.sleep(0.02)
@@ -98,10 +99,12 @@ spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
 a = Agent(); a.tool("apps")  # before the browser: Chromium on Linux looks once, as it starts, whether anybody wants to read it
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = None
+app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = typist = None
 if sys.platform == "darwin":  # the user is in Finder, and it is looked at every 20 ms whether they still are
     sys.path.insert(0, here); from front import Front
-    until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1); mac = Front(); mac.__enter__(); o.user = "Finder"; front = person()
+    until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1)
+    if o.typing: import tempfile; from front import Typist; typist = Typist(os.path.join(here, "../build/CuFuzz.app/Contents/MacOS/CuFuzz"), os.path.join(tempfile.mkdtemp(prefix="cu-user-"), "log.json"))
+    mac = Front(); mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
     spec = page(seed); r = random.Random(seed * 7919)
@@ -112,8 +115,8 @@ for seed in range(o.seed, o.seed + o.pages):
         now = {c["id"]: c["value"] for c in spec["controls"]}; steps, whose, want = [], [], dict(now)
         for c in r.sample(spec["controls"], min(len(spec["controls"]), r.randint(1, 4))):
             s, w, way = move(r, c, want[c["id"]]); steps += s; whose += [(c, way)] * len(s); want[c["id"]] = w
-        t, err, ms = a.act(app, *steps); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
-        if o.user and (now_front := person()) != front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}")); front = now_front
+        t, err, ms = a.act(app, *steps, **({"foreground": True} if o.front else {})); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
+        if o.user and not o.front and (now_front := person()) != front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}")); front = now_front
         if err:
             m = re.search(r"step (\d+)", t); at = int(m[1]) - 1 if m else 0; c, way = whose[min(at, len(whose) - 1)]; done["refused"] += 1; done["steps"] += at
             until(lambda: False, 1.0); bad.append(("refused", spec["mood"], c["kind"], way, seed, turn, steps[at] if at < len(steps) else None, t.split("\n")[0][:300]))
@@ -134,5 +137,6 @@ print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {
 print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lambda m: -m[0])[:8]]
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
+if typist: typist.stop()
 if browser: browser.kill()
 sys.stdout.flush(); os._exit(bool(done["WRONG"] or done["FRONT"] or done["no page"]))
