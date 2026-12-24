@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""tests/fuzz.py on Windows, behind the user's window, which must keep the front and get none of the keys.
+    py tests/winfuzz.py win_app.exe edge [--covered] [arguments of fuzz.py]        (win_app.exe: see win_app.c; CU = path of cu.exe)
+--covered: the user's window hides the app completely."""
+import os, shutil, subprocess, sys, tempfile, time
+from client import Agent
+here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp(); os.environ["CU_USER_LOG"] = os.path.join(d, "user.json"); started = []
+exe, kind, rest = sys.argv[1], sys.argv[2], sys.argv[3:]; covered = "--covered" in rest; rest = [r for r in rest if r != "--covered"]
+port = rest[rest.index("--port") + 1] if "--port" in rest else "8941"
+def begin(*command, **k): started.append(subprocess.Popen(command, **k)); return started[-1]
+mine = os.path.join(d, "person.exe"); shutil.copy(exe, mine); begin(mine, "user"); time.sleep(2)
+if covered: a = Agent(); print(a.act("person", {"move": [0, 0]}, {"size": [1600, 1200]})[0]); a.close()
+if kind == "edge":
+    edge = next(p for p in (os.path.expandvars(v + r"\Microsoft\Edge\Application\msedge.exe") for v in ("%ProgramFiles(x86)%", "%ProgramFiles%")) if os.path.exists(p))
+    command = f'"{edge}" "--user-data-dir={d}\\edge" --no-first-run --no-default-browser-check --new-window {{url}}'
+r = subprocess.run([sys.executable, os.path.join(here, "..", "..", "tests", "fuzz.py"), "--user", "person", "--open", command.replace("\\", "/"), "--port", port, *rest])
+[subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True) for p in started]
+sys.exit(r.returncode)
