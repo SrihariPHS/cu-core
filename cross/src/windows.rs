@@ -335,6 +335,7 @@ fn role(s: &Seen, web: bool) -> &'static str {
         UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TreeItemControlTypeId => "Row", UIA_MenuControlTypeId => "Menu", UIA_MenuBarControlTypeId => "MenuBar", UIA_MenuItemControlTypeId => "MenuItem",
         UIA_ProgressBarControlTypeId => "Progress", UIA_SliderControlTypeId => "Slider", UIA_SpinnerControlTypeId => "Stepper", UIA_TabControlTypeId => "TabGroup", UIA_TabItemControlTypeId => "Tab",
         UIA_TextControlTypeId => if s.text(UIA_AriaRolePropertyId) == "heading" { "Heading" } else { "Text" }, UIA_WindowControlTypeId => "Window",
+        _ if matches!(&*s.text(UIA_AriaRolePropertyId), "dialog" | "alertdialog") => "Window",
         _ => "Group",
     }
 }

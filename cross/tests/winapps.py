@@ -82,6 +82,7 @@ if "web" in which:
     o = act({"set": "Quantity", "value": 5}); check(log().get("qty") == "5", "slider", (o, log().get("qty")))
     o = act({"click": "Load price"}, {"wait_for": "Price is"}); check("Price is $37" in o[0], f"wait for a slow result ({o[2]:.0f} ms)", o)
     o = act({"click": "Ask me"}, {"wait_for": "Really?"}, {"click": "OK"}, {"wait_gone": "Really?"}); check(log().get("asked") is True, f"a question of the page ({o[2]:.0f} ms)", (o, log().get("asked")))
+    o = act({"set": "Water, February", "value": "31"}); t = [l for l in a.tool("state", app="msedge")[0].splitlines() if any(w in l for w in ("January", "Water", "Gas"))]; print("\n".join(t)); check(log().get("bill") == "2=31" and any('"Gas | 7 | 7 | 9"' in l for l in t), "a box in a table of the page, known by its row and column, and saved", (o, log().get("bill"), t))
     o = act({"click": "Add a candle"}, {"click": "Add a candle"}, {"click": "Add a candle"}); check(log().get("candles") == 3, "press a button three times that the page draws anew each time", (o, log().get("candles")))
     o = act({"click": "Place order"}, {"wait_for": "Order placed"}); check(log().get("submitted") and "Order placed for Grace" in o[0], f"press a button far below the fold ({o[2]:.0f} ms)", o)
     in_front("working in Edge", 3)
