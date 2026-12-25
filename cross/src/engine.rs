@@ -293,7 +293,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.menu, self.writing, self.wrote) = (None, None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.menu, self.hung, self.writing, self.wrote) = (None, None, None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -685,7 +685,7 @@ impl<P: Platform> Engine<P> {
     fn carry_out(&mut self, act: &mut Act, step: &Step) -> Res<()> {
         let waits = matches!(step, Step::Wait(_) | Step::WaitFor(..) | Step::Expect(..));
         let opened = if waits { None } else { self.opened.take() };
-        if !waits { self.hung = self.menu.take(); }
+        self.hung = if waits { None } else { self.menu.take() };
         let list = self.apps.get(&act.app.pid).and_then(|m| m.list.clone());
         if !waits && !matches!(step, Step::Key(..) | Step::Type(_, None)) { self.writing = None; }
         let mut begun = Instant::now();
