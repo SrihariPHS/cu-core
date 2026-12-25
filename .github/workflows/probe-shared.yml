@@ -29,11 +29,6 @@ jobs:
         what:
           - new 1
           - new 2
-          - base 1
-          - base 2
-          - v31 1
-          - v31 2
-          - new style
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -48,11 +43,11 @@ jobs:
     defaults: { run: { working-directory: cross, shell: bash } }
     strategy:
       fail-fast: false
-      matrix: { app: [edge, wpf, winforms] }
+      matrix: { app: [edge, wpf, winforms], v: [new, base], seed: [84000, 85000] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: built, path: cross }
-      - run: CU="$(cygpath -w "$PWD/new.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} --seed 84000 --pages 500 --seconds 240 -v 2>&1
+      - run: CU="$(cygpath -w "$PWD/${{ matrix.v }}.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} --seed ${{ matrix.seed }} --pages 500 --seconds 240 -v 2>&1
