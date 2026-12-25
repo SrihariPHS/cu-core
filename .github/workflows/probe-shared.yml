@@ -28,7 +28,6 @@ jobs:
       matrix:
         what:
           - new 1
-          - new 2
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -41,9 +40,10 @@ jobs:
   fuzz:
     needs: build
     defaults: { run: { working-directory: cross, shell: bash } }
+    env: { CU_TRACE: 1 }
     strategy:
       fail-fast: false
-      matrix: { app: [edge, wpf, winforms], v: [new, base], seed: [84000, 85000] }
+      matrix: { app: [edge], v: [new, base], seed: [84000, 85000, 86000, 87000, 88000, 89000] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
