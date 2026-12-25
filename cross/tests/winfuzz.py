@@ -8,7 +8,7 @@ here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp(); os.en
 exe, kind, rest = sys.argv[1], sys.argv[2], sys.argv[3:]; covered = "--covered" in rest; rest = [r for r in rest if r != "--covered"]
 port = rest[rest.index("--port") + 1] if "--port" in rest else "8941"
 def begin(*command, **k): started.append(subprocess.Popen(command, **k)); return started[-1]
-mine = os.path.join(d, "person.exe"); shutil.copy(exe, mine); begin(mine, "user"); time.sleep(2)
+mine = os.path.join(d, "person.exe"); shutil.copy(exe, mine); kind == "build" or (begin(mine, "user"), time.sleep(2))
 if covered: a = Agent(); print(a.act("person", {"move": [0, 0]}, {"size": [1600, 1200]})[0]); a.close()
 if kind == "edge":
     edge = next(p for p in (os.path.expandvars(v + r"\Microsoft\Edge\Application\msedge.exe") for v in ("%ProgramFiles(x86)%", "%ProgramFiles%")) if os.path.exists(p))
@@ -17,7 +17,7 @@ else:
     net = os.path.expandvars(r"%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"); app = os.path.join(d, "fuzz_app.exe"); need = [r"WPF\PresentationFramework", r"WPF\PresentationCore", r"WPF\WindowsBase", "System.Xaml", "System.Windows.Forms", "System.Drawing", "System.Data", "System.Data.DataSetExtensions", "System.Xml", "System.Web.Extensions", "System.Core"]
     subprocess.run([net + r"\csc.exe", "/nologo", "/target:winexe", "/platform:x64", "/codepage:65001", "/out:" + app, *(f"/r:{net}\\{n}.dll" for n in need), os.path.join(here, "win_fuzz_app.cs")], check=True)
     command = f'"{app}" {kind} {port}'
-    if kind == "build": sys.exit()
+    if kind == "build": shutil.copy(app, rest[0]); sys.exit()
 r = subprocess.run([sys.executable, os.path.join(here, "..", "..", "tests", "fuzz.py"), "--user", "person", "--open", command.replace("\\", "/"), "--port", port, *rest])
 [subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True) for p in started]
 sys.exit(r.returncode)

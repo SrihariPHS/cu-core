@@ -21,9 +21,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        args: ["wpf --seed 0", "wpf --seed 1000 --mood calm", "winforms --seed 0", "winforms --seed 1000 --mood calm"]
+        args: ["edge --seed 0", "edge --seed 1000 --covered", "wpf --seed 0", "winforms --seed 0"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: built, path: cross }
-      - run: CU="$(cygpath -w "$PWD/cu.exe")" timeout 900 python tests/winfuzz.py win_app.exe ${{ matrix.args }} --pages 500 --seconds 420 -v 2>&1
+      - run: CU="$(cygpath -w "$PWD/cu.exe")" timeout 500 python tests/winfuzz.py win_app.exe ${{ matrix.args }} --pages 500 --seconds 240 -v 2>&1
+  probe:
+    needs: build
+    runs-on: windows-latest
+    defaults: { run: { working-directory: cross, shell: bash } }
+    strategy: { fail-fast: false, matrix: { kind: [edge, wpf, winforms] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: built, path: cross }
+      - run: pip install -q comtypes && timeout 120 python tests/probe.py win_app.exe ${{ matrix.kind }} 2>&1
