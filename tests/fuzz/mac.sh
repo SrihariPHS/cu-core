@@ -5,4 +5,5 @@ if [ $look = chrome ]; then d=$(mktemp -d "${TMPDIR:-/tmp}/cu-fuzz-XXXX"); trap 
   python3 tests/fuzz.py --open "'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --user-data-dir=$d --no-first-run --no-default-browser-check --new-window {url}" "$@"; exit; fi
 if [ ! $A/MacOS/CuFuzz -nt tests/fuzz/Fuzz.swift ]; then mkdir -p $A/MacOS; swiftc -O -swift-version 5 tests/fuzz/Fuzz.swift -o $A/MacOS/CuFuzz
   echo '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.cu-core.fuzz</string><key>CFBundleName</key><string>CuFuzz</string><key>CFBundleExecutable</key><string>CuFuzz</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>14.0</string><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>' > $A/Info.plist; codesign -s - --force build/CuFuzz.app 2>/dev/null; fi
-python3 tests/fuzz.py --open "env CU_FUZZ_LOOK=$look CU_FUZZ_URL={url} $A/MacOS/CuFuzz" "$@"
+[ $look = webkit ] || tabs=--tabs
+python3 tests/fuzz.py --open "env CU_FUZZ_LOOK=$look CU_FUZZ_URL={url} $A/MacOS/CuFuzz" $tabs "$@"

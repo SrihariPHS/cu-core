@@ -226,16 +226,28 @@ final class Act {
 
     /// The last read still describes the screen well enough to press `e`: same windows, and `e` still exists.
     private func stillValid(_ e: AXUIElement, _ snap: Snapshot) -> Bool {
+        guard attached(e) else { return false }
         guard stale else { return true }
         let windows = windowList(appElement(pid))
         guard windows.count <= snap.windows.count + 1, snap.windows.isEmpty || windows.contains(where: { w in snap.windows.contains(ElementKey(w)) }),
               sameWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute), snap.focusedWindow) else { return false }
-        return attr(e, kAXRoleAttribute) != nil
+        return true
+    }
+
+    /// The element itself, or what stands in its place: many apps draw a part of themselves anew after every change. Of several that
+    /// are called the same it is the one at the same place among them, as long as there are as many.
+    private func successor(_ e: AXUIElement) -> AXUIElement {
+        guard !attached(e), let id = mem.idOf[ElementKey(e)], let was = mem.targets[id] else { return e }
+        let alike = { (s: Snapshot?) in (s?.entries ?? []).filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
+        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read())
+        let next = now.count == 1 && before.count < 2 && !was.label.isEmpty ? now[0] : now.count == before.count && at != nil ? now[at!] : nil
+        if case .element(let x)? = next?.target { return x }
+        return e
     }
 
     private func sameWindow(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool { a == nil && b == nil || same(a, b) }
 
-    static let valueRoles = textRoles.union(["PopUpButton", "Slider", "Incrementor", "Stepper", "CheckBox", "Switch", "Toggle", "DateField", "Image"])
+    static let valueRoles = textRoles.union(["PopUpButton", "Slider", "Incrementor", "Stepper", "CheckBox", "Switch", "Toggle", "DateField", "TimeField", "DisclosureTriangle", "Image"])
 
     enum Match { case none, one(Entry), many([Entry]) }
 
@@ -260,7 +272,7 @@ final class Act {
             list.count == 1 ? list[0] : list.allSatisfy({ e in if case .element(let f)? = e.target, e.role == "TextField" { return attrString(f, kAXFilenameAttribute) != nil }; return false }) ? list.last : nil
         }
         if setting {
-            let settable = named.filter { $0.enabled && ($0.label.lowercased() == q && valueRoles.contains($0.role) || holds($0)) }
+            let settable = named.filter { $0.enabled && (($0.label.lowercased() == q || $0.also.lowercased() == q) && valueRoles.contains($0.role) || holds($0)) }
             if let hit = settable.first(where: { $0.focused }) ?? deepest(settable) { return .one(hit) }
         }
         func best(_ list: [Entry]) -> [Entry] {
@@ -271,7 +283,7 @@ final class Act {
             let pictures = list.filter { $0.role == "Image" }
             return pictures.count == 1 ? pictures : list
         }
-        let exact = best(named.filter { $0.label.lowercased() == q || $0.text.lowercased() == q })
+        let exact = best(named.filter { $0.label.lowercased() == q || $0.text.lowercased() == q || $0.also.lowercased() == q })
         // The same words can also stand somewhere as plain text, as a file's name does in the path along the bottom. What
         // holds them comes first: the row, or the field without a name of its own.
         // Nor is it a document's tab, which often has the name of what was chosen in it.
@@ -331,8 +343,7 @@ final class Act {
             return .element(entry.cells[c - 1])
         }
         if case .element(let e) = target {
-            var role: CFTypeRef?
-            if AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
+            if !attached(e) {
                 // The app rebuilt this part of its UI: find the element that took its place. One of several with that name
                 // may be the wrong one, also when it is the only one left.
                 func alike(_ s: Snapshot?) -> [Entry] { (s?.entries ?? []).filter { $0.id != nil && $0.role == entry.role && $0.label == entry.label } }
@@ -347,6 +358,15 @@ final class Act {
 
     private var setting = false  // a label is being looked up to be given a value
 
+    /// "Water, February": the cell of a table by its row and column.
+    private func cell(_ name: String, in entries: [Entry]) -> Target? {
+        let q = name.lowercased()
+        guard q.contains(", ") else { return nil }
+        let hits = entries.flatMap { r in r.columns.enumerated().compactMap { i, c -> AXUIElement? in
+            i < r.cells.count && !c.isEmpty && q == (r.label.components(separatedBy: " | ")[0] + ", " + c).lowercased() ? r.cells[i] : nil } }
+        return hits.count == 1 ? .element(hits[0]) : nil
+    }
+
     private func resolveLabel(_ name: String) throws -> Target {
         if stale { followNewWindow() }
         if let snap = mem.latest, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
@@ -360,7 +380,9 @@ final class Act {
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
-            switch Act.match(name, in: read().entries, setting: setting) {
+            let entries = read().entries
+            if let one = cell(name, in: entries) { return one }
+            switch Act.match(name, in: entries, setting: setting) {
             case .one(let hit): return hit.target!
             case .many(let all):
                 if let one = oneSpot(all) { return one }
@@ -772,7 +794,7 @@ final class Act {
             for i in 0..<times {
                 if i > 0 {
                     syncEvents()
-                    if onPage, case .element(let e) = t { pressedOnPage = CACurrentMediaTime(); letPageAnswer(); if attr(e, kAXRoleAttribute) == nil { t = try resolve(ref) } }
+                    if onPage, case .element(let e) = t { pressedOnPage = CACurrentMediaTime(); letPageAnswer(); if !attached(e) { t = try resolve(ref) } }
                 }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 try askBeforePressing(t, ref)
@@ -860,6 +882,7 @@ final class Act {
             let e = try holder(of: find, ref)
             workIn(e)
             try replaceText(e, find: find, with: with, all: all)
+            fills(e)
         case .select(let ref, let find): try select(ref, find)
         case .menu(let path):
             try confirmCaret()
@@ -930,19 +953,43 @@ final class Act {
         notes.append("could not confirm the caret moved to this field: check the text below")
     }
 
-    /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows
-    /// the new text and nothing has been saved. The caret goes back afterwards: a Return may be next. Chromium tells the page
+    /// Many pages and apps take note of a box only when it is left, which a person does by pressing somewhere else. Until then it
+    /// shows the new text and nothing has been saved. The caret goes back afterwards: a Return may be next. Chromium tells the page
     /// by itself.
     private func leaveBox() {
         guard let box = filled else { return }
         filled = nil
-        guard same(focusedElement(pid), box), setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
+        guard same(focusedElement(pid), box) else { return }
+        if isWeb(box) { guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return } }
+        else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.15) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
         _ = settledFor(0.3) { !same(focusedElement(pid), box) }
-        if attr(box, kAXRoleAttribute) != nil { _ = setAttr(box, kAXFocusedAttribute, kCFBooleanTrue) }
         stale = true
+        let now = successor(box)
+        guard attached(now), setAttr(now, kAXFocusedAttribute, kCFBooleanTrue), !isWeb(now) else { return }
+        // A field that gets the caret has all of its text chosen, and what is typed next would replace it.
+        var end = CFRange(location: ((attrString(now, kAXValueAttribute) ?? "") as NSString).length, length: 0)
+        _ = setAttr(now, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &end)!)
     }
-    private func fills(_ e: AXUIElement) { if ["TextField", "TextArea"].contains(roleOf(e)), !isChromium(pid), isWeb(e) { filled = e } }
+    /// What else in this window can have the caret: another box, or a list.
+    private func elsewhere(_ box: AXUIElement) -> [AXUIElement] {
+        let window = attrElement(box, kAXWindowAttribute), all = current().entries
+        let near = { (roles: Set<String>) in all.filter { roles.contains($0.role) && $0.enabled }.compactMap { e -> AXUIElement? in if case .element(let x)? = e.target, !same(x, box), !self.isWeb(x), same(attrElement(x, kAXWindowAttribute), window) { return x }; return nil } }
+        return Array((near(["TextField"]) + near(["TextArea", "Table", "Outline", "List"])).prefix(4))
+    }
+    private func fills(_ e: AXUIElement) {
+        guard ["TextField", "TextArea", "ComboBox"].contains(roleOf(e)), !isChromium(pid) else { return }
+        if isWeb(e) { filled = e; return }
+        // Not a document, nor what stands in a toolbar or a panel for files: those are done when Return is pressed.
+        guard attrString(e, kAXSubroleAttribute) != "AXSearchField", attrString(e, kAXFilenameAttribute) == nil, foreignOwner(e, pid) == nil, !inToolbarOrPanel(e) else { return }
+        if roleOf(e) == "TextArea", let f = frame(e), let w = topWindow(attrElement(e, kAXWindowAttribute)).flatMap(frame), f.width * f.height > w.width * w.height / 2 { return }
+        filled = e
+    }
+    private func inToolbarOrPanel(_ e: AXUIElement) -> Bool {
+        var node = attrElement(e, kAXParentAttribute)
+        for _ in 0..<60 { guard let n = node else { return false }; if roleOf(n) == "Toolbar" || ["open-panel", "save-panel"].contains(attrString(n, kAXIdentifierAttribute) ?? "") { return true }; node = attrElement(n, kAXParentAttribute) }
+        return false
+    }
 
     /// The caret is still in another field than the one that was clicked: what is typed next would go there.
     private func confirmMoved(to t: Target, from was: AXUIElement?) throws {
@@ -975,9 +1022,10 @@ final class Act {
     }
 
     private func click(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
-        guard case .element(let e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
+        guard case .element(var e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
         // Not for what turned up since, such as a town offered for what was written: it would go away.
-        if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil { leaveBox() }
+        if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil { leaveBox(); e = successor(e) }
+        let target = Target.element(e)
         if right {
             try menuNext()
             if mods.isEmpty, actions(e).contains(kAXShowMenuAction), perform(e, kAXShowMenuAction) { return }
@@ -1175,24 +1223,37 @@ final class Act {
 
     private func set(_ e: AXUIElement, _ value: Any) throws {
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
+        if filled != nil, !textRoles.contains(role) { leaveBox(); let now = successor(e); if !same(now, e) { return try set(now, value) } }
         // Something that opens and closes, such as a branch of a list, whatever kind of thing it is.
         if let open = value as? Bool, !toggles.contains(role), let key = [kAXDisclosingAttribute, kAXExpandedAttribute].first(where: { attr(e, $0) != nil && canSet(e, $0) }) {
             if attrBool(e, key) == open { return }
-            guard setAttr(e, key, open as CFBoolean), settledFor(1, { attrBool(e, key) == open }) else { throw CUError("it did not \(open ? "open" : "close")") }
+            var e = e
+            let done = { e = self.successor(e); return attrBool(e, key) == open }
+            guard setAttr(e, key, open as CFBoolean), settledFor(1, done) else { throw CUError("it did not \(open ? "open" : "close")") }
+            return
+        }
+        if let open = value as? Bool, role == "Button" || role == "MenuButton", attr(e, kAXExpandedAttribute) != nil {
+            var e = e
+            let done = { e = self.successor(e); return attrBool(e, kAXExpandedAttribute) == open }
+            if done() { return }
+            try click(.element(e), right: false, count: 1, mods: [])
+            guard settledFor(1.5, done) else { throw CUError("it was pressed, and did not \(open ? "open" : "close")") }
             return
         }
         switch toggles.contains(String(subrole.dropFirst(2))) ? "Toggle" : role {  // many a switch is a button to its app
-        case "CheckBox", "RadioButton", "Switch", "Toggle":
-            let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked"].contains(word)
-            guard on || ["0", "false", "off", "no", "unchecked", ""].contains(word) else { throw CUError("needs true or false") }
-            let now = { text(attr(e, kAXValueAttribute)) == "1" }
+        case "CheckBox", "RadioButton", "Switch", "Toggle", "DisclosureTriangle":
+            let word = "\(value)".lowercased(), on = ["1", "true", "on", "yes", "checked", "open"].contains(word)
+            guard on || ["0", "false", "off", "no", "unchecked", "closed", ""].contains(word) else { throw CUError("needs true or false") }
+            var e = e
+            let now = { e = self.successor(e); return text(attr(e, kAXValueAttribute)) == "1" }
             if now() == on { return }
             calm()
             try ask(names(e))
             guard perform(e, kAXPressAction) else { throw CUError("could not press it") }
-            if !settled({ now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
+            if !settledFor(1.5, { now() == on }) { throw CUError("pressed, but it is still \(on ? "off" : "on")") }
         case "PopUpButton", "MenuButton": try choose(e, "\(value)")
         case "Row": try rename(e, "\(value)")
+        case "Cell" where inside(e) != nil: try set(inside(e)!, value)
         // A file in Finder's icon or column view.
         case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && beingEdited(e) != nil: try finishName(beingEdited(e)!, "\(value)")
         case _ where ["Image", "TextField"].contains(role) && attrString(e, kAXFilenameAttribute) != nil && !same(focusedElement(pid), e): try rename(e, "\(value)")
@@ -1225,6 +1286,7 @@ final class Act {
             let old = attr(e, kAXValueAttribute).map { text($0) }
             // A page that is out of sight tells about its fields late, and to type meanwhile would write the text twice.
             let done = write(e, kAXValueAttribute, s) && settledFor(isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
+            if !done, !attached(e), case let now = successor(e), !same(now, e) { return try set(now, value) }  // it was drawn anew
             if !done {
                 // The app ignores set values: select everything and type over it.
                 guard textRoles.contains(role) else { throw CUError(attr(e, kAXRoleAttribute) == nil ? "it is not on screen any more: look with state" : "value not settable; try click + type") }
@@ -1246,6 +1308,15 @@ final class Act {
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
         }
+    }
+
+    /// What can hold a value in a cell of a table.
+    private func inside(_ e: AXUIElement, _ depth: Int = 3) -> AXUIElement? {
+        for k in attrList(e, kAXChildrenAttribute).prefix(6) {
+            if textRoles.contains(roleOf(k)) ? isEditable(k) : Act.valueRoles.contains(roleOf(k)) && roleOf(k) != "Image" { return k }
+            if depth > 0, let k = inside(k, depth - 1) { return k }
+        }
+        return nil
     }
 
     /// Rename a row in place, as a person does: select it, Return, type, Return. Its value can also be set directly, but
@@ -1372,7 +1443,8 @@ final class Act {
 
     /// A number field on a page: its arrows go one at a time, and its value cannot be written, but it takes keys.
     private func setNumberField(_ e: AXUIElement, _ want: Double, _ said: String) throws {
-        let now = { Double(text(attr(e, kAXValueAttribute))) }
+        var e = e
+        let now = { e = self.successor(e); return Double(text(attr(e, kAXValueAttribute))) }
         if now() == want { return }
         try focusField(e)
         try pressKey("cmd+a", pid, keys: true)
@@ -1383,7 +1455,8 @@ final class Act {
     }
 
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
-        let read = { (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
+        var e = e
+        let read = { e = self.successor(e); return (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
         let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
         /// How far off, and what still counts as there: only what is lost in the rounding.
         let off = { abs(read() - want) }, exact = max((hi - lo) * 1e-6, 1e-9), near = max((hi - lo) * 0.002, exact)
@@ -1764,7 +1837,7 @@ final class Act {
         syncEvents()
         waitQuiet(pid, atMost: 0.4)
         var snap = read()
-        if filled != nil, !snap.entries.contains(where: { e in e.isControl && !(e.id.map { id in before.entries.contains { $0.id == id } } ?? true) }) {
+        if filled != nil, !snap.entries.contains(where: { e in e.isControl && !before.entries.contains { $0.id == e.id || $0.role == e.role && $0.label == e.label } }) {
             leaveBox()
             waitQuiet(pid, atMost: 0.3)
             snap = read()

@@ -168,7 +168,7 @@ struct Box: View {  // a text box that says what is in it while typing, or when 
     let c: Control, multi: Bool; @State var words: String; @FocusState var focus: Bool; @ObservedObject var s = store
     func say() { if s.text(c) != words { let v = words; s.commit(c, redraw: !(c.live || c.kind == "late")) { _ in v } } }
     var body: some View {
-        Group { if multi { TextEditor(text: $words).frame(width: 320, height: 54).accessibilityLabel(c.name) } else if c.style == 0 { LabeledContent(c.name) { TextField("", text: $words).labelsHidden().accessibilityLabel(c.name) } } else if c.style == 1 { TextField(c.name, text: $words) } else { TextField(c.name, text: $words, prompt: Text("Type here")) } }
+        Group { if multi { TextEditor(text: $words).frame(width: 320, height: 54).accessibilityLabel(c.name) } else if c.style == 0 { LabeledContent(c.name) { TextField("", text: $words).labelsHidden().accessibilityLabel(c.name) } } else if c.style == 1 { TextField(c.name, text: $words) } else if c.style == 2 { HStack { Text(c.name); TextField("", text: $words, prompt: Text("Type here")) } } else { TextField(c.name, text: $words, prompt: Text("Type here")).accessibilityLabel(c.name) } }
             .frame(width: 340).focused($focus).autocorrectionDisabled()
             .onChange(of: words) { if c.live || c.kind == "late" || c.kind == "rich" { say() } }.onChange(of: focus) { if !focus { say() } }.onSubmit { say() }
     }

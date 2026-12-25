@@ -112,6 +112,14 @@ func orMain(_ listed: [AXUIElement], _ app: AXUIElement) -> [AXUIElement] {
 
 func attrString(_ element: AXUIElement, _ name: String) -> String? { attr(element, name) as? String }
 func attrBool(_ element: AXUIElement, _ name: String) -> Bool { (attr(element, name) as? Bool) == true }
+/// Still a part of its app. A view that was taken out of its window goes on answering, but hangs on nothing.
+func attached(_ e: AXUIElement) -> Bool {
+    guard let role = attrString(e, kAXRoleAttribute) else { return false }
+    if attrElement(e, kAXWindowAttribute) != nil || ["AXWindow", "AXSheet", "AXApplication", "AXMenuBar"].contains(role) { return true }
+    var node = e
+    for _ in 0..<60 { guard let up = attrElement(node, kAXParentAttribute) else { return ["Application", "Window", "Sheet", "Drawer"].contains(roleOf(node)) }; node = up }
+    return true
+}
 func roleOf(_ element: AXUIElement) -> String { (attrString(element, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "") }
 func canSet(_ e: AXUIElement, _ name: String) -> Bool {
     var settable = DarwinBoolean(false)
