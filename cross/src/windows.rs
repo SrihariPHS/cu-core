@@ -91,6 +91,10 @@ pub struct Windows {
     why: Option<String>,
     /// When something was last done to a page, which may answer by drawing itself anew.
     stirred: Cell<Option<Instant>>,
+    /// The button of a page that was pressed last.
+    pressed: RefCell<Option<El>>,
+    /// What the next click is meant for.
+    aim: Option<El>,
     /// The window an act with `foreground` brought up. While it is in front, real input is used.
     front: Option<isize>,
     /// Browsers build their tree when first asked.
@@ -295,8 +299,8 @@ impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0);
 
 #[derive(Default)]
 struct Watch { until: Option<Instant>, pid: u32, name: String,
-    /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window. `back` is what was there before.
-    user: isize, front: isize, back: isize, known: HashSet<isize>, quit: bool }
+    /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window.
+    user: isize, front: isize, known: HashSet<isize>, quit: bool }
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 /// While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or presses
@@ -363,14 +367,14 @@ impl Guard {
         lock_front();
         self.0 .1.notify_one();
     }
-    /// From now on `key` is in front: for an agent, or given back to the user.
+    /// From now on `key` is in front: for an agent, or given `back` to the user. Which of the two cannot be told from the window: an agent
+    /// can have been asked to bring up the one that the user is in now.
     /// Returns the window that the front was taken back from.
-    fn stand_down(&self, key: isize) -> Option<HWND> {
+    fn stand_down(&self, key: isize, back: bool) -> Option<HWND> {
         let mut s = self.0 .0.lock().unwrap();
         s.until = None;
-        if key == s.back { return Some(HWND(std::mem::take(&mut s.front) as *mut _)).filter(|h| !h.is_invalid()); }
-        (s.front, s.back) = (key, unsafe { GetForegroundWindow() }.0 as isize);
-        None
+        let was = std::mem::replace(&mut s.front, if back { 0 } else { key });
+        Some(HWND(was as *mut _)).filter(|h| back && !h.is_invalid())
     }
 }
 impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
@@ -528,7 +532,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), why: None, stirred: Cell::new(None), front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), why: None, stirred: Cell::new(None), pressed: RefCell::default(), aim: None, front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
         }
     }
 
@@ -919,19 +923,66 @@ impl Windows {
         let (Some(x), Some(top)) = (&el.e, self.holder(el).map(|h| unsafe { GetAncestor(h, GA_ROOT) })) else { return true };
         let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
         // What opens may close when it loses the caret.
-        if !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s != ExpandCollapseState_LeafNode)) { return true; }
-        // The browser's own buttons, such as OK in a question of the page, are drawn the same way and are on no page.
-        let mut up = x.clone();
-        loop {
-            let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return unsafe { x.CurrentControlType() }.is_ok() };
-            up = p;
-            if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break; }
-        }
+        if !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || opens(el) { return true; }
+        // The browser's own buttons, such as OK in a question of the page.
+        let Some(up) = self.page_of(x) else { return unsafe { x.CurrentControlType() }.is_ok() };
         if yes(unsafe { x.CurrentHasKeyboardFocus() }) {
             if !self.take_keys(top, &up) || !self.wait(top, 400, &|| !yes(unsafe { x.CurrentHasKeyboardFocus() })) { return true; }
         }
         // If it is there after all that time, it only does not want the caret.
         self.keyboard(top, el) || unsafe { x.CurrentControlType() }.is_ok()
+    }
+
+    /// Where a press on a page went cannot be told from its answer: one on what the page has just taken away is lost without a word, and
+    /// what it does otherwise may show late. But a press also brings the caret along. So the caret is put on a button beside it first,
+    /// and is still there only if the press was lost. Not on the one that was pressed `last`: a page may well put the caret back on what
+    /// opened a question. None if there is no such button.
+    fn step_aside(&self, el: &El, last: Option<&El>) -> Option<(HWND, IUIAutomationElement)> {
+        let (x, top) = (el.e.as_ref()?, unsafe { GetAncestor(self.holder(el)?, GA_ROOT) });
+        let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
+        // What opens may close when it loses the caret.
+        if self.shared(top) || !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || opens(el) { return None; }
+        let page = self.page_of(x)?;
+        let same = |a: &IUIAutomationElement, b: &IUIAutomationElement| yes(unsafe { self.uia.CompareElements(a, b) });
+        let is = |p: UIA_PROPERTY_ID, v: VARIANT| unsafe { self.uia.CreatePropertyCondition(p, &v) };
+        let walk = unsafe {
+            let kinds = self.uia.CreateOrCondition(&self.uia.CreateOrCondition(&is(UIA_ControlTypePropertyId, VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?, &is(UIA_ControlTypePropertyId, VARIANT::from(UIA_CheckBoxControlTypeId.0)).ok()?).ok()?, &is(UIA_ControlTypePropertyId, VARIANT::from(UIA_HyperlinkControlTypeId.0)).ok()?).ok()?;
+            let able = self.uia.CreateAndCondition(&is(UIA_IsKeyboardFocusablePropertyId, VARIANT::from(true)).ok()?, &is(UIA_IsOffscreenPropertyId, VARIANT::from(false)).ok()?).ok()?;
+            self.uia.CreateTreeWalker(&self.uia.CreateAndCondition(&kinds, &able).ok()?).ok()?
+        };
+        for on in [true, false] {
+            let mut at = x.clone();
+            for _ in 0..6 {
+                let Ok(next) = (unsafe { if on { walk.GetNextSiblingElement(&at) } else { walk.GetPreviousSiblingElement(&at) } }) else { break };
+                at = next;
+                if !self.page_of(&at).is_some_and(|p| same(&p, &page)) { break; }
+                if last.and_then(|l| l.e.as_ref()).is_some_and(|l| same(l, &at)) || same(x, &at) || opens(&El::of(at.clone())) { continue; }
+                if !self.take_keys(top, &at) { return None; }
+                return self.wait(top, 400, &|| yes(unsafe { at.CurrentHasKeyboardFocus() })).then_some((top, at));
+            }
+        }
+        None
+    }
+    /// Has a press reached it, with the caret put aside before?
+    fn arrived(&self, el: &El, (top, aside): &(HWND, IUIAutomationElement)) -> bool {
+        let Some(x) = &el.e else { return true };
+        let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
+        let lost = Cell::new(false);
+        self.wait(*top, 600, &|| {
+            if has(x) { return true; }
+            // In this order: the page tells of both at once.
+            let gone = unsafe { x.CurrentControlType() }.is_err();
+            let still = has(aside);
+            lost.set(gone && still);
+            gone || !still && unsafe { aside.CurrentControlType() }.is_ok()
+        });
+        !lost.get()
+    }
+    /// The page something is on. None for the browser's own buttons, which are drawn the same way.
+    fn page_of(&self, x: &IUIAutomationElement) -> Option<IUIAutomationElement> {
+        let mut up = x.clone();
+        for _ in 0..200 { up = unsafe { self.step.walk.GetParentElement(&up) }.ok()?; if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { return Some(up); } }
+        None
     }
 
     /// Its window would come to the front with it, if it could. UI Automation's own SetFocus brings it there even so.
@@ -1329,13 +1380,20 @@ impl Platform for Windows {
             }
             // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
             // itself can give something the caret, so what gets it is there.
+            const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
+            let mut aside = None;
             if on_page(el) && matches!(x_kind(el), UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId) {
-                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && !self.still_there(el) { return Err("the page has just put another in its place; nothing was pressed".into()); }
+                let last = self.pressed.replace(Some(el.clone()));
+                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    aside = self.step_aside(el, last.as_ref());
+                    if !(if aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
+                }
             }
+            let sent = |x: &Self| if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { Ok(true) } else { Err(REPLACED.to_string()) };
             // The list of a drop-down closes at once if the page does not have the keyboard.
             if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
-            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return Ok(true), Some(false) => return Err("it is disabled".into()), None => {} } }
-            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return Ok(true); } }
+            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
+            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return sent(self); } }
             if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
                 let r = match p.CurrentExpandCollapseState() { Ok(ExpandCollapseState_Expanded) => Some(p.Collapse()), Ok(ExpandCollapseState_Collapsed) => Some(p.Expand()), _ => None };
                 if let Some(Some(true)) = r.map(done) { return Ok(true); }
@@ -1698,25 +1756,40 @@ impl Platform for Windows {
         if ["WindowsForms", "HwndWrapper"].iter().any(|c| class(h).starts_with(c)) { caught_up(h, 1000); }
         start.elapsed() > Duration::from_millis(15)
     }
-    fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> {
+    fn aim(&mut self, e: Option<&El>) { self.aim = e.cloned(); }
+    fn mouse(&mut self, w: &Window<El>, mut at: Point, what: Mouse, mods: Mods) -> Res<()> {
         let top = window_of(w.key);
+        // Where the thing is by now, if this is about one. None: it is gone.
+        let aim = self.aim.take();
+        let place = |x: &mut Self, at: Point| aim.as_ref().map_or(Some(at), |e| x.rect(e).map(|r| r.center()));
+        const GONE: &str = "the app has just put something else there; nothing was pressed";
         // What is clicked takes the keyboard.
         if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
         if self.real(w) {
+            at = place(self, at).ok_or(GONE)?;
             // The real mouse touches whatever lies on top there.
             let ends = if let Mouse::Drag { to } = &what { vec![at, *to] } else { vec![at] };
             for p in ends { if let Some(who) = covered(top, p) { return Err(format!("{who} covers that place; nothing was pressed")); } }
             return with_real_keys(mods, || self.real_mouse(at, what));
         }
         // An open menu takes the mouse only where it is, and a click beside the window would reach nobody.
-        let has = |h: HWND| { let r = frame(h); at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h };
-        let top = if w.popup && !has(top) { let pid = app_pid(top); tops().into_iter().find(|t| t.pid == pid && has(t.h)).map_or(top, |t| t.h) } else { top };
-        if matches!(what, Mouse::Click { .. }) && !has(top) { return Err("it is out of view; nothing was pressed".into()); }
-        let (h, p) = self.under(top, at);
+        let inside = |at: Point, h: HWND| { let r = frame(h); at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h };
+        let top = if w.popup && !inside(at, top) { let pid = app_pid(top); tops().into_iter().find(|t| t.pid == pid && inside(at, t.h)).map_or(top, |t| t.h) } else { top };
+        if matches!(what, Mouse::Click { .. }) && !inside(at, top) { return Err("it is out of view; nothing was pressed".into()); }
+        let (mut h, mut p) = self.under(top, at);
         let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
         let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
-        if class(h).starts_with("WindowsForms") && !caught_up(h, 1000) { return Err("the app has just put something else there; nothing was pressed".into()); }
+        for i in 0.. {
+            if class(h).starts_with("WindowsForms") && !caught_up(h, 1000) { return Err(GONE.into()); }
+            // It may have moved since it was looked up. A place in a control of its own moves along with that, once it is known.
+            let now = place(self, at).ok_or(GONE)?;
+            if (now.x - at.x).abs() < 1.0 && (now.y - at.y).abs() < 1.0 { break; }
+            if i == 5 { return Err("it does not stay in one place; nothing was pressed".into()); }
+            at = now;
+            if matches!(what, Mouse::Click { .. }) && !inside(at, top) { return Err("it is out of view; nothing was pressed".into()); }
+            (h, p) = self.under(top, at);
+        }
         with_keys(h, mods, || {
             // Apps look at where the mouse came from.
             post(h, WM_MOUSEMOVE, held, pack(p))?;
@@ -1790,8 +1863,8 @@ impl Platform for Windows {
 
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(self.hidden_front().unwrap_or_else(|| unsafe { GetForegroundWindow() })).filter(|h| !h.is_invalid()).map(key_of) }
-    fn bring_to_front(&mut self, key: u64) -> bool {
-        let from = self.guard.stand_down(key as isize);
+    fn bring_to_front(&mut self, key: u64, back: bool) -> bool {
+        let from = self.guard.stand_down(key as isize, back);
         unlock_front();
         let ok = to_front(window_of(key));
         self.front = ok.then_some(key as isize);
@@ -1995,6 +2068,7 @@ fn mark(el: &El) -> Option<bool> { unsafe {
 /// What an act says that cannot be done while the user is in another window of the same app. See `shared`.
 const SHARED: &str = "the user is working in another window of this same app, and all its windows share one keyboard, so this was not done: {set} or {type} into a field of one line works, or use foreground:true, or open the page in a browser profile of its own";
 fn several_lines(el: &El) -> bool { el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) }
+fn opens(el: &El) -> bool { el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s != ExpandCollapseState_LeafNode)) }
 fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
 fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x.CurrentControlType() }.ok()).unwrap_or_default() }
 

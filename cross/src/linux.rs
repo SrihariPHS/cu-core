@@ -765,7 +765,7 @@ impl Platform for Linux {
 
     fn turn(&self, name: &str, ms: u64) -> Option<std::fs::File> { lock(&on_this_screen(name), ms) }
     fn front(&mut self) -> Option<u64> { self.x.as_ref().map(|x| x.active() as u64).filter(|w| *w != 0) }
-    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); self.x.as_ref().is_some_and(|x| x.bring_to_front(key as u32)) }
+    fn bring_to_front(&mut self, key: u64, _back: bool) -> bool { self.guard.stand_down(); self.x.as_ref().is_some_and(|x| x.bring_to_front(key as u32)) }
     fn close(&mut self, w: &Window<El>) -> bool { self.x.as_ref().is_some_and(|x| x.close(w.key as u32)) }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool { self.x.as_ref().is_some_and(|x| x.place(w.key as u32, at, size)) }
 
