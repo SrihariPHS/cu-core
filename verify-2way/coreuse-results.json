@@ -1,5 +1,5 @@
 {
-  "server_binary": "/Users/srihari/.local/bin/coreuse",
+  "server_binary": "~/.local/bin/coreuse",
   "started_at": "2026-12-09T05:41:17.534546+00:00",
   "marker_textedit": "twoway-86y4",
   "server_info": {

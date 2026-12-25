@@ -1,8 +1,9 @@
+import os
 import json, subprocess, threading, queue, time
 def front():
     return subprocess.run(["osascript","-e",'tell application "System Events" to get name of first application process whose frontmost is true'],capture_output=True,text=True,timeout=10).stdout.strip()
 subprocess.run(["osascript","-e",'tell application "Finder" to activate'],capture_output=True); time.sleep(0.5)
-p = subprocess.Popen(["/Users/srihari/.local/bin/coreuse"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+p = subprocess.Popen([os.path.expanduser("~/.local/bin/coreuse")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
 q = queue.Queue()
 threading.Thread(target=lambda: [q.put(l) for l in p.stdout], daemon=True).start()
 def call(obj, timeout=45):

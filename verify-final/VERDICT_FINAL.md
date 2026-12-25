@@ -6,9 +6,9 @@ Protocol: warm-up pass (unrecorded) + fresh server restart + recorded pass; micr
 
 | Server | Binary path | Version / identity | tools/list | Permissions |
 |---|---|---|---|---|
-| aside / munim | `/Users/srihari/.local/bin/munim-computer-use` (copied from `~/.local/bin/archive-20261209/munim-computer-use`, `chmod +x`; Mach-O universal x86_64+arm64) | serverInfo name=`mt-desktop` title=`Munim Computer Use` version=`0.17.0` | 41 tools (list_apps, get_app_state, click, type_text, press_key, launch_app, activate_app, set_value, hover, browser_* …) | stdio initialize ok |
-| coreuse | `/Users/srihari/.local/bin/coreuse` (existing, Mach-O universal) | `coreuse 1.0.0` | 20 tools | check_permissions `accessibility:true, screen_recording:true` |
-| agent-desktop | `/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop` (`npm install -g agent-desktop`) | CLI version data `1.4.0` (aarch64 macos); MCP serverInfo `agent-desktop` `1.4.0` | 75 tools via `agent-desktop mcp` | `agent-desktop status`: accessibility `granted`, screen_recording `granted`, automation `unknown` |
+| aside / munim | `~/.local/bin/munim-computer-use` (copied from `~/.local/bin/archive-20261209/munim-computer-use`, `chmod +x`; Mach-O universal x86_64+arm64) | serverInfo name=`mt-desktop` title=`Munim Computer Use` version=`0.17.0` | 41 tools (list_apps, get_app_state, click, type_text, press_key, launch_app, activate_app, set_value, hover, browser_* …) | stdio initialize ok |
+| coreuse | `~/.local/bin/coreuse` (existing, Mach-O universal) | `coreuse 1.0.0` | 20 tools | check_permissions `accessibility:true, screen_recording:true` |
+| agent-desktop | `~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop` (`npm install -g agent-desktop`) | CLI version data `1.4.0` (aarch64 macos); MCP serverInfo `agent-desktop` `1.4.0` | 75 tools via `agent-desktop mcp` | `agent-desktop status`: accessibility `granted`, screen_recording `granted`, automation `unknown` |
 
 No opencode.json edits (subprocess drivers only). Step 0 PASS for all three.
 
@@ -98,9 +98,9 @@ Where each is the right tool: verify-heavy loops → coreuse (or aside once runn
 
 ## Files
 
-- aside: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/aside-results.json ; driver /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/bench_aside_final.py (superseded run preserved in verify-final/superseded-run1/)
-- coreuse: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/coreuse-results.json ; driver /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/bench_coreuse_final.py
-- agent-desktop: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/agentdesktop-results.json ; driver /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/bench_agentdesktop_final.py (superseded rev1/rev2 in verify-final/superseded-run2/ and superseded-run3/)
-- this verdict: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/VERDICT_FINAL.md
+- aside: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/aside-results.json ; driver ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/bench_aside_final.py (superseded run preserved in verify-final/superseded-run1/)
+- coreuse: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/coreuse-results.json ; driver ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/bench_coreuse_final.py
+- agent-desktop: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/agentdesktop-results.json ; driver ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/bench_agentdesktop_final.py (superseded rev1/rev2 in verify-final/superseded-run2/ and superseded-run3/)
+- this verdict: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/VERDICT_FINAL.md
 
 Method caveats: drivers differ where a server lacks a capability headless (e.g. agent-desktop batch/background-chord fallbacks, coreuse force_fresh read-backs, aside cmd+q quits); per-app walls are end-to-end task outcomes including those fallbacks. Micro cells are as labelled in each JSON, with the coreuse cache caveat above. No server binary was edited/rebuilt/tuned by any subagent; no clipboard/password/send/purchase actions; System Settings read-only.

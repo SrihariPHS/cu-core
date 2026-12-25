@@ -1,5 +1,5 @@
 {
- "binary": "/Users/srihari/.local/bin/coreuse",
+ "binary": "~/.local/bin/coreuse",
  "label": "mini-installed",
  "sha256": "28bc17cfe9a4198fc674b4d2d0a7096ed7f5bbcf0819440dd14e72a88e890c40",
  "loadavg_start": [
@@ -14,7 +14,7 @@
    "tool": "check_permissions",
    "ms": 21.1,
    "isError": false,
-   "out_snip": "{\"isError\": false, \"content\": [{\"text\": \"{\\\"accessibility\\\":true,\\\"binary\\\":\\\"\\\\/Users\\\\/srihari\\\\/.local\\\\/bin\\\\/coreuse\\\",\\\"accessibility_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\\\",\\\"screen_recording_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\\\",\\\"screen_recording\\\":false,\\\"note\\\":\\\"Grants bi"
+   "out_snip": "{\"isError\": false, \"content\": [{\"text\": \"{\\\"accessibility\\\":true,\\\"binary\\\":\\\"~\\\\/.local\\\\/bin\\\\/coreuse\\\",\\\"accessibility_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\\\",\\\"screen_recording_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\\\",\\\"screen_recording\\\":false,\\\"note\\\":\\\"Grants bi"
   },
   {
    "step": "list_apps_before",

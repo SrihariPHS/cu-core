@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two-way computer-use test driver for coreuse MCP server only.
 
-Spawns /Users/srihari/.local/bin/coreuse once as a persistent stdio MCP
+Spawns ~/.local/bin/coreuse once as a persistent stdio MCP
 subprocess, performs tools/list to learn schemas, then runs 10 app tasks.
 45s per-call timeout; on timeout the current app is marked FAIL, the server
 is restarted, and the run continues.
@@ -21,8 +21,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-SERVER_BIN = "/Users/srihari/.local/bin/coreuse"
-OUT_DIR = Path("/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way")
+SERVER_BIN = os.path.expanduser("~/.local/bin/coreuse")
+OUT_DIR = Path(os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way"))
 RESULTS_PATH = OUT_DIR / "coreuse-results.json"
 CALL_TIMEOUT = 45.0
 

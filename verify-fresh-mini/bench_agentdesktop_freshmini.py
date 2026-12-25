@@ -23,8 +23,8 @@ import traceback
 from collections import defaultdict
 from datetime import datetime, timezone
 
-BIN = "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"
-RESULTS_PATH = "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/agentdesktop-results.json"
+BIN = os.path.expanduser("~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop")
+RESULTS_PATH = os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/agentdesktop-results.json")
 STATUS_VERBATIM = {"value": None}
 VERSION_VERBATIM = {"value": None}
 PKILL_APPS = ["Calculator", "TextEdit", "Safari", "Terminal", "Calendar",

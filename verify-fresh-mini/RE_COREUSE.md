@@ -1,6 +1,6 @@
 # RE_COREUSE — coreuse macOS computer-use server, read-only source audit
 
-- Source audited on Mac Mini: `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/coreuse/`
+- Source audited on Mac Mini: `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/coreuse/`
   - `Package.swift:1-20` (macOS 14, AppKit/ApplicationServices/CoreGraphics/ScreenCaptureKit/ImageIO)
   - `Sources/Coreuse/*.swift` — 3,359 lines total: AXClient 381, Actions 1095, AppLifecycle 289, Background 147, EventPoster 173, KeyCodes 91, MCPServer 94, Models 188, Safety 146, Screenshotter 154, Tools 524, main 57.
 - Installed binary checked read-only (protocol only, no GUI driving): `~/.local/bin/coreuse`, universal Mach-O, 1,409,008 bytes. Piping `initialize`+`tools/list` on stdin returned exactly the 20 source-declared tools (`Tools.swift:34,37,40,43,48,52,66,72,76,80,85,90,95,99,104,108,112,117,121,124`). No `aside`/`munim` binary was run; no app was launched/clicked for this audit.

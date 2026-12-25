@@ -8,7 +8,7 @@ recorded pass (10 tasks timed per-call via time.monotonic/time.perf_counter
 equivalent, every call counted) -> >5s outlier investigation (one immediate
 retry each, classified cold launch/load/server-internal/dialog) ->
 micro-medians (7 reps each, excluded from walls).
-Spawns /Users/srihari/.local/bin/coreuse as a persistent stdio MCP subprocess,
+Spawns ~/.local/bin/coreuse as a persistent stdio MCP subprocess,
 tools/list for schemas, first tool call check_permissions.
 45s per-call timeout; on timeout the current app is marked FAIL, the server
 is restarted, and the run continues. TEST-ONLY: no clipboard/passwords/sends;
@@ -29,8 +29,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-SERVER_BIN = "/Users/srihari/.local/bin/coreuse"
-OUT_DIR = Path("/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3")
+SERVER_BIN = os.path.expanduser("~/.local/bin/coreuse")
+OUT_DIR = Path(os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v3"))
 RESULTS_PATH = OUT_DIR / "coreuse-results.json"
 CALL_TIMEOUT = 45.0
 

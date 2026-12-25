@@ -1,3 +1,4 @@
+import os
 import json, subprocess, threading, queue, time, sys
 def run(binary, name, state_args):
     p = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
@@ -27,6 +28,6 @@ def run(binary, name, state_args):
         print(name, "quit", tool("press_key", {"key":"cmd+q","app":"com.apple.Safari","confirm":True})[0])
     p.stdin.close(); p.wait(timeout=10)
 subprocess.run(["pkill","-x","Safari"]); time.sleep(0.8)
-run("/Users/srihari/.local/bin/coreuse","coreuse",None)
+run(os.path.expanduser("~/.local/bin/coreuse"),"coreuse",None)
 time.sleep(0.8)
-run("/Users/srihari/.local/bin/munim-computer-use","munim",None)
+run(os.path.expanduser("~/.local/bin/munim-computer-use"),"munim",None)

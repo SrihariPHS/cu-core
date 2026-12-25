@@ -38,5 +38,5 @@ micro desktop_type: median_ms=76.3 min_ms=70.1 max_ms=97.5 reps_ms=[97.5, 76.3, 
 outliers count=4 unexplained=4
 Reminders exact error: {'code': 'ACTION_FAILED', 'message': 'Selection was delivered but its effect could not be verified'}
 loadavg={'start': {'1m': 16.58, '5m': 23.26, '15m': 22.92, 'list': [16.58, 23.26, 22.92], 'at': '2026-12-09T08:53:10.107062+00:00'}, 'mid': {'1m': 20.26, '5m': 23.07, '15m': 22.87, 'list': [20.26, 23.07, 22.87], 'at': '2026-12-09T08:54:19.855034+00:00'}, 'end': {'1m': 16.11, '5m': 20.51, '15m': 21.84, 'list': [16.11, 20.51, 21.84], 'at': '2026-12-09T08:56:40.552963+00:00'}}
-results=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/agentdesktop-results.json
-driver=/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/bench_agentdesktop_freshmini.py
+results=~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/agentdesktop-results.json
+driver=~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/verify-fresh-mini/bench_agentdesktop_freshmini.py
