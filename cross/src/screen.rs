@@ -5,6 +5,10 @@ use std::{collections::{HashMap, HashSet}, hash::Hash};
 #[derive(Clone, Debug)]
 pub enum Target<E> { El(E), Spot(Point) }
 
+/// What a step needs from the thing it names: a "Tulip" to write in is not the button "Add Tulip", nor a check box "Tulip".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Need { Any, Value, Switch, Either }
+
 #[derive(Clone, Debug)]
 pub struct Entry<E> {
     pub id: String, // empty for notes ("# window ...")
@@ -32,7 +36,14 @@ impl<E> Entry<E> {
         flat(&self.text).contains(&q) || flat(&self.label).contains(&q) || flat(&self.value).contains(&q)
     }
     /// Holds text of its own that can be empty, whatever it is called.
-    pub fn is_text(&self) -> bool { matches!(self.role, "TextField" | "TextArea" | "SearchField" | "ComboBox") }
+    pub fn is_text(&self) -> bool { is_text(self.role) }
+    /// Opened (true), closed, or nothing that opens.
+    pub fn open(&self) -> Option<bool> { if self.text.contains(" (expanded)") { Some(true) } else if self.text.contains(" (collapsed)") { Some(false) } else { None } }
+    pub fn fits(&self, need: Need) -> bool {
+        let switch = matches!(self.role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem") || self.open().is_some();
+        let value = self.is_text() || matches!(self.role, "PopUpButton" | "MenuButton" | "Slider" | "Stepper" | "DateField" | "Row" | "Cell");
+        match need { Need::Any => true, Need::Value => value, Need::Switch => switch, Need::Either => switch || value }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -41,9 +52,10 @@ impl<E> Default for Screen<E> { fn default() -> Self { Screen { entries: vec![],
 
 pub fn is_control(role: &str) -> bool {
     matches!(role, "Button" | "TextField" | "TextArea" | "SearchField" | "CheckBox" | "RadioButton" | "Switch" | "PopUpButton" | "MenuButton" | "MenuItem"
-        | "Link" | "Tab" | "Slider" | "ComboBox" | "Row" | "Cell" | "Stepper" | "DisclosureTriangle" | "Heading")
+        | "Link" | "Tab" | "Slider" | "ComboBox" | "DateField" | "Row" | "Cell" | "Stepper" | "DisclosureTriangle" | "Heading")
 }
-fn wants_caption(role: &str) -> bool { matches!(role, "PopUpButton" | "MenuButton" | "TextField" | "TextArea" | "SearchField" | "ComboBox" | "Slider" | "Stepper") }
+pub fn is_text(role: &str) -> bool { matches!(role, "TextField" | "TextArea" | "SearchField" | "ComboBox") }
+fn wants_caption(role: &str) -> bool { is_text(role) || matches!(role, "PopUpButton" | "MenuButton" | "Slider" | "Stepper" | "DateField") }
 
 pub fn holds_control<E>(nodes: &[Node<E>]) -> bool { nodes.iter().any(|n| is_control(n.role) || holds_control(&n.children)) }
 
@@ -175,6 +187,8 @@ impl<E: Clone> Printer<E> {
         // The first row of a table on a page says what its columns are.
         if self.web > 0 && self.headings.is_empty() && number <= 1 && self.screen.entries.len() == slot + 1 { self.headings = text.columns.clone(); }
         let mut joined = text.line();
+        // The dot in front of an item of a list on a page is not part of its name.
+        if let Some(rest) = joined.strip_prefix(['•', '◦', '▪']).filter(|_| self.web > 0) { joined = rest.trim_start().to_string(); }
         if joined.is_empty() { joined = clip(&r.label, 160); }
         let mut t = format!("Row[r{number}]");
         if !joined.is_empty() { t += &format!(" \"{joined}\""); }
@@ -190,6 +204,7 @@ pub struct Ids<E> { of: HashMap<E, String>, next: usize, pub known: HashMap<Stri
 impl<E> Default for Ids<E> { fn default() -> Self { Ids { of: HashMap::new(), next: 0, known: HashMap::new() } } }
 
 impl<E: Clone + Eq + Hash> Ids<E> {
+    pub fn id(&self, e: &E) -> Option<&String> { self.of.get(e) }
     pub fn assign(&mut self, screen: &mut Screen<E>, before: Option<&Screen<E>>) {
         let mut claimed = HashSet::new();
         let mut pending = vec![];
@@ -204,10 +219,23 @@ impl<E: Clone + Eq + Hash> Ids<E> {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for i in &pending { *counts.entry(screen.entries[*i].text.clone()).or_default() += 1; }
         by_text.retain(|t, ids| { let n = counts.get(*t).copied().unwrap_or(0); ids.len() == n || (ids.len() <= 1 && n <= 1) });
+        let mut found: HashMap<usize, String> = HashMap::new();
+        for i in &pending { if let Some(id) = by_text.get_mut(screen.entries[*i].text.as_str()).and_then(|v| v.pop()) { found.insert(*i, id.to_string()); } }
+        // Made anew with something else in it: the only one of its kind and name, before as now.
+        let name = |e: &Entry<E>| if e.is_note() || e.label.is_empty() || e.role == "Row" { None } else { Some((e.role, e.label.clone())) };
+        let tally = |s: &Screen<E>| { let mut n: HashMap<(&str, String), usize> = HashMap::new(); for k in s.entries.iter().filter_map(name) { *n.entry(k).or_default() += 1; } n };
+        if let Some(b) = before.filter(|_| found.len() < pending.len()) {
+            let (were, are) = (tally(b), tally(screen));
+            let taken: HashSet<String> = found.values().cloned().collect();
+            for i in &pending {
+                let Some(k) = name(&screen.entries[*i]).filter(|k| !found.contains_key(i) && were.get(k) == Some(&1) && are.get(k) == Some(&1)) else { continue };
+                if let Some(old) = b.entries.iter().find(|e| name(e).as_ref() == Some(&k)).filter(|e| !claimed.contains(&e.id) && !taken.contains(&e.id)) { found.insert(*i, old.id.clone()); }
+            }
+        }
         if self.known.len() > 20000 { self.of.clear(); self.known.clear(); }
         for i in pending {
             let e = &mut screen.entries[i];
-            e.id = match by_text.get_mut(e.text.as_str()).and_then(|v| v.pop()) { Some(id) => id.to_string(), None => { self.next += 1; format!("e{}", self.next) } };
+            e.id = match found.remove(&i) { Some(id) => id, None => { self.next += 1; format!("e{}", self.next) } };
             if let Some(Target::El(el)) = &e.target { self.of.insert(el.clone(), e.id.clone()); }
         }
         for e in screen.entries.iter().filter(|e| !e.is_note()) { self.known.insert(e.id.clone(), e.clone()); }
@@ -257,12 +285,12 @@ const SAME_NAME: &[&[&str]] = &[
     &["0", "zero"], &["1", "one"], &["2", "two"], &["3", "three"], &["4", "four"], &["5", "five"], &["6", "six"], &["7", "seven"], &["8", "eight"], &["9", "nine"],
 ];
 
-/// Exact label first (controls before plain text), then a unique partial match. Two different partial matches are
-/// left to the agent: pressing the wrong button is worse than asking.
-pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>]) -> Match<'a, E> {
+/// Exact label first (controls before plain text), then a unique partial match, if `part` of a name will do. Two different
+/// partial matches are left to the agent: pressing the wrong button is worse than asking.
+pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>], need: Need, part: bool) -> Match<'a, E> {
     let q = name.to_lowercase();
     let trim = |s: &str| s.to_lowercase().trim_end_matches([':', '…', ' ']).trim_end_matches("...").to_string();
-    let named: Vec<&Entry<E>> = entries.iter().filter(|e| !e.is_note()).collect();
+    let named: Vec<&Entry<E>> = entries.iter().filter(|e| !e.is_note() && e.fits(need)).collect();
     let best = |list: Vec<&'a Entry<E>>| -> Vec<&'a Entry<E>> {
         let controls: Vec<_> = list.iter().copied().filter(|e| e.is_control() && e.role != "Row" && e.role != "Heading").collect();
         let usable: Vec<_> = controls.iter().copied().filter(|e| e.enabled).collect();
@@ -283,8 +311,17 @@ pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>]) -> Match<'a, E> {
     // A row is known by any of its columns.
     let rows: Vec<_> = named.iter().copied().filter(|e| e.role == "Row" && e.label.to_lowercase().split(" | ").any(|c| c == q)).collect();
     if rows.len() == 1 { return Match::One(rows[0]); }
-    let partial = best(named.into_iter().filter(|e| e.label.to_lowercase().contains(&q)).collect());
+    if !part { return Match::None; }
+    // Whole words before pieces of words, and a short name never as a piece: "No" is not in "Notice".
+    let mut partial = best(named.iter().copied().filter(|e| has_words(&e.label.to_lowercase(), &q)).collect());
+    if partial.is_empty() && q.chars().count() > 3 { partial = best(named.into_iter().filter(|e| e.label.to_lowercase().contains(&q)).collect()); }
     match partial.len() { 0 => rows.first().map_or(Match::None, |r| Match::One(r)), 1 => Match::One(partial[0]), _ => Match::Many(partial) }
+}
+
+/// `q` stands in `text` on its own, not as a piece of a longer word. Scripts written without spaces have no such edges.
+pub fn has_words(text: &str, q: &str) -> bool {
+    let joins = |a: Option<char>, b: Option<char>| matches!((a, b), (Some(a), Some(b)) if a.is_alphanumeric() && b.is_alphanumeric() && a < '\u{2e80}' && b < '\u{2e80}');
+    !q.is_empty() && text.match_indices(q).any(|(i, _)| !joins(text[..i].chars().next_back(), q.chars().next()) && !joins(q.chars().next_back(), text[i + q.len()..].chars().next()))
 }
 
 #[cfg(test)]
@@ -313,7 +350,7 @@ mod tests {
     #[test]
     fn a_key_answers_to_its_symbol_and_its_name() {
         let s = screen(&mut Ids::default(), None, vec![node(1, "Button", "Multiply by", ""), node(2, "Button", "Four", ""), node(3, "Button", "Close", ""), node(4, "Button", "=", "")]);
-        let id = |q: &str| match find(q, &s.entries) { Match::One(e) => e.id.clone(), _ => String::new() };
+        let id = |q: &str| match find(q, &s.entries, Need::Any, true) { Match::One(e) => e.id.clone(), _ => String::new() };
         assert_eq!([id("×"), id("4"), id("Equals"), id("close"), id("Divide")], ["e1", "e2", "e4", "e3", ""]);
     }
 
@@ -345,21 +382,39 @@ mod tests {
         let mut t = node(4, "Table", "", ""); t.total_rows = 90; t.children = vec![row];
         let s = screen(&mut Ids::default(), None, vec![t]);
         assert_eq!(lines(&s), ["# rows 3-3 of 90 (state with find searches all)", "e1 Row[r3] \"Item 3 | 14\"", "e2 Button[r3,c2] \"Delete\""]);
-        assert!(matches!(find("item 3", &s.entries), Match::One(e) if e.id == "e1"));
+        assert!(matches!(find("item 3", &s.entries, Need::Any, true), Match::One(e) if e.id == "e1"));
     }
 
     #[test]
     fn matching_prefers_controls_and_never_guesses_between_different_names() {
         let s = screen(&mut Ids::default(), None, vec![node(1, "Text", "Save", ""), node(2, "Button", "Save", ""), node(3, "Button", "Open file", ""), node(4, "Button", "Open folder", ""), node(5, "Button", "Export…", "")]);
-        assert!(matches!(find("save", &s.entries), Match::One(e) if e.role == "Button"));
-        assert!(matches!(find("open", &s.entries), Match::Many(v) if v.len() == 2));
-        assert!(matches!(find("Export", &s.entries), Match::One(_)));
-        assert!(matches!(find("nothing", &s.entries), Match::None));
+        assert!(matches!(find("save", &s.entries, Need::Any, true), Match::One(e) if e.role == "Button"));
+        assert!(matches!(find("open", &s.entries, Need::Any, true), Match::Many(v) if v.len() == 2));
+        assert!(matches!(find("Export", &s.entries, Need::Any, true), Match::One(_)));
+        assert!(matches!(find("nothing", &s.entries, Need::Any, true), Match::None));
         let row = |el: u32, first: &str, rest: &[&str]| { let mut r = node(el, "Row", "", ""); r.children = std::iter::once(first).chain(rest.iter().copied()).enumerate().map(|(i, t)| { let mut c = node(el * 10 + i as u32, "Cell", "", ""); c.children = vec![node(el * 100 + i as u32, "Text", t, "")]; c }).collect(); r };
         let s = screen(&mut Ids::default(), None, vec![row(1, "Bin", &[]), row(2, "bin", &["Today", "Folder"]), row(3, "src", &["Today", "Folder"])]);
-        assert!(matches!(find("bin", &s.entries), Match::One(e) if e.id == "e2"));
-        assert!(matches!(find("Bin", &s.entries), Match::One(e) if e.id == "e1"));
-        assert!(matches!(find("BIN", &s.entries), Match::Many(v) if v.len() == 2));
+        assert!(matches!(find("bin", &s.entries, Need::Any, true), Match::One(e) if e.id == "e2"));
+        assert!(matches!(find("Bin", &s.entries, Need::Any, true), Match::One(e) if e.id == "e1"));
+        assert!(matches!(find("BIN", &s.entries, Need::Any, true), Match::Many(v) if v.len() == 2));
+    }
+
+    #[test]
+    fn a_step_finds_what_it_can_use_and_no_piece_of_another_word() {
+        let s = screen(&mut Ids::default(), None, vec![node(1, "Tab", "Privacy Notice", ""), node(2, "Button", "Add Tulip", ""), node(3, "CheckBox", "Fern", ""), node(4, "TextField", "Fern", ""), node(5, "Button", "日本語を追加", "")]);
+        let id = |q: &str, need, part| match find(q, &s.entries, need, part) { Match::One(e) => e.id.clone(), Match::Many(_) => "many".into(), Match::None => String::new() };
+        assert_eq!([id("No", Need::Any, true), id("Noti", Need::Any, true), id("Tulip", Need::Any, true), id("Tulip", Need::Any, false), id("Tulip", Need::Value, true), id("日本", Need::Any, true)], ["", "e1", "e2", "", "", "e5"]);
+        assert_eq!([id("Fern", Need::Any, true), id("Fern", Need::Value, true), id("Fern", Need::Switch, true)], ["many", "e4", "e3"]);
+    }
+
+    #[test]
+    fn a_box_made_anew_with_other_text_is_still_that_box() {
+        let mut ids = Ids::default();
+        let a = screen(&mut ids, None, vec![node(1, "TextField", "Name", ""), node(2, "Button", "Go", ""), node(3, "Button", "Go", "")]);
+        let b = screen(&mut ids, Some(&a), vec![node(11, "TextField", "Name", "Ada"), node(12, "Button", "Go", "")]);
+        assert_eq!(b.entries[0].id, "e1");
+        assert_eq!(b.entries[1].id, "e4");
+        assert_eq!(ids.id(&1), ids.id(&11));
     }
 
     #[test]

@@ -1,5 +1,7 @@
 # Inside the cu-cross container: bash tests/fuzz/linux.sh <app> "<browser command>" [arguments of fuzz.py]. See DESIGN.md.
-echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox"' > /etc/chromium.d/x; mkdir -p /tmp/ff; export CU="${CU:-/target/release/cu}" CU_USER_LOG=/tmp/user.json; cat > /tmp/in.sh <<'I'
+echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox"' > /etc/chromium.d/x; mkdir -p /tmp/ff
+echo 'user_pref("datareporting.policy.firstRunURL", ""); user_pref("browser.shell.checkDefaultBrowser", false);' > /tmp/ff/user.js
+export CU="${CU:-/target/release/cu}" CU_USER_LOG=/tmp/user.json; cat > /tmp/in.sh <<'I'
 python3 tests/user_app.py >/dev/null 2>&1 & sleep 1
 exec python3 ../tests/fuzz.py --user TheUser --app $1 --open "$2 {url}" "${@:3}"
 I

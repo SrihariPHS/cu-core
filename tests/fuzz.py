@@ -130,7 +130,7 @@ for seed in range(o.seed, o.seed + o.pages):
                         bad.append(("WRONG" if mine else "TOUCHED", spec["mood"], c["kind"] + ("/" + c["on"] if c["kind"] in ("text", "area") else ""), mine[0][1] if mine else "-", seed, turn, steps if not mine else [s for s, _ in mine], f"wanted {want[c['id']]!r}, page knows {known().get(c['id'])!r}", t[:500]))
         if bad and bad[-1][4:6] == (seed, turn):
             [print(*b[:7], "\n      ", *b[7:], flush=True) for b in bad if b[4:6] == (seed, turn)]
-            if o.v: print("       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
+            if o.v: print("       the page heard", "; ".join(log.get("heard", [])), "\n       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
         for c in spec["controls"]: c["value"] = known().get(c["id"], c["value"]); c["shown"] = str(c["id"]) in log.get("open", {})
         if err and re.search("dialog|Remove", t): a.act(app, {"click": "Keep it"})
 table = collections.Counter((b[0], b[2], b[3], b[1]) for b in bad)
