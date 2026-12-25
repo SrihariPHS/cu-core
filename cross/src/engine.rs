@@ -48,8 +48,8 @@ pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
 struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64>,
     /// The dialogs that were open before the last step, and the windows, if that step gave a command that asks something first.
     modals: Vec<u64>, question: Option<Vec<u64>>,
-    /// What was on the screen when the act began.
-    start: HashSet<String>,
+    /// What was on the screen when the act began, and that until something was written into a box since.
+    begun: HashSet<String>, start: HashSet<String>,
     miss: Miss,
     /// This step is being done once more.
     again: bool,
@@ -291,7 +291,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -332,7 +332,7 @@ impl<P: Platform> Engine<P> {
         let id = |s: &Self, e: &P::El| s.apps.get(&act.app.pid).and_then(|m| m.ids.id(e)).cloned();
         let (to, from) = (id(self, e), id(self, filled));
         // A cell is known by its row: "e12c3" is in e12.
-        if to == from || !to.is_some_and(|id| act.start.contains(id.split('c').next().unwrap_or(&id))) { return Ok(t); }
+        if to == from || !to.is_some_and(|id| self.was_there(act, id.split('c').next().unwrap_or(&id))) { return Ok(t); }
         if self.leave_written(act, false) { self.resolve(act, r, need) } else { Ok(t) }
     }
 
@@ -687,7 +687,9 @@ impl<P: Platform> Engine<P> {
             let said = act.notes.len();
             (act.miss, act.again) = (Miss::Final, turn > 0);
             let Err(why) = self.run(act, step) else { return Ok(()) };
-            if waits || act.miss == Miss::Final || turn == 2 || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
+            // A page can put another in its place several times in a row, and each time nothing was pressed.
+            let most = if why.contains("has just put") { 7 } else { 2 };
+            if waits || act.miss == Miss::Final || turn >= most || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
             // An option of a drop-down that the step before opened, and that says what it offers only while it is open.
             if let (Some((e, names)), Step::Click { on: Ref::Name(n), right: false, count: 1, mods, .. }, Miss::Unfound) = (&list, step, act.miss) {
                 if names.is_empty() && *mods == Mods::default() && self.set(act, &e.clone(), &Value::from(n.as_str())).is_ok() { act.notes.truncate(said); act.stale = true; return Ok(()); }
@@ -702,7 +704,7 @@ impl<P: Platform> Engine<P> {
             self.p.quiet(&act.app, 600);
             act.stale = true;
         }
-        unreachable!("the third turn is the last")
+        unreachable!("one of the turns is the last")
     }
 
     fn open_again(&mut self, act: &mut Act, e: &P::El) -> bool {
@@ -1447,9 +1449,16 @@ impl<P: Platform> Engine<P> {
 
     /// Is there something to press that was not there before? What an app has only drawn anew is the same as it was.
     fn anything_new(&self, act: &Act, s: &Screen<P::El>) -> bool {
-        let known = self.apps.get(&act.app.pid).map(|m| &m.ids.known);
-        let mut before: Option<HashSet<(&str, &str)>> = None;
-        s.entries.iter().filter(|e| e.is_control() && !act.start.contains(&e.id)).any(|e| !before.get_or_insert_with(|| known.into_iter().flat_map(|k| act.start.iter().filter_map(|id| k.get(id))).map(|e| (e.role, e.label.as_str())).collect()).contains(&(e.role, e.label.as_str())))
+        s.entries.iter().any(|e| e.is_control() && !self.was_there(act, &e.id))
+    }
+
+    /// Was this there before the act wrote into a box, or when it began? Known by its kind and name if the app has drawn it anew: a look at
+    /// the screen right then finds half of it, and what is drawn after that gets new ids.
+    fn was_there(&self, act: &Act, id: &str) -> bool {
+        if act.start.contains(id) || act.begun.contains(id) { return true; }
+        let Some(known) = self.apps.get(&act.app.pid).map(|m| &m.ids.known) else { return false };
+        let Some(e) = known.get(id) else { return false };
+        act.start.iter().chain(&act.begun).filter_map(|id| known.get(id)).any(|b| b.role == e.role && b.label == e.label)
     }
 
     fn describe(&self, act: &Act, step: &Step) -> String {
