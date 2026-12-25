@@ -427,7 +427,7 @@ impl<P: Platform> Engine<P> {
     /// One look at the screen for it. None if it is not there (yet).
     fn look_for(&mut self, act: &mut Act, name: &str, need: Need, part: bool, settled: bool) -> Res<Option<Target<P::El>>> {
         let screen = self.reread(act, None)?;
-        if let Some(e) = cell(name, &screen.entries) { return Ok(Some(Target::El(e))); }
+        if let Some(e) = cell(name, &screen.entries).filter(|_| !screen.entries.iter().any(|e| e.label.eq_ignore_ascii_case(name))) { return Ok(Some(Target::El(e))); }
         match find(name, &screen.entries, need, part) {
             Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone()); }
             Match::Many(all) => {
@@ -512,6 +512,14 @@ impl<P: Platform> Engine<P> {
     }
 
     fn click(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
+        // A switch may glide to its other side, and has not told the app before it is there.
+        let was = match t { Target::El(e) if !right && count == 1 && matches!(self.role(act, e), "CheckBox" | "Switch") => self.p.checked(e).map(|on| (e.clone(), on)), _ => None };
+        self.click_once(act, t, right, count, mods)?;
+        if let Some((mut e, on)) = was { self.becomes(act, &mut e, 400, |x, e| x.p.checked(e) != Some(on)); }
+        Ok(())
+    }
+
+    fn click_once(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
         let plain = mods == Mods::default();
         if let Target::El(e) = t {
             let entry = self.entry(act, e);
@@ -647,14 +655,16 @@ impl<P: Platform> Engine<P> {
             Step::Key(keys, times) => for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } },
             Step::Replace { on, find, with, all } => {
                 let e = match self.holder(act, on, find)? { Some(e) => e, None => self.element(act, on, Need::Value)? };
-                let whole = self.p.text(&e);
+                // A page that is just drawing this anew fills it in a moment later.
+                let mut e = e;
+                let mut whole = self.p.text(&e);
+                if !whole.contains(find.as_str()) { self.becomes(act, &mut e, 500, |x, e| { whole = x.p.text(e); whole.contains(find.as_str()) }); }
                 let found: Vec<usize> = whole.match_indices(find.as_str()).map(|(at, _)| whole[..at].chars().count()).collect();
                 if found.is_empty() { return Err(format!("\"{}\" not found in text", clip(find, 60))); }
                 let len = find.chars().count();
                 // From the last to the first, so the places still ahead stay where they were.
                 let turns = if *all { found.len() } else { 1 };
                 let want = whole.replacen(find.as_str(), with, turns);
-                let mut e = e;
                 let mut fine = true;
                 for (done, start) in found[..turns].iter().rev().enumerate() {
                     if self.p.replace(&e, *start, len, with) { continue; }

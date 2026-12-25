@@ -130,7 +130,7 @@ impl<E: Clone> Printer<E> {
         if n.role == "Row" { return self.row(n, n.row); }
 
         let control = is_control(n.role) && n.role != "Cell";
-        if control && wants_caption(n.role) && row.is_none() {
+        if control && (wants_caption(n.role) || label.is_empty() && matches!(n.role, "Switch" | "CheckBox")) && row.is_none() {
             // A control that has no name of its own is known by the text just before it.
             if let Some(last) = self.screen.entries.last().filter(|e| e.role == "Text" && e.label.chars().count() <= 40) {
                 let caption = last.label.trim_matches([':', ' ']).to_string();

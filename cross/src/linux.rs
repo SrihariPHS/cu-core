@@ -110,6 +110,46 @@ impl Linux {
         let n = self.ask(e.get(ACTION, "NActions")).map_or(0, |v| v.int()).clamp(0, 12);
         self.asks(&(0..n).map(|i| e.call(ACTION, "GetName", vec![Arg::I(i as i32)])).collect::<Vec<_>>()).iter().map(|v| v.str().to_lowercase()).collect()
     }
+    fn window_of(&mut self, e: &El) -> Option<Window<El>> {
+        let pid = self.app_of(e)?.pid;
+        self.windows(&AppInfo { name: String::new(), id: String::new(), pid, front: false }).ok()?.into_iter().find(|w| w.el.bus == e.bus && !w.popup)
+    }
+    /// Click a drop-down until it says that it is open: one whose neighbour is still closing misses the first click. False if it
+    /// does not say, or is open already.
+    fn unfold(&mut self, e: &El) -> bool {
+        let s = self.states(e);
+        if self.browser(e) || !s.has(state::EXPANDABLE) || s.has(state::EXPANDED) { return false; }
+        let Some(w) = self.window_of(e) else { return false };
+        for _ in 0..3 {
+            self.scroll_into_view(e);
+            let Some(at) = self.rect(e).map(|r| r.center()) else { return false };
+            if self.mouse(&w, at, Mouse::Click { right: false, count: 1 }, Mods::default()).is_err() { return false; }
+            let begun = Instant::now();
+            while begun.elapsed() < Duration::from_millis(500) || begun.elapsed() < Duration::from_secs(3) && self.at_work(e) {
+                if self.states(e).has(state::EXPANDED) { return true; }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        false
+    }
+    /// The option of an unfolded drop-down. False if the row belongs to no such list, or another option has the same name.
+    fn take_option(&mut self, e: &El) -> Res<bool> {
+        let (mut up, mut n) = (self.parent(e), 0);
+        while let Some(p) = up.filter(|p| &*p.path != ROOT && n < 24) {
+            n += 1;
+            let v = self.asks(&[p.call(ACCESSIBLE, "GetRole", vec![]), p.call(ACCESSIBLE, "GetState", vec![])]);
+            if v[0].int() == 11 {
+                if !States::read(&v[1]).has(state::EXPANDED) { return Ok(false); }
+                let all = self.options(&p);
+                let Some(name) = all.iter().find(|o| o.0 == *e).map(|o| o.1.clone()) else { return Ok(false) };
+                if all.iter().filter(|o| o.1.to_lowercase() == name.to_lowercase()).count() > 1 { return Ok(false); }
+                let Some(w) = self.window_of(e) else { return Ok(false) };
+                return self.choose(&w, &p, &name).map(|_| true);
+            }
+            up = self.parent(&p);
+        }
+        Ok(false)
+    }
     /// A row of a list in an app that is no browser.
     fn real_click(&mut self, e: &El) -> bool { self.x.is_some() && !self.browser(e) && self.ask(e.call(ACCESSIBLE, "GetRole", vec![])).is_some_and(|r| matches!(r.int(), 32 | 91)) }
     fn gtk(&self, e: &El, major: &str) -> bool { self.app_of(e).is_some_and(|a| a.toolkit.eq_ignore_ascii_case("gtk") && a.version.starts_with(major)) }
@@ -303,7 +343,10 @@ impl Platform for Linux {
 
     fn rect(&mut self, e: &El) -> Option<Rect> {
         if e.bus.is_empty() { let id: u32 = e.path.parse().ok()?; return self.x.as_ref()?.windows().iter().find(|w| w.id == id).map(|w| w.rect); }
-        if !self.gtk(e, "4") { return self.ask(e.call(COMPONENT, "GetExtents", vec![Arg::U(0)])).and_then(|v| rect_of(&v)); }
+        if !self.gtk(e, "4") {
+            let r = self.ask(e.call(COMPONENT, "GetExtents", vec![Arg::U(0)])).and_then(|v| rect_of(&v));
+            return if r.is_none() && self.gtk(e, "3") { self.place_in_list(e) } else { r };
+        }
         // GTK 4 only knows places inside its window: add where that window is.
         let pid = self.app_of(e)?.pid;
         let mut line = vec![e.clone()];
@@ -328,12 +371,12 @@ impl Platform for Linux {
         self.all_selected = None;
         if e.bus.is_empty() || e.grid.is_some() { return Ok(false); }
         // Choosing a row is not all a click does: many apps answer to the press, which a list tells them of only after a real one.
-        if self.real_click(e) { return Ok(false); }
+        if self.real_click(e) { return self.take_option(e); }
         // Menus opened this way would grab the user's keyboard and mouse; opened with our own pointer they grab ours.
         let v = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![])]);
         let opens = matches!(v[0].int(), 33 | 11 | 129) || States::read(&v[1]).has(42);
         // Those a page draws itself grab nothing.
-        if self.x.is_some() && opens && (v[0].int() == 11 || self.page_of(e).is_none()) { return Ok(false); }
+        if self.x.is_some() && opens && (v[0].int() == 11 || self.page_of(e).is_none()) { return Ok(v[0].int() == 11 && self.unfold(e)); }
         // Firefox presses with a click at the element's place, which goes wrong while the page is still scrolling to it.
         if self.gecko(e) { self.scroll_into_view(e); }
         let wanted = ["click", "press", "toggle", "activate", "jump", "select", "check", "uncheck", "open", "expand or contract", "showmenu", "push"];
@@ -490,8 +533,7 @@ impl Platform for Linux {
         let (a, b) = (start as i32, (start + len) as i32);
         if self.browser(e) {
             // Choose the words and type over them. An empty text cannot be typed, and a key that deletes does it.
-            let pid = self.app_of(e).map_or(0, |a| a.pid);
-            let Some(w) = self.windows(&AppInfo { name: String::new(), id: String::new(), pid, front: false }).ok().and_then(|all| all.into_iter().find(|w| w.el.bus == e.bus && !w.popup)) else { return false };
+            let Some(w) = self.window_of(e) else { return false };
             if !self.focus(&w, e) || !self.select_text(e, start, len) || self.begin_input(&w).is_err() { return false; }
             return if text.is_empty() { self.key(&w, "delete", Mods::default()) } else { self.type_text(&w, text) }.is_ok();
         }
@@ -558,7 +600,8 @@ impl Platform for Linux {
         let app = AppInfo { name: String::new(), id: String::new(), pid: self.app_of(e).map_or(0, |a| a.pid), front: false };
         let pick = |all: &[(El, String)]| all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q)));
         let mut all = self.options(e);
-        let was = self.shown_choice(e);
+        // Unknown for a list that is open already: see `took`.
+        let was = if !self.browser(e) && self.states(e).has(state::EXPANDED) { String::new() } else { self.shown_choice(e) };
         if self.browser(e) && pick(&all).is_some() { return self.choose_on_page(w, e, &all, pick(&all).unwrap(), &was); }
         // Some lists can be set without opening them.
         if let Some(i) = pick(&all) {
@@ -566,29 +609,33 @@ impl Platform for Linux {
                 for _ in 0..20 { if self.shown_choice(e).to_lowercase() == all[i].1.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
             }
         }
-        if !self.press(e)? { let at = self.rect(e).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
-        let (mut end, mut missed) = (Instant::now() + Duration::from_millis(1500), false);
+        let open = |x: &mut Linux| x.states(e).has(state::EXPANDED);
+        // While it is unfolded the option under the pointer passes for the chosen one: only a list that has closed says what was taken.
+        let took = |x: &mut Linux, name: &str, tries: u32| (0..tries).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(10)); } !open(x) && x.shown_choice(e).to_lowercase() == name.to_lowercase() });
+        if !open(self) && !self.press(e)? { let at = self.rect(e).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
+        let (mut end, mut missed) = (Instant::now() + Duration::from_millis(1500), 0);
         loop {
             all = self.options(e).into_iter().collect();
             for p in self.windows(&app)?.iter().filter(|w| w.popup) { all.extend(self.options(&p.el)); }
             if let Some(i) = pick(&all) {
                 let (el, name) = all[i].clone();
-                if self.states(&el).has(state::SHOWING) && self.press(&el)? { for _ in 0..30 { if self.shown_choice(e).to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); } }
+                if !self.real_click(&el) && self.states(&el).has(state::SHOWING) && self.press(&el)? && took(self, &name, 30) { return Ok(()); }
+                self.scroll_into_view(&el);
                 if let Some(r) = self.rect(&el).filter(|r| r.w > 0.0) {
                     self.mouse(w, r.center(), Mouse::Click { right: false, count: 1 }, Mods::default())?;
                     // A list that is still unfolding can miss the click. Not every list says what it shows.
-                    let mut now = String::new();
-                    for _ in 0..40 { now = self.shown_choice(e); if now != was || now.to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
-                    if now.is_empty() { return Ok(()); }
-                    if missed { return Err(format!("it still shows \"{now}\" after \"{name}\" was clicked")); }
-                    missed = true; end = Instant::now() + Duration::from_millis(1500);
-                    if !self.states(&el).has(state::SHOWING) { let _ = self.press(e); std::thread::sleep(Duration::from_millis(150)); }
+                    if took(self, &name, 40) { return Ok(()); }
+                    let now = self.shown_choice(e);
+                    if !open(self) && (now.is_empty() || !was.is_empty() && now != was) { return Ok(()); }
+                    if missed == 2 { let _ = self.begin_input(w).and_then(|_| self.key(w, "escape", Mods::default())); return Err(format!("it still shows \"{now}\" after \"{name}\" was clicked")); }
+                    missed += 1; end = Instant::now() + Duration::from_millis(1500);
+                    if !open(self) && (self.states(e).has(state::EXPANDABLE) || !self.states(&el).has(state::SHOWING)) { let _ = self.press(e); std::thread::sleep(Duration::from_millis(150)); }
                     continue;
                 }
                 // Lists a browser draws itself have no places; they follow the keyboard.
                 if self.states(e).has(state::FOCUSED) || self.focus(w, e) {
                     self.begin_input(w)?; self.type_text(w, &name)?; self.key(w, "return", Mods::default())?;
-                    for _ in 0..30 { if self.shown_choice(e).to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
+                    if took(self, &name, 30) { return Ok(()); }
                 }
             }
             if Instant::now() > end { let _ = self.begin_input(w).and_then(|_| self.key(w, "escape", Mods::default())); return Err(format!("no option \"{option}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))); }
@@ -623,6 +670,17 @@ impl Platform for Linux {
         if let Some(x) = self.x.as_mut() { if !x.windows().iter().any(|w| w.popup) { x.unfocus(); } }
     }
     fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> { let key = w.key as u32; self.all_selected = None;
+        if matches!(what, Mouse::Click { .. }) {
+            // A list or menu that is just closing would swallow a click beside it.
+            let inside = |r: &Rect| at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h;
+            for _ in 0..40 {
+                let Some(x) = self.x.as_ref() else { break };
+                let (pid, all) = (x.pid(key), x.windows());
+                let open: Vec<_> = all.iter().filter(|m| m.popup && m.pid == pid && m.id != key).collect();
+                if open.is_empty() || open.iter().any(|m| inside(&m.rect)) { break; }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         // A covered window is lifted for a moment: two agents doing that at once could click into each other's.
         let _alone = lock("pointer", 5000).ok_or("another agent kept the pointer busy; try again")?;
         self.x()?.mouse(key, at, what, mods)
@@ -927,6 +985,8 @@ impl Linux {
                 let v: Vec<Option<f64>> = said[at..at + 3].iter().map(V::num).collect();
                 at += 3;
                 if let (Some(v), false) = (v[0], text) { n.value = format!("{}", (v * 1000.0).round() / 1000.0); }
+                // GTK 3 names a slider after the number beside it.
+                if n.label == n.value { n.label.clear(); }
                 if let (Some(lo), Some(hi)) = (v[1], v[2]) { if kind != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); } }
             }
             if unnamed {
@@ -951,6 +1011,19 @@ impl Linux {
         nodes
     }
 
+    /// GTK 3 loses the places of a list's rows once the part they are in is scrolled, but still knows how high each is.
+    fn place_in_list(&mut self, e: &El) -> Option<Rect> {
+        let list = self.parent(e)?;
+        if self.ask(list.call(ACCESSIBLE, "GetRole", vec![]))?.int() != 98 { return None; }
+        let whole = self.ask(list.call(COMPONENT, "GetExtents", vec![Arg::U(0)])).and_then(|v| rect_of(&v))?;
+        let rows = self.children(&list);
+        let i = rows.iter().position(|r| r == e)?;
+        let heights: Vec<f64> = self.asks(&rows.iter().map(|r| r.call(COMPONENT, "GetExtents", vec![Arg::U(0)])).collect::<Vec<_>>()).iter().map(|v| if v.list().len() == 1 { v.at(0).at(3).int() } else { v.at(3).int() } as f64).collect();
+        // With headings between the rows it would be a guess.
+        if (heights.iter().sum::<f64>() - whole.h).abs() > 4.0 { return None; }
+        Some(Rect { x: whole.x, y: whole.y + heights[..i].iter().sum::<f64>(), w: whole.w, h: heights[i] })
+    }
+
     /// GTK has no call for scrolling to something, but its scroll bars can be set.
     fn scroll_panes(&mut self, e: &El) -> bool {
         let (mut panes, mut up) = (vec![], self.parent(e));
@@ -964,7 +1037,7 @@ impl Linux {
                 let v = self.asks(&[bar.get(VALUE, "CurrentValue"), bar.get(VALUE, "MaximumValue")]);
                 let (Some(now), Some(end)) = (v[0].num(), v[1].num()) else { continue };
                 let (from, size) = if upright { (view.y, view.h) } else { (view.x, view.w) };
-                let middle = |x: &mut Linux| x.rect(e).filter(|_| x.states(e).has(state::SHOWING)).map(|r| if upright { r.center().y } else { r.center().x } - from);
+                let middle = |x: &mut Linux| x.rect(e).map(|r| if upright { r.center().y } else { r.center().x } - from);
                 let set = |x: &mut Linux, to: f64| {
                     let was = x.rect(e);
                     let _ = x.ask(bar.call(PROPERTIES, "Set", vec![Arg::S(VALUE.into()), Arg::S("CurrentValue".into()), Arg::Var(Box::new(Arg::D(to)))]));
@@ -979,6 +1052,11 @@ impl Linux {
                 let now = if at.is_some() { self.ask(bar.get(VALUE, "CurrentValue")).and_then(|v| v.num()).unwrap_or(now) } else { now };
                 if let Some(at) = at.filter(|at| *at < 0.0 || *at > size) { set(self, (now + at - size / 2.0).clamp(0.0, end)); }
             }
+        }
+        // GTK 4 gives what was made just now a place before it has found one: the real one comes with the next picture it draws.
+        if self.gtk(e, "4") {
+            let mut was = self.rect(e);
+            for _ in 0..20 { std::thread::sleep(Duration::from_millis(20)); let now = self.rect(e); if now == was { break; } was = now; }
         }
         true
     }

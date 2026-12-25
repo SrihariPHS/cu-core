@@ -91,7 +91,7 @@ def listed(c):
         r = Gtk.ListBoxRow(); r.name = x; put(r, Gtk.Label(label=x, xalign=0)); w.append(r) if four else w.add(r)
         if state[c["id"]] == x: w.select_row(r)
     # Some apps answer to the choice, some to the press.
-    w.connect("row-selected" if c["on"] == "input" else "row-activated", lambda _, r: r and commit(c, r.name)); return w
+    w.connect("row-selected" if c["on"] == "input" else "row-activated", lambda _, r: r and (c["on"] != "input" or r.name != state[c["id"]]) and commit(c, r.name)); return w
 def tabs(c):
     w = Gtk.Notebook(); call(w, c["name"])
     for x in c["options"]: w.append_page(Gtk.Label(label="What is on " + x), Gtk.Label(label=x))
@@ -146,15 +146,20 @@ def menu(c):
     return w
 MAKE = dict(text=text, area=area, rich=lambda c: area({**c, "on": "input"}), date=text, number=number, range=slider, select=select, check=check, radio=radio, toggle=toggle, count=count, list=listed, tabs=tabs, cells=cells, fold=fold, late=late, ask=question, menu=menu)
 
-def draw():
-    global quiet; quiet += 1; scroll = side.get_vadjustment().get_value(); empty(form)
+def held(w):
+    """The control that has the caret, by its place in the form. It keeps it when all is made anew, or GTK gives it to the first one."""
+    while w and w.get_parent() != form: w = w.get_parent()
+    return list(form).index(w) if w else None
+def draw(fresh=False):
+    global quiet; quiet += 1; scroll = side.get_vadjustment().get_value(); had = None if fresh else held(window.get_focus()); window.set_focus(None); empty(form)
     for c in spec["controls"]: w = MAKE[c["kind"]](c); w.set_margin_top(500 if c["gap"] else 6); add(form, w)
+    if had is not None: list(form)[had].child_focus(Gtk.DirectionType.TAB_FORWARD)
     head.set_text(f"Page {spec['seed']}"); four or window.show_all(); quiet -= 1
     if scroll: GLib.idle_add(lambda: side.get_vadjustment().set_value(scroll) and False)
 def new(s):
     global spec
     while dialogs: dialogs.pop().destroy()
-    spec = s; state.clear(); opened.clear(); last.clear(); [state.__setitem__(c["id"], c["value"]) for c in s["controls"]]; draw(); send()
+    spec = s; state.clear(); opened.clear(); last.clear(); [state.__setitem__(c["id"], c["value"]) for c in s["controls"]]; draw(True); send()
 def follow():
     seen = None
     while True:
