@@ -280,7 +280,9 @@ impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0);
 // ---- keeping the user's window in front
 
 #[derive(Default)]
-struct Watch { until: Option<Instant>, pid: u32, name: String, user: isize, known: HashSet<isize>, quit: bool }
+struct Watch { until: Option<Instant>, pid: u32, name: String,
+    /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window, `back` what was there.
+    user: isize, front: isize, back: isize, known: HashSet<isize>, quit: bool }
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 /// While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or presses
@@ -329,7 +331,7 @@ impl Guard {
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
                             if Turn::take("front", 0).is_some() { unlock_front(); to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
-                        } else { s.user = now.0 as isize; }
+                        } else if !(agents && s.user == 0) { s.user = now.0 as isize; }
                     }
                 }
                 std::thread::sleep(Duration::from_millis(3));
@@ -340,14 +342,19 @@ impl Guard {
     fn arm(&self, pid: u32, name: &str, time: Duration) {
         let mut s = self.0 .0.lock().unwrap();
         let armed = s.armed();
-        if !armed { s.user = unsafe { GetForegroundWindow() }.0 as isize; s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
+        if !armed { s.user = unsafe { GetForegroundWindow() }.0 as isize; if s.user == s.front { s.user = 0; } s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
         if pid != 0 || !armed { s.pid = pid; }
         if !name.is_empty() { s.name = name.to_lowercase(); }
         s.until = Some(Instant::now() + time);
         lock_front();
         self.0 .1.notify_one();
     }
-    fn stand_down(&self) { self.0 .0.lock().unwrap().until = None; }
+    /// From now on `key` is in front: for an agent, or given back to the user.
+    fn stand_down(&self, key: isize) {
+        let mut s = self.0 .0.lock().unwrap();
+        s.until = None;
+        (s.front, s.back) = if key == s.back { (0, 0) } else { (key, unsafe { GetForegroundWindow() }.0 as isize) };
+    }
 }
 impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
 
@@ -697,7 +704,19 @@ impl Windows {
         }
     }
 
-    fn real(&self, w: &Window<El>) -> bool { self.front == Some(w.key as isize) && unsafe { GetForegroundWindow() } == window_of(w.key) }
+    fn real(&self, w: &Window<El>) -> bool {
+        if self.front != Some(w.key as isize) { return false; }
+        let h = window_of(w.key);
+        // It is still the one a person sees in front, but the keys would go astray.
+        if self.hidden_front() == Some(h) { to_front(h); }
+        unsafe { GetForegroundWindow() == h }
+    }
+    /// Windows Forms keeps controls it has taken off a window in a hidden one. If one of them had the keyboard, that window is in front
+    /// for Windows, and nobody sees it. Gives the window that was brought to the front, if this has happened to it.
+    fn hidden_front(&self) -> Option<HWND> {
+        let (ours, now) = (HWND(self.front? as *mut _), unsafe { GetForegroundWindow() });
+        (now != ours && !now.is_invalid() && thread(now).1 == thread(ours).1 && !unsafe { IsWindowVisible(now) }.as_bool()).then_some(ours)
+    }
 
     fn real_mouse(&self, at: Point, what: Mouse) -> Res<()> {
         unsafe {
@@ -1409,6 +1428,14 @@ impl Platform for Windows {
             if style(h).0 & ES_READONLY as u32 != 0 { return false; }
             // As if typed: it can be undone, and the app hears of the change.
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
+            if class(h).to_lowercase().contains("richedit") {
+                match std::env::var("CU_RICH").as_deref() {
+                    Ok("settext") => return send(h, WM_SETTEXT, 0, t.as_ptr() as isize).is_some(),
+                    Ok("clear") => { send(h, EM_SETSEL, 0, -1); send(h, WM_CLEAR, 0, 0); }
+                    Ok("keys") => return false,
+                    _ => {}
+                }
+            }
             return send(h, EM_SETSEL, 0, -1).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
         }
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
@@ -1667,8 +1694,8 @@ impl Platform for Windows {
     }
 
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
-    fn front(&mut self) -> Option<u64> { Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).map(key_of) }
-    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); unlock_front(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
+    fn front(&mut self) -> Option<u64> { Some(self.hidden_front().unwrap_or_else(|| unsafe { GetForegroundWindow() })).filter(|h| !h.is_invalid()).map(key_of) }
+    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(key as isize); unlock_front(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool {
         let (p, s) = (at.unwrap_or_default(), size.unwrap_or_default());

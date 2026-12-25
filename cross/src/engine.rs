@@ -38,7 +38,9 @@ pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
     /// The menu, or whatever else opens, that the step before opened.
     opened: Option<P::El>,
     /// The box that has the caret since a step put it there: the keys that follow are meant for it, also if it is drawn anew.
-    writing: Option<P::El> }
+    writing: Option<P::El>,
+    /// The box that was set last, to what, and what it showed before.
+    wrote: Option<(P::El, Value, String)> }
 
 /// The state of one running act.
 struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64>,
@@ -47,13 +49,15 @@ struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<S
     /// What was on the screen when the act began.
     start: HashSet<String>,
     miss: Miss,
+    /// This step is being done once more.
+    again: bool,
 }
 
 fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) }
 fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
 
 impl<P: Platform> Engine<P> {
-    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, writing: None } }
+    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, writing: None, wrote: None } }
 
     pub fn call(&mut self, tool: &str, a: &Value) -> Res<Reply> {
         match tool {
@@ -285,7 +289,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { (self.filled, self.opened, self.writing) = (None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final } }
+    fn begin(&mut self, app: AppInfo) -> Act { (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -325,7 +329,18 @@ impl<P: Platform> Engine<P> {
         let (to, from) = (id(self, e), id(self, filled));
         // A cell is known by its row: "e12c3" is in e12.
         if to == from || !to.is_some_and(|id| act.start.contains(id.split('c').next().unwrap_or(&id))) { return Ok(t); }
+        self.written_still(act);
         if self.leave_box(act, false) { self.resolve(act, r, need) } else { Ok(t) }
+    }
+
+    /// The app may have drawn a box anew after it was set and before it was left, from what it knew until then. Then it is set again.
+    fn written_still(&mut self, act: &mut Act) {
+        let Some((e, v, old)) = self.wrote.take() else { return };
+        if self.p.alive(&e) { return; }
+        let Some(now) = self.now(act, &e) else { return };
+        let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        if self.p.text(&now) != old || same(&old, &said) { return; }
+        if let Err(why) = self.set(act, &now, &v) { act.notes.push(format!("the app drew a box anew that had been set, and it could not be set again: {why}")); }
     }
 
     /// What is there before a box is written into: whatever comes up later may be an answer to that.
@@ -633,9 +648,14 @@ impl<P: Platform> Engine<P> {
         let mut begun = Instant::now();
         for turn in 0.. {
             let said = act.notes.len();
-            act.miss = Miss::Final;
+            (act.miss, act.again) = (Miss::Final, turn > 0);
             let Err(why) = self.run(act, step) else { return Ok(()) };
             if waits || act.miss == Miss::Final || turn == 2 || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
+            // An option of a drop-down that the step before opened, and that says what it offers only while it is open.
+            if let (Some((e, names)), Step::Click { on: Ref::Name(n), right: false, count: 1, mods, .. }, Miss::Unfound) = (&list, step, act.miss) {
+                if names.is_empty() && *mods == Mods::default() && self.set(act, &e.clone(), &Value::from(n.as_str())).is_ok() { act.notes.truncate(said); act.stale = true; return Ok(()); }
+                act.miss = Miss::Unfound;
+            }
             // An item of a menu that the step before opened: the menu may have closed again.
             let again = matches!(step, Step::Click { on: Ref::Name(_), .. }) && opened.as_ref().is_some_and(|e| self.open_again(act, e));
             if !again && act.miss == Miss::Unfound && !self.coming_up(act) { return Err(why); }
@@ -1029,7 +1049,9 @@ impl<P: Platform> Engine<P> {
                 Err(format!("{} cannot be given a value: click it, or name the field you mean. {there}", if role.is_empty() { "this" } else { role }))
             },
         }
+        let old = self.p.text(&e);
         self.write(act, &mut e, &s)?;
+        self.wrote = Some((e.clone(), v.clone(), old));
         self.writing = Some(e.clone());
         self.filled = Some((e, true));
         Ok(())
@@ -1115,7 +1137,9 @@ impl<P: Platform> Engine<P> {
         let near = known.filter(|_| slider).map_or(1e-6, |(_, lo, hi)| ((hi - lo) * 0.004).max(1e-6));
         if known.is_some() && self.p.set_number(e, want) && self.becomes(act, e, 400, |x, e| x.p.number(e).is_some_and(|n| (n.0 - want).abs() <= near)) { return Ok(()); }
         if !slider {
-            self.write(act, e, s.trim().trim_end_matches('%'))?;
+            let (old, s) = (self.p.text(e), s.trim().trim_end_matches('%'));
+            self.write(act, e, s)?;
+            self.wrote = Some((e.clone(), Value::from(s), old));
             self.filled = Some((e.clone(), true));
             return Ok(());
         }
@@ -1159,7 +1183,7 @@ impl<P: Platform> Engine<P> {
         }
         let missing = |parts: &[Part<P::El>]| wanted(parts).into_iter().find(|(i, k, _, n)| dates::reads(*k, &parts[*i].text) != Some(*n));
         // A day that the old month does not have is not taken, but is when the month has changed: so go round twice.
-        for _ in 0..2 {
+        for round in 0..2 {
             for (_, kind, keys, n) in &all {
                 let Some(now) = self.now(act, e) else { break };
                 *e = now;
@@ -1168,6 +1192,8 @@ impl<P: Platform> Engine<P> {
                 if dates::reads(*kind, &part.text) == Some(*n) { continue; }
                 let w = self.enter(act)?;
                 if !self.p.focus(&w, &part.el) { self.press_mouse(act, &Target::El(part.el), false, 1, Mods::default())?; }
+                // What of an earlier try is in it would stay in front of this.
+                if round > 0 || act.again { self.with_input(act, |x, w| x.p.key(w, "backspace", Mods::default()))?; }
                 self.with_input(act, |x, w| x.p.type_text(w, keys))?;
                 self.becomes(act, e, 400, |x, e| { let parts = x.p.date(e); dates::kinds(&parts).iter().position(|k| k == &Some(*kind)).is_some_and(|i| dates::reads(*kind, &parts[i].text) == Some(*n)) });
             }
@@ -1338,6 +1364,7 @@ impl<P: Platform> Engine<P> {
     fn settle(&mut self, act: &mut Act, before: Option<&Screen<P::El>>) -> Res<Screen<P::El>> {
         self.p.quiet(&act.app, 400);
         let mut s = self.reread(act, None)?;
+        self.written_still(act);
         // Leave the box that was written into last, unless something turned up for it, such as towns to choose from.
         if self.filled.as_ref().is_some_and(|f| f.1) && !s.entries.iter().any(|e| e.is_control() && !act.start.contains(&e.id)) && self.leave_box(act, true) {
             self.p.quiet(&act.app, 300);

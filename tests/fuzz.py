@@ -147,5 +147,6 @@ print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lam
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
 if typist: print(f'the user typed {typist.total} letters meanwhile'); typist.stop()
+if browser and os.environ.get("CU_CDB"): until(lambda: browser.poll() is not None, 150)
 if browser: browser.kill()
 sys.stdout.flush(); os._exit(bool(done["WRONG"] or done["FRONT"] or done["no page"]))
