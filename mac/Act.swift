@@ -1238,7 +1238,8 @@ final class Act {
         if selectFile(e) { return }
         if roleOf(e) == "Incrementor", isWeb(e) { return try focusField(e) }  // a part of a date: it takes keys, and has nothing to press
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
-        if roleOf(e) == "Row" {
+        // Not on a page: it takes the choice and is not told of any click, so a branch of a tree there would stay shut.
+        if roleOf(e) == "Row", !isWeb(e) {
             // To choose a row says nothing to an app that does something when one is clicked. In front it gets the click.
             if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid, ground(of: target, at: p)); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
             if setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
@@ -1332,7 +1333,7 @@ final class Act {
         var node: AXUIElement? = element
         for _ in 0..<4 {
             guard let n = node else { return false }
-            if roleOf(n) == "Row" { return setAttr(n, kAXSelectedAttribute, kCFBooleanTrue) }
+            if roleOf(n) == "Row" { return !isWeb(n) && setAttr(n, kAXSelectedAttribute, kCFBooleanTrue) }
             node = attrElement(n, kAXParentAttribute)
         }
         return false
