@@ -1,5 +1,28 @@
 # Benchmarks
 
+## cu-core 3.2 beside 3.1: pages made up from a seed (2026-12-25)
+
+`tests/fuzz.py` makes up pages and windows from a number: which controls, what they are called, how the app behaves (calm, slow,
+drawing itself anew after every change, freezing for up to 0.65 s, moving about). Each act is judged by what the page itself heard, not by
+what cu-core says. The numbers below were never used before, and both versions got the same pages. "Wrong" is the bad one: cu-core said
+"did", and it was not so. "Front lost" counts acts during which the user's window was not in front for a moment.
+
+| | 3.1: right | wrong | refused | front lost | 3.2: right | wrong | refused | front lost |
+|---|---|---|---|---|---|---|---|---|
+| **Windows**, WPF (2 runs) | 54/144 | 43 | 47 | 98 | **144/144** | 0 | 0 | 0 |
+| **Windows**, Windows Forms (2 runs) | 44/144 | 19 | 47 | 60 | **143/144** | 1 | 0 | 0 |
+| **Windows**, Edge (1 run; the other ran out of time with 3.1) | 36/72 | 4 | 32 | 0 | **72/72** | 0 | 0 | 0 |
+| **Linux**, Chromium, Firefox, GTK 3, GTK 4 (3 runs) | 143/432 | 35 | 254 | 8 | **432/432** | 0 | 0 | 0 |
+| **Mac**, AppKit, SwiftUI, WebKit, Chrome (2 runs) | 52/144 | 26 | 66 | 0 | **144/144** | 0 | 0 | 0 |
+
+(One Windows Forms page of 3.1 never came up, which is why its row does not add up. Half the runs asked for the app to be brought to the front for every act.)
+
+Read it with care. 3.2 was made better with the help of this very test (other numbers, the same generator), so it shows what was
+fixed and not how a new app will go. Many of the refusals of 3.1 on Linux and Windows are kinds of control it did not know, such as dates and sliders.
+
+Much longer runs of 3.2 alone, on Windows, nine kinds of window and mood, each on every push. The last three: 2,081 right, 1 wrong, 0 refused;
+1,966 right, 2 wrong, 0 refused; 2,188 right, 1 wrong, 1 refused. So about 1 act in 1,500 goes wrong unnoticed there, nearly always on a page that answers slowly.
+
 ## cu-core 3.1: the final build (2026-12-23)
 
 After an independent review made cu-core stricter (it refuses steps it does not understand, does not guess between two buttons of

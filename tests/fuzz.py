@@ -105,7 +105,8 @@ if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http
 app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = typist = None
 if sys.platform == "darwin":  # the user is in Finder, and it is looked at every 20 ms whether they still are
     sys.path.insert(0, here); from front import Front
-    until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1)
+    # Read once while its window can be seen: a page Chrome has hidden before anybody has read it stays unknown (a known fault, also in 3.1).
+    until(lambda: known(), 25); time.sleep(1); a.tool("state", app=app); subprocess.run(["open", "-a", "Finder"]); time.sleep(1)
     if o.typing: import tempfile; from front import Typist; typist = Typist(os.path.join(here, "../build/CuFuzz.app/Contents/MacOS/CuFuzz"), os.path.join(tempfile.mkdtemp(prefix="cu-user-"), "log.json"))
     mac = Front(); until(lambda: mac.name(mac.now()) == "Finder", 10)  # not a test beside this one, which is just opening its app
     mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()

@@ -37,7 +37,7 @@ final class Act {
     private var userTab: AXUIElement?  // the tab the user was looking at, put back afterwards
     private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
-    private var menuPressed = false
+    private var menuPressed = false, choicePressed = false  // the second: one that opens no menu of its own
     private var menuAsked = false  // the last step that did something opened a menu, which can take a moment to be there
     private var stale = false      // a step ran since the last read
     private var waited = false     // the step before this one only waited
@@ -55,6 +55,7 @@ final class Act {
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
     private var question: (command: String, there: Set<ElementKey>, focus: AXUIElement?)?
     private(set) var notes: [String] = []
+    private var used: [AXUIElement] = []  // what the steps named: on a long page it is read too, in view or not
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
     init(_ app: NSRunningApplication, before: Snapshot? = nil) {
@@ -72,6 +73,7 @@ final class Act {
         // Our own step switched to another window: follow it. Changes made by others are ignored.
         let now = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
         if turn != nil, mayOpen, let now, !sameWindow(now, focusedBefore), !isOverlay(now) { options.followFocus = true; focusedBefore = now }
+        options.also += used.suffix(12)
         let seen = snapshot(pid, options)
         if let e = seen.entries.first(where: { $0.focused && textRoles.contains($0.role) }), case .element(let box)? = e.target { caretWent(to: box, pid) }
         return seen
@@ -247,7 +249,7 @@ final class Act {
         guard !attached(e) else { return e }
         guard let id = mem.idOf[ElementKey(e)], let was = mem.targets[id] else { return e }
         let alike = { (s: Snapshot?) in (s?.entries ?? []).filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
-        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read())
+        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read(ReadOptions(words: wordsFor(was.label))))
         let next = now.count == 1 && before.count < 2 && !was.label.isEmpty ? now[0] : now.count == before.count && at != nil ? now[at!] : nil
         if case .element(let x)? = next?.target { return x }
         return e
@@ -343,6 +345,11 @@ final class Act {
     }
 
     func resolve(_ ref: Ref) throws -> Target {
+        let target = try find(ref)
+        if case .element(let e) = target, !used.contains(where: { same($0, e) }) { used.append(e) }
+        return target
+    }
+    private func find(_ ref: Ref) throws -> Target {
         switch ref {
         case .point(let p):
             // The last picture was of the whole screen: its pixels are places on the screen.
@@ -377,7 +384,7 @@ final class Act {
                 // The app rebuilt this part of its UI: find the element that took its place. One of several with that name
                 // may be the wrong one, also when it is the only one left.
                 func alike(_ s: Snapshot?) -> [Entry] { (s?.entries ?? []).filter { $0.id != nil && $0.role == entry.role && $0.label == entry.label } }
-                let were = alike(mem.latest).count, now = read().entries, are = alike(mem.latest)
+                let were = alike(mem.latest).count, now = read(ReadOptions(words: wordsFor(entry.label))).entries, are = alike(mem.latest)
                 if let again = now.first(where: { $0.id == String(parts[0]) }), let t = again.target { return t }
                 if !entry.label.isEmpty, were <= 1, are.count == 1, let t = are[0].target { return t }
                 throw CUError("\(id) (\(entry.text)) is gone from the screen", .unfound)
@@ -402,7 +409,7 @@ final class Act {
 
     private func resolveLabel(_ name: String) throws -> Target {
         if stale { followNewWindow() }
-        if let snap = mem.latest, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
+        if let snap = mem.latest, !snap.long, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
            // Plain text is seldom what is meant: look again first, something better may have come since.
            case .one(let hit) = Act.match(name, in: snap.entries, setting: setting, whole: true), !["Text", "StaticText"].contains(hit.role), let t = hit.target {
             if case .element(let e) = t { if stillValid(e, snap) { return t } } else { return t }
@@ -413,7 +420,7 @@ final class Act {
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
-            let entries = read().entries
+            let entries = read(ReadOptions(words: wordsFor(name))).entries
             if let one = cell(name, in: entries) { return one }
             // While the step before is still at work, what is called so in part may be there before what is called so in full.
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
@@ -633,8 +640,8 @@ final class Act {
 
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
     private func seen() throws -> [Entry] {
-        let snap = read()
-        guard !snap.unanswered else { throw CUError("the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again") }
+        let snap = read(ReadOptions(controls: true))
+        guard !snap.unanswered, !snap.partial else { throw CUError(snap.unanswered ? "the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again" : "this window has more in it than is read, so what this would press cannot be told; nothing was pressed. Click the button itself") }
         return snap.entries
     }
 
@@ -1236,7 +1243,7 @@ final class Act {
             if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid, ground(of: target, at: p)); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
             if setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         }
-        menuPressed = roleOf(e) == "MenuItem"
+        menuPressed = roleOf(e) == "MenuItem"; choicePressed = menuPressed && attrList(e, kAXChildrenAttribute).isEmpty
         // Chromium takes no press on a question for the first half second it is there, so that nobody answers it by accident.
         if roleOf(e) == "Button", isChromium(pid), !isWeb(e), let w = attrElement(e, kAXWindowAttribute), attrBool(w, kAXModalAttribute) || attrString(w, kAXSubroleAttribute) != "AXStandardWindow", perform(e, kAXPressAction) {
             let there = { attr(e, kAXRoleAttribute) != nil && windowList(appElement(self.pid)).contains { same($0, w) } }
@@ -1472,7 +1479,7 @@ final class Act {
             // It cannot be told from a plain text area, which takes them as well.
             let byKeys = role == "TextArea" && isWeb(e) && isChromium(pid)
             if byKeys, old == s { break }
-            let done = !byKeys && write(e, kAXValueAttribute, s) && settledFor(isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
+            let done = !byKeys && write(e, kAXValueAttribute, s) && told(e, old, isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
             if !done, !attached(e), case let now = successor(e), !same(now, e) { return try set(now, value) }  // it was drawn anew
             if !done {
                 // The app ignores set values: select everything and type over it.
@@ -1483,7 +1490,7 @@ final class Act {
                 if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s, softly: byKeys) }
                 syncEvents()
                 if !s.isEmpty, textRoles.contains(role), subrole != "AXSecureTextField" { plainly(s, in: e, after: old ?? "", over: old ?? "") }
-                if !settledFor(isWeb(e) ? 1 : 0.3, { let now = attrString(e, kAXValueAttribute); return now == s || byKeys && now == s + "\n" }) {
+                if !told(e, old, isWeb(e) ? 1 : 0.3, { let now = attrString(e, kAXValueAttribute); return now == s || byKeys && now == s + "\n" }) {
                     guard let raw = attr(e, kAXValueAttribute) else { notes.append("this field does not say what it reads: check the picture"); break }
                     let now = text(raw)
                     if subrole == "AXSecureTextField" { if now.count == s.count { break } }
@@ -1714,6 +1721,8 @@ final class Act {
         if was.lowercased() == title.lowercased() { return }
         if title.hasPrefix("/") || title.hasPrefix("~"), inSheet(e) { return try goToFolder((title as NSString).expandingTildeInPath) }
         if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
+        // An option pressed in a list that was left open shows, and the page is never told.
+        if isWeb(e), openMenu(of: e) != nil || attrBool(e, kAXExpandedAttribute) { try closeList(e) }
         try menuNext()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }
@@ -1868,9 +1877,9 @@ final class Act {
             }
         }
         // Not every page gives the value of the whole field, but its parts say what they hold.
-        let took = { typed.allSatisfy { Int(text(attr(self.successor($0.part), kAXValueAttribute))) == $0.number } }
+        let took = { if let last = typed.last?.part { nudge(self.pid, self.successor(last)) }; return typed.allSatisfy { Int(text(attr(self.successor($0.part), kAXValueAttribute))) == $0.number } }
         // A busy page can lose a digit.
-        if !typed.isEmpty, !settledFor(0.6, took) { for t in typed where Int(text(attr(successor(t.part), kAXValueAttribute))) != t.number { try typePart(successor(t.part), String(format: t.number > 99 ? "%04d" : "%02d", t.number)) } }
+        if !typed.isEmpty, !settledFor(isWeb(e) && isChromium(pid) ? 2.5 : 0.6, took) { for t in typed where Int(text(attr(successor(t.part), kAXValueAttribute))) != t.number { try typePart(successor(t.part), String(format: t.number > 99 ? "%04d" : "%02d", t.number)) } }
         if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", "), .effect) }
     }
 
@@ -1887,6 +1896,19 @@ final class Act {
         } while CACurrentMediaTime() < stop
         return false
     }
+
+    /// What Chromium has not told yet about a page out of sight is not lost: written once more it would stand there twice.
+    /// `old`: what the box read before.
+    private func told(_ e: AXUIElement, _ old: String?, _ seconds: Double, _ ok: () -> Bool) -> Bool {
+        guard isWeb(e), isChromium(pid) else { return settledFor(seconds, ok) }
+        let stop = CACurrentMediaTime() + max(seconds, 2.5)
+        while true {
+            if settledFor(0.25, ok) { return true }
+            if CACurrentMediaTime() > stop - (textNow(e) == old ? 0 : max(0, 2.5 - max(seconds, 1.3))) { return false }
+            nudge(pid, e)
+        }
+    }
+    private func patience(_ e: AXUIElement, _ old: String?, _ seconds: Double) -> Double { isChromium(pid) ? textNow(e) == old ? 2.5 : max(seconds, 1.3) : seconds }
 
     /// Text without what the system makes of it: no curly quotes, long dashes or capitals.
     private func plain(_ s: String) -> String {
@@ -1925,9 +1947,10 @@ final class Act {
             guard short() != nil else { return }
             // Late is not lost: the page has to have come to rest first.
             var last = textNow(typedIn), since = CACurrentMediaTime()
-            let stop = since + 4
-            while CACurrentMediaTime() - since < 0.7, CACurrentMediaTime() < stop {
+            let stop = since + 6
+            while CACurrentMediaTime() - since < patience(typedIn, before, 0.7), CACurrentMediaTime() < stop {
                 Thread.sleep(forTimeInterval: 0.03)
+                nudge(pid, typedIn)
                 let asked = CACurrentMediaTime(), now = textNow(typedIn)
                 since += CACurrentMediaTime() - asked
                 if now != last { last = now; since = CACurrentMediaTime() }
@@ -1968,10 +1991,25 @@ final class Act {
         }
         return nil
     }
+    /// With the caret right behind a word that begins a sentence, Safari's engine makes its first letter a capital only when nobody has
+    /// typed for half a second, or when the caret leaves: long after it was looked at here. Put in anew without keys, the word stays.
+    /// `length`: how long the text is once every key has arrived. Before that nothing may move, or the rest lands elsewhere.
+    private func keepWord(_ e: AXUIElement, length: Int) {
+        guard isWeb(e), !isChromium(pid), textRoles.contains(roleOf(e)), attrString(e, kAXSubroleAttribute) != "AXSecureTextField",
+              settledFor(0.4, { (textNow(e) as NSString?)?.length == length }), let now = textNow(e) as NSString?,
+              let caret = chosenRange(e), caret.length == 0, caret.location <= now.length else { return }
+        let ahead = now.substring(to: caret.location), word = String(ahead.reversed().prefix { $0.isLetter || $0 == "'" }.reversed())
+        guard let first = word.first, first.isLowercase, ahead.dropLast(word.count).last(where: { $0 == "\n" || !$0.isWhitespace }).map({ ".!?\n".contains($0) }) ?? true else { return }
+        let place = NSRange(location: caret.location - (word as NSString).length, length: (word as NSString).length)
+        guard (try? setSelection(e, place)) != nil else { return }
+        if swap(place, for: word, in: e) { _ = settledFor(0.2) { chosenRange(e) == caret } }
+        if chosenRange(e) != caret { try? setSelection(e, caret) }
+    }
     /// The system makes quotes curly, two dashes one and the first letter a capital while somebody types. What was asked for is put in
     /// the place of that, and of nothing else.
     private func plainly(_ s: String, in typedIn: AXUIElement, after before: String, over chosen: String) {
         let e = successor(typedIn)
+        defer { keepWord(e, length: (before as NSString).length - (chosen as NSString).length + (s as NSString).length) }
         // Chromium does no such thing: there it was the page's own doing.
         guard !isChromium(pid), attached(e), let now = textNow(e) as NSString?, !(now as String).contains(s) else { return }
         // What is new in the box lies between what it began with and what it ended with before.
@@ -1991,7 +2029,7 @@ final class Act {
     /// The field to edit: the one named, or the one that has the text when the text itself was given as the name.
     private func holder(of find: String, _ ref: Ref) throws -> AXUIElement {
         guard case .name(let name) = ref, name == find || find.contains(name) || name.contains(find), memory(pid).targets[name] == nil else { return try element(ref) }
-        let fields = read().entries.compactMap { e -> AXUIElement? in
+        let fields = read(ReadOptions(words: wordsFor(find))).entries.compactMap { e -> AXUIElement? in
             guard ["TextArea", "TextField", "SearchField", "ComboBox"].contains(e.role), case .element(let x)? = e.target else { return nil }
             return attrString(x, kAXValueAttribute)?.contains(find) == true ? x : nil
         }
@@ -2016,6 +2054,17 @@ final class Act {
         guard setAttr(e, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &cf)!) else { throw CUError("text range is not selectable here") }
     }
 
+    /// Safari's engine has a way of its own to put one text in the place of another: the page hears of it, what is around it keeps its
+    /// looks, and nothing is corrected. The place is the selection.
+    private func swap(_ place: NSRange, for s: String, in e: AXUIElement) -> Bool {
+        guard settledFor(0.3, { chosenRange(e) == place }), let marked = attr(e, "AXSelectedTextMarkerRange") else { return false }
+        var page = e
+        while roleOf(page) != "WebArea" { guard let up = attrElement(page, kAXParentAttribute) else { return false }; page = up }
+        let how: [String: Any] = ["AXTextOperationType": "TextOperationReplace", "AXTextOperationMarkerRanges": [marked], "AXTextOperationReplacementString": s, "AXTextOperationSmartReplace": false]
+        var answer: AnyObject?
+        return AXUIElementCopyParameterizedAttributeValue(page, "AXTextOperation" as CFString, how as CFDictionary, &answer) == .success
+    }
+
     private func replaceText(_ e: AXUIElement, find: String, with: String, all: Bool) throws {
         guard let whole = attrString(e, kAXValueAttribute) as NSString? else { throw CUError("element has no text") }
         let found = places(of: find, in: whole)
@@ -2027,8 +2076,9 @@ final class Act {
             try setSelection(e, r)
             // Replacing the selection keeps the surrounding formatting; typing is the fallback.
             let before = attrString(e, kAXValueAttribute)
+            if isWeb(e), !isChromium(pid), swap(r, for: with, in: e), settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) || with == find { continue }
             // A page can say that it took it and leave everything as it was.
-            if insertText(with, into: e), !isWeb(e) || with == find || settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
+            if insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }
             if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
         }
@@ -2036,7 +2086,7 @@ final class Act {
         if isWeb(e) {
             let want = NSMutableString(string: whole)
             for r in (all ? found.reversed() : [found[0]]) { want.replaceCharacters(in: r, with: with) }
-            if !settledFor(0.4, { attrString(e, kAXValueAttribute) == want as String }), roleOf(e) == "TextField" || roleOf(e) == "TextArea" { try put(e, want as String) }
+            if !told(e, whole as String, 0.4, { attrString(e, kAXValueAttribute) == want as String }), roleOf(e) == "TextField" || roleOf(e) == "TextArea" { try put(e, want as String) }
             if !isChromium(pid), textRoles.contains(roleOf(e)), settledFor(0.15, { attrString(e, kAXValueAttribute) != want as String }) { _ = straighten(e, want as String) }
         }
         guard with == find || settledFor(0.5, { attrString(e, kAXValueAttribute) != whole as String }) else { throw CUError("the app did not take it: the text is as before") }
@@ -2103,8 +2153,9 @@ final class Act {
         }
         let stop = min(deadline, CACurrentMediaTime() + timeout)
         var was = "", found = false, several: [Entry] = []
+        let known = mem.targets[name]?.element.map { [$0] } ?? []
         repeat {
-            let entries = read().entries
+            let entries = read(ReadOptions(words: known.isEmpty ? wordsFor(name) : [], also: known)).entries
             several = []
             var entry = entries.first { $0.id == name }
             if entry == nil { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
@@ -2142,10 +2193,10 @@ final class Act {
         // What has been seen as a button or a line of text is not waited for in every row of a list beside it.
         let elsewhere = gone && mem.targets.values.contains { $0.role != "Row" && !$0.text.contains("[r") && $0.says(q) }
         repeat {
-            let snap = read(), hits = snap.entries.filter(hit)
+            let snap = read(ReadOptions(words: known == nil ? wordsFor(q) : [], also: known?.element.map { [$0] } ?? [])), hits = snap.entries.filter(hit)
             // Out of view is not gone.
             if gone, hits.isEmpty, known == nil {
-                if snap.cut { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
+                if snap.cut || snap.partial && !snap.unanswered { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
                 let rest = goesOn && !elsewhere ? far(q, 2.5) : (false, true)
                 if !rest.0, !rest.1 { notes.append("\"\(clip(wanted, 60))\" is not in view, but not every row of the long list was looked at for it; the same again goes on from there") }
                 if rest.0 { waitedInVain = true; throw CUError("\"\(clip(wanted, 60))\" is still there, further down a list and out of view") }
@@ -2199,8 +2250,8 @@ final class Act {
         snap = loaded(pid, snap, by: min(start + 4, deadline)) { hasQuit(app) ? nil : read() }
         // A new file or folder is listed a moment before its name is.
         while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
-        // A menu that was just used takes a moment to fade out.
-        while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < 0.6 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
+        // A menu that was just used takes a moment to fade out, and on a busy Mac only does what was chosen after that.
+        while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < (choicePressed ? 2 : 0.6) { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // Finder lists files that were pasted or moved about a second later.
         while !waitedInVain && !hasQuit(app) && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
             Thread.sleep(forTimeInterval: 0.05)

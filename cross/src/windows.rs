@@ -87,6 +87,8 @@ pub struct Windows {
     turn: Option<Turn>, guard: Guard,
     /// Text boxes drawn by their app have no focus of their own while in the background: this is where we type, per app.
     focus: HashMap<u32, El>,
+    /// What went wrong with text that was put into a box without the keyboard.
+    why: Option<String>,
     /// When something was last done to a page, which may answer by drawing itself anew.
     stirred: Cell<Option<Instant>>,
     /// The window an act with `foreground` brought up. While it is in front, real input is used.
@@ -526,7 +528,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), stirred: Cell::new(None), front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), why: None, stirred: Cell::new(None), front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
         }
     }
 
@@ -555,6 +557,7 @@ impl Windows {
         let wait = |ms: u64, ok: &dyn Fn() -> bool| self.wait(window_of(w.key), ms, ok);
         // Pressed once more, the option that is chosen would be taken back.
         if reads() == q { return Ok(true); }
+        if self.shared(window_of(w.key)) { return Err(SHARED.into()); }
         self.keyboard(window_of(w.key), el);
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let open = || list.as_ref().is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s == ExpandCollapseState_Expanded));
@@ -758,6 +761,45 @@ impl Windows {
         }
     }
 
+    /// Does the user work in another window of the same thread, such as another one of the same browser? These have one keyboard focus
+    /// between them. If an agent took it, its window would come to the front, the user's letters would go there and the agent's to the
+    /// user's window. So nothing here may touch it then.
+    fn shared(&self, top: HWND) -> bool {
+        let user = Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).unwrap_or_else(|| HWND(self.guard.0 .0.lock().unwrap().user as *mut _));
+        let family = |h: HWND| unsafe { GetAncestor(h, GA_ROOTOWNER) };
+        !user.is_invalid() && thread(user).0 == thread(top).0 && family(user) != family(top) && unsafe { IsWindowVisible(user) }.as_bool()
+    }
+    /// A box that can be written into without the keyboard. Not one of several lines on a page: see `set_text`.
+    fn writable(&self, top: HWND, el: &El) -> bool {
+        let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
+        let Some(x) = &el.e else { return false };
+        if self.holder(el).map(|h| unsafe { GetAncestor(h, GA_ROOT) }) != Some(unsafe { GetAncestor(top, GA_ROOT) }) || !yes(unsafe { x.CurrentIsEnabled() }) { return false; }
+        if let Some(h) = el.hwnd().filter(|h| edits(*h)) { return style(h).0 & ES_READONLY as u32 == 0; }
+        matches!(x_kind(el), UIA_EditControlTypeId | UIA_ComboBoxControlTypeId) && el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { p.CurrentIsReadOnly() }.is_ok_and(|r| !r.as_bool()))
+            && !(on_page(el) && several_lines(el))
+    }
+    /// The user has gone elsewhere: a box on a page that was written into meanwhile gets the keyboard now.
+    fn regain(&mut self, top: HWND) {
+        if let Some(el) = self.focus.get(&app_pid(top)).filter(|el| on_page(el)).cloned() { self.focus.remove(&app_pid(top)); self.keyboard(top, &el); }
+    }
+    /// Type into such a box: after what is in it, for where its caret stands cannot be told while it has none.
+    fn append(&mut self, top: HWND, el: &El, text: &str) -> bool {
+        if text.contains('\n') || text.contains('\t') || !self.writable(top, el) { return false; }
+        if let Some(h) = el.hwnd().filter(|h| edits(*h)) { return write_over(h, &wide(text)); }
+        let Some(value) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return false };
+        let reads = || unsafe { value.CurrentValue() }.map(|v| v.to_string()).unwrap_or_default();
+        let was = reads();
+        // What is in a password box cannot be read, only how long it is: nothing can be put after it.
+        let secret = el.e.as_ref().is_some_and(|x| unsafe { x.CurrentIsPassword() }.is_ok_and(|b| b.as_bool()));
+        if secret && !was.is_empty() { return false; }
+        let new = format!("{was}{text}");
+        self.stirred.set(Some(Instant::now()));
+        if unsafe { value.SetValue(&BSTR::from(new.as_str())) }.is_err() { return false; }
+        if self.wait(top, 400, &|| if secret { reads().chars().count() == new.chars().count() } else { reads() == new }) { return true; }
+        self.why = Some(format!("typed, but the box now reads \"{}\"", reads().chars().take(60).collect::<String>()));
+        false
+    }
+
     /// The control that has the keyboard in this window, as the app sees it.
     fn keys_go_to(&self, w: HWND) -> HWND {
         let f = gui(w).hwndFocus;
@@ -846,6 +888,7 @@ impl Windows {
         let top = unsafe { GetAncestor(top, GA_ROOT) };
         let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
+        if self.shared(top) { return false; }
         if has() && mine() { return true; }
         if !self.take_keys(top, x) { return false; }
         self.wait(top, 400, &|| has() && mine())
@@ -893,6 +936,7 @@ impl Windows {
 
     /// Its window would come to the front with it, if it could. UI Automation's own SetFocus brings it there even so.
     fn take_keys(&self, top: HWND, x: &IUIAutomationElement) -> bool {
+        if self.shared(top) { return false; }
         if self.front != Some(top.0 as isize) && !lock_front() { return false; }
         let f = gui(top).hwndFocus;
         if f.is_invalid() || !unsafe { f == top || IsChild(top, f).as_bool() } { self.give_keys(top, top); }
@@ -902,6 +946,7 @@ impl Windows {
     /// Give a control the keyboard within its own window, which stays where it is.
     fn give_keys(&self, top: HWND, h: HWND) -> bool {
         if gui(top).hwndFocus == h { return true; }
+        if self.shared(top) { return false; }
         // One that hangs would hold us up for as long.
         if send(h, WM_NULL, 0, 0).is_none() { return false; }
         unsafe {
@@ -1288,7 +1333,7 @@ impl Platform for Windows {
                 if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && !self.still_there(el) { return Err("the page has just put another in its place; nothing was pressed".into()); }
             }
             // The list of a drop-down closes at once if the page does not have the keyboard.
-            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { self.keyboard(top, el); } }
+            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
             if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return Ok(true), Some(false) => return Err("it is disabled".into()), None => {} } }
             if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return Ok(true); } }
             if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
@@ -1337,6 +1382,12 @@ impl Platform for Windows {
 
     fn focus(&mut self, w: &Window<El>, el: &El) -> bool {
         let top = window_of(w.key);
+        if self.shared(top) {
+            self.focus.remove(&app_pid(top));
+            let ok = self.writable(top, el);
+            if ok { self.focus.insert(app_pid(top), el.clone()); }
+            return ok;
+        }
         if let Some(h) = el.hwnd().filter(|h| *h != top) {
             if gui(top).hwndFocus == h { return true; }
             let kind = class(h);
@@ -1469,7 +1520,7 @@ impl Platform for Windows {
         }
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
-        if on_page(el) && el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) { return false; }
+        if on_page(el) && several_lines(el) { return false; }
         self.stirred.set(Some(Instant::now()));
         let done = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() });
         // A table of WPF hands a changed row on to its app when it is done with the row, which it is told by pressing it.
@@ -1491,6 +1542,9 @@ impl Platform for Windows {
 
     fn insert_text(&mut self, w: &Window<El>, text: &str) -> bool {
         let h = window_of(w.key);
+        self.why = None;
+        if self.shared(h) { return self.focus.get(&app_pid(h)).cloned().is_some_and(|el| self.append(h, &el, text)); }
+        self.regain(h);
         if !self.real(w) && !self.focus.contains_key(&app_pid(h)) { self.someone_listens(h); }
         let to = gui(h).hwndFocus;
         if !to.is_invalid() && edits(to) && style(to).0 & ES_READONLY as u32 == 0 {
@@ -1646,6 +1700,8 @@ impl Platform for Windows {
     }
     fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> {
         let top = window_of(w.key);
+        // What is clicked takes the keyboard.
+        if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
         if self.real(w) {
             // The real mouse touches whatever lies on top there.
@@ -1698,6 +1754,9 @@ impl Platform for Windows {
     fn key(&mut self, w: &Window<El>, key: &str, mut mods: Mods) -> Res<()> {
         let (vk, shift, extended) = virtual_key(key).ok_or_else(|| format!("unknown key {key}"))?;
         mods.shift |= shift;
+        let top = window_of(w.key);
+        if self.shared(top) { return Err(SHARED.into()); }
+        self.regain(top);
         if self.real(w) { return with_real_keys(mods, || { strike(vk, extended, true); strike(vk, extended, false); Ok(()) }); }
         if mods.meta { return Err("keys with Windows go to the system, not to an app: use foreground".into()); }
         if let Some(el) = self.focus.get(&app_pid(window_of(w.key))) { if self.edit(el, key, mods) { return Ok(()); } } else { self.someone_listens(window_of(w.key)); }
@@ -1719,6 +1778,7 @@ impl Platform for Windows {
             }
             return Ok(());
         }
+        if self.shared(h) { return Err(self.why.take().unwrap_or_else(|| SHARED.into())); }
         if !self.focus.contains_key(&app_pid(h)) && !self.someone_listens(h) { return Err("no field in this window has the caret, so nothing was typed: click the one you mean first".into()); }
         let mut to = self.keys_go_to(h);
         for c in text.chars() {
@@ -1738,6 +1798,11 @@ impl Platform for Windows {
         // An app that is only now done with what it was told in front may put itself there once more.
         if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
         ok
+    }
+    fn users(&mut self, key: u64, own: u64) -> bool {
+        let (user, own) = (window_of(key), window_of(own));
+        let there = unsafe { IsWindow(Some(own)).as_bool() && IsWindowVisible(own).as_bool() && GetForegroundWindow() == user };
+        there && self.shared(own)
     }
     fn belongs(&mut self, key: u64, app: &AppInfo) -> bool { app_pid(window_of(key)) == app.pid }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
@@ -1927,6 +1992,9 @@ fn mark(el: &El) -> Option<bool> { unsafe {
     if let Some(s) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId).and_then(|p| p.CurrentToggleState().ok()) { return Some(s == ToggleState_On); }
     el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentIsSelected().ok()).map(|b| b.as_bool())
 } }
+/// What an act says that cannot be done while the user is in another window of the same app. See `shared`.
+const SHARED: &str = "the user is working in another window of this same app, and all its windows share one keyboard, so this was not done: {set} or {type} into a field of one line works, or use foreground:true, or open the page in a browser profile of its own";
+fn several_lines(el: &El) -> bool { el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) }
 fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
 fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x.CurrentControlType() }.ok()).unwrap_or_default() }
 
