@@ -8,13 +8,14 @@ wrong    done was said, and the page knows something else. This must never happe
 refused  an error was given for something that can be done.
 FRONT    the user's window lost the front, or got text that was meant for the app. Only with --user: a window that writes
          {"lost": times, "name": its text} to the file named by CU_USER_LOG (cross/tests/win_app.c, user_app.py).
---front: the app is brought to the front for every act. --typing (Mac): the user types all the while, in a window of their own.
+--front: the app is brought to the front for every act, and the user's window must have it again after. --typing (Mac): the user
+types all the while, in a window of their own. --branches: what folds is a branch of a tree, where one click only chooses it.
 Any page can be repeated with --seed N --pages 1."""
 import argparse, collections, http.server, json, os, random, re, shlex, subprocess, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(here, "..", "cross", "tests"))
 from client import Agent
 p = argparse.ArgumentParser(); p.add_argument("--app", default=""); p.add_argument("--open"); p.add_argument("--pages", type=int, default=20); p.add_argument("--seed", type=int, default=1); p.add_argument("--acts", type=int, default=6)
-p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("--typing", action="store_true"); p.add_argument("--tabs", action="store_true"); p.add_argument("--front", action="store_true"); p.add_argument("-v", action="store_true"); o = p.parse_args()
+p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("--typing", action="store_true"); p.add_argument("--tabs", action="store_true"); p.add_argument("--front", action="store_true"); p.add_argument("--branches", action="store_true"); p.add_argument("-v", action="store_true"); o = p.parse_args()
 MOODS = ["calm", "slow", "redraw", "stall", "shift"]; ALL = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
 THINGS = "Amber Birch Cedar Delta Ember Fjord Grove Hazel Iris Jade Kelp Lilac Maple North Ocean Pearl Quartz River Stone Tulip Umber Violet Willow Yarrow Zephyr".split()
 ENDS = ["", "", " name", " of guest", " (optional)", " No. 2", " & more", " über", " – total"]
@@ -63,6 +64,7 @@ def move(r, c, now):
     if k == "menu": x = r.choice(c["options"]); return [{"click": name}, {"click": x}], x, "open"
     if k in ("check", "toggle", "fold"):
         if r.random() < 0.5: x = r.random() < 0.5; return [{"set": name, "value": x}], x, "set"
+        if k == "fold" and o.branches: return ([{"double_click": name}], not v, "double") if r.random() < 0.7 else ([{"click": name}], v, "choose")
         return [{"click": name}], not v, "click"
     if k == "count": n = r.choice([1, 1, 2, 3, 5]); return ([{"click": name, "times": n}] if r.random() < 0.5 else [{"click": name}] * n), v + n, "click"
     if k == "cells": cell = r.choice(list(v)); w = str(r.randrange(100, 999)); return [{"set": cell, "value": w}], {**v, cell: w}, "set"
@@ -96,7 +98,7 @@ def person():
         except (ValueError, OSError): time.sleep(0.02)
     return 0, ""
 
-spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
+spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True; http.server.ThreadingHTTPServer.request_queue_size = 128  # a page says a lot at once: with 5, Windows turns some of it away
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
 a = Agent(); a.tool("apps")  # before the browser: Chromium on Linux looks once, as it starts, whether anybody wants to read it
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -109,16 +111,22 @@ if sys.platform == "darwin":  # the user is in Finder, and it is looked at every
     mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
+    if browser and app == str(browser.pid) and browser.poll() is not None: print("the app has ended"); done["no page"] += 1; break
     spec = page(seed); r = random.Random(seed * 7919)
-    if not until(lambda: known(), 25): print("the page did not come up", seed); done["no page"] += 1; continue
+    if not until(lambda: known(), 25 if done else 60): print("the page did not come up", seed, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]) if o.v and not done["no page"] else ""); done["no page"] += 1; continue
+    if not done: start = time.time()  # not from when the browser was started
     a.act(app, {"wait_for": f"Page {seed}", "timeout": 10})
     if o.user and not front: a.act(o.user, {"focus": True}); time.sleep(1); front = person()
     for turn in range(o.acts):
+        if browser and app == str(browser.pid) and browser.poll() is not None: break
         now = {c["id"]: c["value"] for c in spec["controls"]}; steps, whose, want = [], [], dict(now)
         for c in r.sample(spec["controls"], min(len(spec["controls"]), r.randint(1, 4))):
             s, w, way = move(r, c, want[c["id"]]); steps += s; whose += [(c, way)] * len(s); want[c["id"]] = w
         t, err, ms = a.act(app, *steps, **({"foreground": True} if o.front else {})); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
-        if o.user and not o.front and (now_front := person()) != front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}")); front = now_front
+        if o.user and not (mac and o.front):
+            back = not o.front or until(lambda: any(o.user.lower() in l.lower() and l.endswith(" front") for l in a.tool("apps")[0].splitlines()), 1); now_front = person()
+            if not back or now_front[1] != front[1] or now_front[0] - front[0] > o.front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}{'' if back else ', and it is not in front again'}"))
+            front = now_front
         if err:
             m = re.search(r"step (\d+)", t); at = int(m[1]) - 1 if m else 0; c, way = whose[min(at, len(whose) - 1)]; done["refused"] += 1; done["steps"] += at
             until(lambda: False, 1.0); bad.append(("refused", spec["mood"], c["kind"], way, seed, turn, steps[at] if at < len(steps) else None, t.split("\n")[0][:300]))

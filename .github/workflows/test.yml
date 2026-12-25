@@ -19,6 +19,18 @@ jobs:
       - run: $CU --space -- /usr/bin/python3 tests/gtk.py gtk4
       - run: $CU --space -- /usr/bin/python3 tests/tree.py
       - run: $CU --space -- /usr/bin/python3 tests/agents.py
+      # Made-up pages in two browsers and a made-up GTK app, behind the user's window and in front of it (tests/fuzz/README.md).
+      - run: |
+          while read -r app seed front; do
+            case $app in
+              firefox) open="firefox --no-remote --profile /tmp/ff";;
+              chrome) open="google-chrome --user-data-dir=/tmp/chrome --no-first-run --force-renderer-accessibility";;
+              fuzzgtk) open="/usr/bin/python3 ../tests/fuzz/gtk.py 3";;
+            esac
+            echo "== $app $seed $front"
+            LIMIT=120 bash ../tests/fuzz/linux.sh $app "$open" --seed $seed $front --pages 500 --seconds 40 </dev/null || failed=1
+          done <<< $'firefox 1\nchrome 1000\nfuzzgtk 4000\nfirefox 2000 --front\nchrome 3000 --front'
+          exit ${failed:-0}
   windows:
     if: *once
     runs-on: windows-latest
@@ -48,3 +60,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make
+  # Made-up pages and windows of random controls, behind the user's window and in front of it (see tests/fuzz/README.md).
+  windows-fuzz:
+    if: *once
+    runs-on: windows-latest
+    env: { CU_TRACE: 1 }
+    defaults: { run: { working-directory: cross, shell: bash } }
+    strategy:
+      fail-fast: false
+      # Pages that stay the same, to compare, and new ones in every run; the seed of a page is said with whatever is found on it.
+      matrix: { app: [edge, wpf, winforms], how: ["--seed 0", "--seed ${GITHUB_RUN_NUMBER}300 --covered", "--seed ${GITHUB_RUN_NUMBER}600 --front"] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross, shared-key: windows }
+      - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} ${{ matrix.how }} --pages 500 --seconds 240 -v 2>&1

@@ -101,6 +101,8 @@ pub trait Platform {
     /// Select part of a text, counted in characters. False if it cannot.
     fn select_text(&mut self, e: &Self::El, start: usize, len: usize) -> bool;
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
+    /// A cell of a table that turns into a box to write in when it is clicked once more.
+    fn opens_to_write(&mut self, _e: &Self::El) -> bool { false }
     /// Open or close a branch of a tree, or anything else that says it can be. False if it did not take it.
     fn expand(&mut self, _e: &Self::El, _open: bool) -> bool { false }
     /// Value, lowest, highest.
@@ -111,6 +113,8 @@ pub trait Platform {
     fn offers(&mut self, _e: &Self::El) -> Vec<String> { vec![] }
     /// The parts of a DateField, in the order they are shown.
     fn date(&mut self, _e: &Self::El) -> Vec<Part<Self::El>> { vec![] }
+    /// Set a DateField in one go, where the system has a way that tells the app. None if its parts are to be typed.
+    fn put_date(&mut self, _w: &Window<Self::El>, _e: &Self::El, _when: &crate::dates::When) -> Option<bool> { None }
     /// Take the caret out of a box on a page, which many pages wait for before they take note of what is in it. False where that
     /// is not needed. The engine puts the caret back.
     fn leave_box(&mut self, _w: &Window<Self::El>, _e: &Self::El) -> bool { false }
@@ -128,6 +132,8 @@ pub trait Platform {
     fn turn(&self, name: &str, ms: u64) -> Option<Self::Turn>;
     fn front(&mut self) -> Option<u64>;
     fn bring_to_front(&mut self, key: u64) -> bool;
+    /// Is this window one of that app's, also if it is none to work in?
+    fn belongs(&mut self, key: u64, app: &AppInfo) -> bool { self.windows(app).is_ok_and(|all| all.iter().any(|w| w.key == key)) }
     fn close(&mut self, w: &Window<Self::El>) -> bool;
     fn place(&mut self, w: &Window<Self::El>, at: Option<Point>, size: Option<Point>) -> bool;
 

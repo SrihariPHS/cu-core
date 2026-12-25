@@ -159,6 +159,7 @@ fn main() {
         #[cfg(target_os = "linux")] match space::enter(&args) { Ok(code) => std::process::exit(code), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
         #[cfg(not(target_os = "linux"))] { eprintln!("--space needs Linux"); std::process::exit(2) }
     }
+    #[cfg(target_os = "linux")] if let [a, pid] = &args[..] { if let ("--tidy-after", Ok(pid)) = (a.as_str(), pid.parse()) { return x11::tidy_after(pid); } }
     let get = |i: usize| args.get(i).cloned().unwrap_or_default();
     let (tool, call) = match get(0).as_str() {
         "mcp" => return mcp(),
