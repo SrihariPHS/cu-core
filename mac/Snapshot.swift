@@ -85,7 +85,7 @@ let subroleNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement"
                     "MinimizeButton": "minimize window", "ZoomButton": "zoom window", "FullScreenButton": "full screen"]
 
 private enum A: Int, CaseIterable {
-    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index
+    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index, expanded
     var name: String {
         switch self {
         case .role: return kAXRoleAttribute
@@ -104,6 +104,7 @@ private enum A: Int, CaseIterable {
         case .titleElement: return kAXTitleUIElementAttribute
         case .disclosing: return kAXDisclosingAttribute
         case .index: return kAXIndexAttribute
+        case .expanded: return kAXExpandedAttribute
         }
     }
 }
@@ -512,6 +513,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if toggles.contains(shownRole) {
                 key += value == "1" ? " on" : (value == "0" ? " off" : (value == "2" ? " mixed" : ""))
             } else if role == "DisclosureTriangle" { key += value == "1" ? " open" : " closed"
+            } else if role == "Button", let open = node[.expanded] as? Bool { key += open ? " open" : isChromium(pid) ? "" : " closed"  // Chromium says "closed" of every button
             } else if !value.isEmpty { key += " = \"\(clip(value, 300))\"" }
             if ["Slider", "Stepper"].contains(role) {
                 let lo = text(node[.min]), hi = text(node[.max])

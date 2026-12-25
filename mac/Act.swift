@@ -237,7 +237,8 @@ final class Act {
     /// The element itself, or what stands in its place: many apps draw a part of themselves anew after every change. Of several that
     /// are called the same it is the one at the same place among them, as long as there are as many.
     private func successor(_ e: AXUIElement) -> AXUIElement {
-        guard !attached(e), let id = mem.idOf[ElementKey(e)], let was = mem.targets[id] else { return e }
+        guard !attached(e) else { return e }
+        guard let id = mem.idOf[ElementKey(e)], let was = mem.targets[id] else { return e }
         let alike = { (s: Snapshot?) in (s?.entries ?? []).filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
         let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read())
         let next = now.count == 1 && before.count < 2 && !was.label.isEmpty ? now[0] : now.count == before.count && at != nil ? now[at!] : nil
@@ -1256,18 +1257,14 @@ final class Act {
     private func set(_ e: AXUIElement, _ value: Any) throws {
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
         if filled != nil, !textRoles.contains(role) { leaveBox(); let now = successor(e); if !same(now, e) { return try set(now, value) } }
-        // Something that opens and closes, such as a branch of a list, whatever kind of thing it is.
-        if let open = value as? Bool, !toggles.contains(role), let key = [kAXDisclosingAttribute, kAXExpandedAttribute].first(where: { attr(e, $0) != nil && canSet(e, $0) }) {
-            if attrBool(e, key) == open { return }
+        // Something that opens and closes, such as a branch of a list, whatever kind of thing it is. (Chromium has "disclosing" on everything.)
+        if let open = value as? Bool, !toggles.contains(role), role != "DisclosureTriangle", let key = [kAXExpandedAttribute, kAXDisclosingAttribute].first(where: { attr(e, $0) != nil }) {
             var e = e
             let done = { e = self.successor(e); return attrBool(e, key) == open }
-            guard setAttr(e, key, open as CFBoolean), settledFor(1, done) else { throw CUError("it did not \(open ? "open" : "close")") }
-            return
-        }
-        if let open = value as? Bool, role == "Button" || role == "MenuButton", attr(e, kAXExpandedAttribute) != nil {
-            var e = e
-            let done = { e = self.successor(e); return attrBool(e, kAXExpandedAttribute) == open }
             if done() { return }
+            // On a page it can say yes to being opened this way and do nothing: there it takes a press.
+            if canSet(e, key), !(isWeb(e) && role == "Button"), setAttr(e, key, open as CFBoolean), settledFor(1, done) { return }
+            guard ["Button", "MenuButton", "PopUpButton"].contains(role) else { throw CUError("it did not \(open ? "open" : "close")") }
             try click(.element(e), right: false, count: 1, mods: [])
             guard settledFor(1.5, done) else { throw CUError("it was pressed, and did not \(open ? "open" : "close")") }
             return
@@ -1505,9 +1502,11 @@ final class Act {
                 return off() <= exact || last != was && CACurrentMediaTime() - since > 0.12
             } && (off() <= exact || last != was)
         }
-        if setAttr(e, kAXValueAttribute, want as CFNumber) { _ = arrive() }
+        // On a page only a value in writing counts: to a number it says yes and stays where it is.
+        let said: CFTypeRef = isWeb(e) ? (want == want.rounded() ? String(Int(want)) : String(want)) as CFString : want as CFNumber
+        if !(isWeb(e) && isChromium(pid)), setAttr(e, kAXValueAttribute, said) { _ = arrive() }  // Chromium says yes to that and does nothing
         if off() <= exact { return }
-        // One step up or down shows how far a step goes: if whole steps land on the value, step there.
+        // One step up or down shows how far a step goes.
         var step = 0.0
         func nudge() -> Bool {
             let was = read()
@@ -1516,33 +1515,32 @@ final class Act {
             return true
         }
         let start = off()
-        if nudge() {
-            if off() > start { _ = nudge() }  // it was as near as a step can bring it: back
-            else if off() / step <= 100, start > near || step <= near { while off() >= step * 0.98, nudge() {} }
+        if nudge(), off() > start { _ = nudge() }  // it was as near as a step can bring it: back
+        // Far away, click the track where the value sits (the knob jumps there), then correct for the knob's own width.
+        if off() > max(near, step * 6), isSlider, let f = frame(e), hi > lo {
+            let vertical = f.height > f.width
+            func spot(_ v: Double) -> CGPoint {
+                let t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
+                return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
+            }
+            var aim = want
+            for _ in 0..<6 {
+                let start = read(), p = spot(min(hi, max(lo, aim)))
+                clickAt(p, pid, ground(of: .element(e), at: p))
+                syncEvents()
+                guard settledFor(0.8, { read() != start }), off() > max(near, step * 2) else { break }
+                aim += want - read()
+            }
         }
+        // The rest in steps, if whole ones land on it.
+        if step > 0, off() / step <= 100, off() > near || step <= near { while off() >= step * 0.98, nudge() {} }
         if off() <= exact { return }
         /// It goes in steps, and this is the nearest one. Further off is not what was asked for.
         func nearest() throws {
             guard off() <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))") }
             notes.append("closest reachable value is \(read())")
         }
-        guard off() > near, isSlider, let f = frame(e), hi > lo else { return try nearest() }
-        // Click the track where the value sits (the knob jumps there), then correct for the knob's own width.
-        let vertical = f.height > f.width
-        func spot(_ v: Double) -> CGPoint {
-            let t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
-            return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
-        }
-        var aim = want
-        for _ in 0..<6 {
-            let start = read()
-            let p = spot(min(hi, max(lo, aim)))
-            clickAt(p, pid, ground(of: .element(e), at: p))
-            syncEvents()
-            guard settledFor(0.8, { read() != start }), off() > near else { break }
-            aim += want - read()
-        }
-        if off() > exact { try nearest() }
+        try nearest()
     }
 
     /// Open a popup and press the item with this title.
