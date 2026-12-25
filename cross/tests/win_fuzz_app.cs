@@ -15,10 +15,18 @@ abstract class Host {
     protected abstract void Draw(); protected abstract void Later(int ms, Action go); protected abstract void Banner(string text); public abstract void Run();
     protected void Start() {
         var t = new Thread(() => { var w = new WebClient { Encoding = Encoding.UTF8, Proxy = null }; while (true) { try { string next = null; lock (post) if (post.Count > 0) next = post.Peek(); if (next != null) { w.UploadString(at + "/log", next); lock (post) post.Dequeue(); } else { var s = w.DownloadString(at + "/spec"); Later(0, () => Take(s)); Thread.Sleep(60); } } catch (WebException) { Thread.Sleep(100); } } }) { IsBackground = true };
-        t.Start(); Tick();
+        t.Start(); alive = Environment.TickCount; Tick();
+        /* An app that hangs says where, and ends: nobody could tell otherwise what it was doing. */
+        var ui = Thread.CurrentThread; new Thread(() => { while (true) { Thread.Sleep(500); if (Environment.TickCount - alive < 15000) continue;
+#pragma warning disable 618
+            string where = ""; for (int i = 0; i < 3; i++) { try { ui.Suspend(); try { where += "\n-- " + new System.Diagnostics.StackTrace(ui, false); } finally { ui.Resume(); } } catch (Exception x) { where += "\n-- " + x.Message; } Thread.Sleep(300); }
+#pragma warning restore 618
+            System.IO.File.WriteAllText(Environment.GetEnvironmentVariable("CU_USER_LOG") + ".crash", "15 s without an answer, page " + seed + where); System.Diagnostics.Process.GetCurrentProcess().Kill(); } }) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
     }
+    volatile int alive;
     void Tick() {
         Later(420, () => {
+            alive = Environment.TickCount;
             if (mood == "stall" && dice.NextDouble() < .35) Thread.Sleep(150 + dice.Next(500));
             if (mood == "shift") Banner(dice.NextDouble() < .5 ? "News of the hour: number " + dice.Next(99) : null);
             Tick();

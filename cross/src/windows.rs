@@ -450,6 +450,8 @@ fn role(s: &Seen, web: bool) -> &'static str {
         UIA_ButtonControlTypeId if can(UIA_IsTogglePatternAvailablePropertyId) => "CheckBox",
         UIA_ButtonControlTypeId | UIA_HeaderItemControlTypeId => "Button",
         UIA_SplitButtonControlTypeId => "MenuButton", UIA_CheckBoxControlTypeId => "CheckBox", UIA_RadioButtonControlTypeId => "RadioButton", UIA_ComboBoxControlTypeId => "PopUpButton",
+        // Some words of a page are given out as a box: one that is not to be written in, nor takes the caret.
+        UIA_EditControlTypeId if matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") && can(UIA_IsEnabledPropertyId) && !can(UIA_IsKeyboardFocusablePropertyId) && (can(UIA_ValueIsReadOnlyPropertyId) || !can(UIA_IsValuePatternAvailablePropertyId)) => "Text",
         UIA_EditControlTypeId => if can(UIA_IsValuePatternAvailablePropertyId) || can(UIA_IsTextPatternAvailablePropertyId) { if multiline(s) { "TextArea" } else { "TextField" } } else { "Text" },
         UIA_DocumentControlTypeId => if web || matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") { "WebArea" } else { "TextArea" },
         UIA_HyperlinkControlTypeId => "Link", UIA_ImageControlTypeId => "Image", UIA_ListControlTypeId | UIA_TreeControlTypeId => "List", UIA_DataGridControlTypeId | UIA_TableControlTypeId => "Table",
@@ -841,13 +843,14 @@ impl Windows {
         let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
         // What opens may close when it loses the caret.
         if !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s != ExpandCollapseState_LeafNode)) { return true; }
+        // The browser's own buttons, such as OK in a question of the page, are drawn the same way and are on no page.
+        let mut up = x.clone();
+        loop {
+            let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return unsafe { x.CurrentControlType() }.is_ok() };
+            up = p;
+            if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break; }
+        }
         if yes(unsafe { x.CurrentHasKeyboardFocus() }) {
-            let mut up = x.clone();
-            loop {
-                let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return false };
-                up = p;
-                if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break; }
-            }
             if !self.take_keys(top, &up) || !self.wait(top, 400, &|| !yes(unsafe { x.CurrentHasKeyboardFocus() })) { return true; }
         }
         // If it is there after all that time, it only does not want the caret.
@@ -934,6 +937,32 @@ impl Windows {
             std::thread::sleep(Duration::from_millis(40));
         }
         true
+    }
+
+    /// A window with a scroll bar of its own is moved line by line, as with the arrows of that bar, until this is in view.
+    fn scroll_window(&self, el: &El) {
+        let middle = || unsafe { el.e.as_ref()?.CurrentBoundingRectangle() }.ok().map(rect).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center().y);
+        let mut up = self.holder(el).filter(|h| style(*h).0 & WS_CHILD.0 != 0);
+        for _ in 0..30 {
+            up = up.and_then(|h| unsafe { GetParent(h) }.ok()).filter(|h| !h.is_invalid());
+            let Some(h) = up else { return };
+            let mut r = RECT::default();
+            if style(h).0 & WS_VSCROLL.0 == 0 || unsafe { GetWindowRect(h, &mut r) }.is_err() { if style(h).0 & WS_CHILD.0 == 0 { return; } continue; }
+            let view = rect(r);
+            // How far one line goes is only seen by going one.
+            let mut line = 0.0;
+            for _ in 0..12 {
+                let Some(at) = middle() else { return };
+                if at > view.y + (view.h / 4.0).min(40.0) && at < view.y + view.h - (view.h / 4.0).min(25.0) { break; }
+                let away = at - view.center().y;
+                let n = if line > 0.0 { ((away.abs() / line) as usize).clamp(1, 1000) } else { 1 };
+                for _ in 0..n { if send(h, WM_VSCROLL, if away > 0.0 { SB_LINEDOWN } else { SB_LINEUP }.0 as usize, 0).is_none() { return; } }
+                let gone = middle().map_or(0.0, |now| (now - at).abs());
+                if gone < 0.5 { break; }
+                line = gone / n as f64;
+            }
+            if style(h).0 & WS_CHILD.0 == 0 { return; }
+        }
     }
 
     /// The parts of a date box, if this is one.
@@ -1341,6 +1370,8 @@ impl Platform for Windows {
         unsafe {
             let Some(x) = &el.e else { return false };
             if el.framework() == "WPF" { return self.scroll_around(x); }
+            // What is in a control of its own can be in view there, and that control not in its window.
+            if !on_page(el) { self.scroll_window(el); }
             if !x.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()) { return true; }
             if !el.pattern::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId).is_some_and(|p| p.ScrollIntoView().is_ok()) { return false; }
         }
@@ -1561,6 +1592,10 @@ impl Platform for Windows {
             for p in ends { if let Some(who) = covered(top, p) { return Err(format!("{who} covers that place; nothing was pressed")); } }
             return with_real_keys(mods, || self.real_mouse(at, what));
         }
+        // An open menu takes the mouse only where it is, and a click beside the window would reach nobody.
+        let has = |h: HWND| { let r = frame(h); at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h };
+        let top = if w.popup && !has(top) { let pid = app_pid(top); tops().into_iter().find(|t| t.pid == pid && has(t.h)).map_or(top, |t| t.h) } else { top };
+        if matches!(what, Mouse::Click { .. }) && !has(top) { return Err("it is out of view; nothing was pressed".into()); }
         let (h, p) = self.under(top, at);
         let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
         let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
@@ -1648,6 +1683,8 @@ impl Platform for Windows {
         };
         let h = window_of(w.key);
         if unsafe { IsIconic(h).as_bool() } { self.begin_input(w)?; }
+        // One that hangs would hold us up for as long.
+        if send(h, WM_NULL, 0, 0).is_none() { return Err("the app does not answer".into()); }
         let mut p = window_photo(h)?;
         // With the app's open menus on it, as a person would see it.
         let pid = app_pid(h);

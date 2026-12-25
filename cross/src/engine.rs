@@ -323,7 +323,8 @@ impl<P: Platform> Engine<P> {
         let (Target::El(e), Some((filled, _))) = (&t, &self.filled) else { return Ok(t) };
         let id = |s: &Self, e: &P::El| s.apps.get(&act.app.pid).and_then(|m| m.ids.id(e)).cloned();
         let (to, from) = (id(self, e), id(self, filled));
-        if to == from || !to.is_some_and(|id| act.start.contains(&id)) { return Ok(t); }
+        // A cell is known by its row: "e12c3" is in e12.
+        if to == from || !to.is_some_and(|id| act.start.contains(id.split('c').next().unwrap_or(&id))) { return Ok(t); }
         if self.leave_box(act, false) { self.resolve(act, r, need) } else { Ok(t) }
     }
 
@@ -629,15 +630,16 @@ impl<P: Platform> Engine<P> {
         let opened = if waits { None } else { self.opened.take() };
         let list = self.apps.get(&act.app.pid).and_then(|m| m.list.clone());
         if !waits && !matches!(step, Step::Key(..) | Step::Type(_, None)) { self.writing = None; }
-        let begun = Instant::now();
+        let mut begun = Instant::now();
         for turn in 0.. {
             let said = act.notes.len();
             act.miss = Miss::Final;
             let Err(why) = self.run(act, step) else { return Ok(()) };
             if waits || act.miss == Miss::Final || turn == 2 || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
             // An item of a menu that the step before opened: the menu may have closed again.
-            let again = turn == 0 && matches!(step, Step::Click { on: Ref::Name(_), .. }) && opened.as_ref().is_some_and(|e| self.open_again(act, e));
+            let again = matches!(step, Step::Click { on: Ref::Name(_), .. }) && opened.as_ref().is_some_and(|e| self.open_again(act, e));
             if !again && act.miss == Miss::Unfound && !self.coming_up(act) { return Err(why); }
+            if again { begun = Instant::now(); }
             act.notes.truncate(said);
             if let (Some(l), Some(m)) = (&list, self.apps.get_mut(&act.app.pid)) { m.list = Some(l.clone()); }
             self.p.quiet(&act.app, 600);
@@ -647,9 +649,11 @@ impl<P: Platform> Engine<P> {
     }
 
     fn open_again(&mut self, act: &mut Act, e: &P::El) -> bool {
-        if self.reread(act, None).is_err() { return false; }
+        let Ok(screen) = self.reread(act, None) else { return false };
         let Some(e) = self.now(act, e) else { return false };
-        let closed = match self.entry(act, &e).map(|x| x.open()) { None | Some(Some(true)) => false, Some(Some(false)) => true, Some(None) => self.p.windows(&act.app).is_ok_and(|all| !all.iter().any(|w| w.popup)) };
+        // A window of the menu can be there for a while after it closed, with nothing in it.
+        let menu = screen.entries.iter().position(|x| x.text == "# open menu").is_some_and(|i| screen.entries[i..].iter().any(|x| x.is_control()));
+        let closed = match self.entry(act, &e).map(|x| x.open()) { None | Some(Some(true)) => false, Some(Some(false)) => true, Some(None) => !menu };
         closed && (self.p.expand(&e, true) || self.p.press(&e) == Ok(true))
     }
 
@@ -718,7 +722,8 @@ impl<P: Platform> Engine<P> {
                     // In the background a list is not unfolded over the user's windows: what it offers is known without.
                     let entry = self.entry(act, e);
                     let role = entry.as_ref().map_or("", |x| x.role);
-                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); }
+                    // One that was open closes now, and what is clicked next may be in it all the same.
+                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open() == Some(true) && x.role != "Row" || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); }
                     if role == "PopUpButton" {
                         let names = self.p.offers(e);
                         if names.is_empty() { if let Some(m) = self.apps.get_mut(&act.app.pid) { m.list = Some((e.clone(), names)); } }
