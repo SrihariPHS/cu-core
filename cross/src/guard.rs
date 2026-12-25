@@ -7,17 +7,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant> }
+struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool }
 impl State { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
-pub struct Guard { shared: Arc<(Mutex<State>, Condvar)>, x: Option<X> }
+pub struct Guard { shared: Arc<(Mutex<State>, Condvar)>, x: Option<X>, thread: Option<std::thread::JoinHandle<()>> }
 
 impl Guard {
     pub fn new() -> Guard {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let theirs = shared.clone();
-        std::thread::spawn(move || { if let Ok(x) = X::connect() { x.watch_user(); watch(&x, &theirs); } });
-        Guard { shared, x: X::connect().ok() }
+        let thread = std::thread::spawn(move || { if let Ok(mut x) = X::connect() { x.watch_user(); watch(&mut x, &theirs); } });
+        Guard { shared, x: X::connect().ok(), thread: Some(thread) }
     }
 
     /// Watch for `time`. The windows of `pid`, and any that appear from now on, may not take the keyboard. Pid 0 keeps the app it
@@ -46,9 +46,13 @@ impl Guard {
         self.shared.0.lock().unwrap().others = Some(Instant::now() + Duration::from_millis(400));
     }
     /// The agent was asked to change the front window itself.
-    pub fn stand_down(&self) { self.shared.0.lock().unwrap().until = None; }
+    pub fn stand_down(&self) {
+        let mut s = self.shared.0.lock().unwrap();
+        (s.until, s.others, s.away) = (None, None, false);
+        if let Some(x) = &self.x { x.call_manager_back(); }
+    }
 }
-impl Drop for Guard { fn drop(&mut self) { self.shared.0.lock().unwrap().quit = true; self.shared.1.notify_one(); } }
+impl Drop for Guard { fn drop(&mut self) { self.shared.0.lock().unwrap().quit = true; self.shared.1.notify_one(); if let Some(t) = self.thread.take() { let _ = t.join(); } } }
 
 /// What `launch` marks the apps it starts with; everything they start inherits it.
 pub fn mark() -> String { format!("cu-{}_TIME0", std::process::id()) }
@@ -76,23 +80,40 @@ fn nobodys(x: &X, keyboard: u32) -> bool { keyboard <= 1 || !x.shown(keyboard) |
 /// Another agent was asked to work in front just now, and gives the front back itself.
 fn lent() -> bool { crate::linux::lock(&crate::linux::on_this_screen("front"), 0).is_none() }
 
-fn watch(x: &X, shared: &(Mutex<State>, Condvar)) {
-    let mut acted = Instant::now();
+/// Is this window one of the agent's doing, and is it new?
+fn agents(x: &X, s: &State, w: u32, busy: bool) -> (bool, bool) {
+    let (pid, new) = (x.pid(w), !s.known.contains(&x.top(w)));
+    ((s.pid != 0 && pid == s.pid) || (new && busy && !users_own(pid, s.pid, s.since)), new)
+}
+
+fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
+    let mut acted = None::<Instant>;
+    let mut there = 0;
     loop {
         {
             let mut s = shared.0.lock().unwrap();
-            while !s.armed() && !s.quit { s = shared.1.wait(s).unwrap(); }
-            if s.quit { return; }
-            if x.user_acted() { acted = Instant::now(); }
+            while !s.armed() && !s.quit { if std::mem::take(&mut s.away) { x.call_manager_back(); } s = shared.1.wait(s).unwrap(); }
+            if s.quit { if s.away { x.call_manager_back(); } return; }
+            if x.user_acted() { acted = Some(Instant::now()); }
+            let by_user = acted.is_some_and(|t| t.elapsed() <= Duration::from_millis(400));
+            let busy = s.others.is_some_and(|t| t > Instant::now());
+            // Where the window manager would have put the user's keyboard.
+            if s.away {
+                let at = x.manager_at();
+                if at != there && at != s.user && x.window_of(at) != 0 {
+                    let (theirs, new) = agents(x, &s, at, busy);
+                    if theirs && !by_user { x.keep_back(s.user, at, new); } else { x.give_user(at); s.user = at; }
+                }
+                there = at;
+            }
+            if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; }
+            else if !s.away && busy && !by_user && s.user > 1 && !x.user_holds() && !lent() { s.away = x.send_manager_away(); there = x.manager_at(); }
             let now = x.keyboard_at();
-            let by_user = acted.elapsed() <= Duration::from_millis(400);
             let had = s.user > 1 && x.shown(s.user);
             if now != s.user && nobodys(x, now) {
                 if by_user { s.user = now; } else if had && !lent() { x.give_back(s.user, now, false); }
             } else if now != s.user {
-                let pid = x.pid(now);
-                let new = !s.known.contains(&x.top(now));
-                let agents = (s.pid != 0 && pid == s.pid) || (new && s.others.is_some_and(|t| t > Instant::now()) && !users_own(pid, s.pid, s.since));
+                let (agents, new) = agents(x, &s, now, busy);
                 if !had || !agents || by_user { s.user = now; } else if !lent() { x.give_back(s.user, now, new); }
             }
         }
