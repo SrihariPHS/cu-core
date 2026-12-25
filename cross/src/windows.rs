@@ -423,6 +423,7 @@ fn role(s: &Seen, web: bool) -> &'static str {
         UIA_HyperlinkControlTypeId => "Link", UIA_ImageControlTypeId => "Image", UIA_ListControlTypeId | UIA_TreeControlTypeId => "List", UIA_DataGridControlTypeId | UIA_TableControlTypeId => "Table",
         // Browsers call the cells of a table what they call its rows.
         UIA_DataItemControlTypeId if can(UIA_IsGridItemPatternAvailablePropertyId) && matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") => "Cell",
+        UIA_CustomControlTypeId if can(UIA_IsGridItemPatternAvailablePropertyId) => "Cell",
         UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TreeItemControlTypeId => "Row", UIA_MenuControlTypeId => "Menu", UIA_MenuBarControlTypeId => "MenuBar", UIA_MenuItemControlTypeId => "MenuItem",
         UIA_ProgressBarControlTypeId => "Progress", UIA_SliderControlTypeId => "Slider", UIA_SpinnerControlTypeId => "Stepper", UIA_TabControlTypeId => "TabGroup", UIA_TabItemControlTypeId => "Tab",
         UIA_TextControlTypeId => if s.text(UIA_AriaRolePropertyId) == "heading" { "Heading" } else { "Text" }, UIA_WindowControlTypeId => "Window",
@@ -494,13 +495,13 @@ impl Windows {
         let names: Vec<String> = all.iter().map(|(_, n)| n.trim().to_lowercase()).collect();
         let at = names.iter().position(|n| n == q).or_else(|| names.iter().position(|n| n.contains(q)));
         if at.is_none() && !all.is_empty() { return Err(format!("no option \"{q}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))); }
-        let took = || { let now = reads(); match at { Some(i) => now == names[i], None => !now.is_empty() && now.contains(q) } };
+        // Drawn anew: it was taken. The caller looks at what stands there now.
+        let gone = || unsafe { x.CurrentControlType() }.is_err();
+        let took = || gone() || { let now = reads(); match at { Some(i) => now == names[i], None => !now.is_empty() && now.contains(q) } };
         if took() { return Ok(true); }
-        if let Some(i) = at { if act_on(&all[i].0) && wait(300, &took) { return Ok(true); } }
+        if let Some(i) = at { if act_on(&all[i].0) && wait(1500, &took) { return Ok(true); } }
         // Without the keyboard, what is typed would land in another field.
-        let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
-        if !has() { if let Some(p) = el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) { let _ = unsafe { p.Select(1) }; } }
-        if !wait(300, &has) { return Ok(false); }
+        if !self.keyboard(window_of(w.key), el) { return Ok(false); }
         self.type_text(w, at.map_or(q, |i| names[i].as_str()))?;
         if wait(600, &took) { return Ok(true); }
         // Another option begins the same way: go on from there one by one.
@@ -557,6 +558,10 @@ impl Windows {
             n.value = n.value.replace("\r\n", "\n").replace('\r', "\n");
         }
         if role == "Table" || role == "List" { n.total_rows = s.int(UIA_GridRowCountPropertyId).max(0) as usize; }
+        // A box with buttons for more and less beside it calls itself a drop-down, and offers nothing: it is a box to write in.
+        if role == "PopUpButton" && !s.yes(UIA_IsExpandCollapsePatternAvailablePropertyId) && !kind_of.to_lowercase().contains("combobox") {
+            if let Some(b) = s.children().iter().find(|c| c.kind() == UIA_EditControlTypeId).and_then(|c| self.node(c, web, false, minimized, focus, typed, limit)) { return Some(Node { label: if n.label.is_empty() { b.label.clone() } else { n.label }, ..b }); }
+        }
         // What a closed drop-down could offer is not on the screen, and a text field has nothing inside.
         if matches!(role, "TextField" | "Stepper") || (matches!(role, "PopUpButton" | "MenuItem") && n.expanded != Some(true)) { return Some(n); }
         if role == "TextArea" { return Some(n); }
@@ -566,6 +571,22 @@ impl Windows {
         let whole = if web && role == "Table" && (1..=60).contains(&n.total_rows) && inside.len() < n.total_rows { self.all.as_ref().and_then(|r| unsafe { s.0.BuildUpdatedCache(r) }.ok()) } else { None };
         if let Some(t) = whole { inside = Seen(t, None).children(); }
         for c in inside {
+            // The heading of a row says nothing that its first cell does not.
+            if role == "Row" && c.kind() == UIA_HeaderItemControlTypeId && c.text(UIA_NamePropertyId).trim().is_empty() { continue; }
+            // Some tables (Windows Forms) have rows and cells of no kind that says so.
+            if role == "Table" && c.kind() == UIA_CustomControlTypeId {
+                let kids = c.children();
+                let head = |k: &Seen| matches!(k.kind(), UIA_HeaderControlTypeId | UIA_HeaderItemControlTypeId);
+                if !kids.is_empty() && kids.iter().all(head) { n.columns = kids.iter().map(|k| k.text(UIA_NamePropertyId).trim().to_string()).collect(); continue; }
+                let cells: Vec<_> = kids.iter().filter(|k| !head(k)).collect();
+                if !cells.is_empty() && cells.iter().all(|k| k.kind() == UIA_DataItemControlTypeId) {
+                    let el = |s: &Seen| El { id: unsafe { s.0.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() }.into(), e: Some(s.0.clone()) };
+                    let mut row = Node::new(el(&c), "Row");
+                    row.children = cells.iter().map(|k| { let mut x = Node::new(el(k), "Cell"); x.label = k.text(UIA_ValueValuePropertyId); x }).collect();
+                    n.children.push(row);
+                    continue;
+                }
+            }
             if c.kind() == UIA_HeaderControlTypeId && matches!(role, "Table" | "List") { n.columns = c.children().iter().map(|h| h.text(UIA_NamePropertyId)).collect(); continue; }
             if let Some(mut k) = self.node(&c, web, false, minimized, focus, typed, limit) {
                 // Cells of a table say their content as text or as value.
@@ -795,6 +816,20 @@ impl Windows {
     }
     fn said_in(&self, el: &El) -> String { el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| unsafe { p.CurrentValue() }.ok()).map(|v| v.to_string()).unwrap_or_default() }
 
+    /// The items of a drop-down that makes them only when it is unfolded.
+    fn held(&self, el: &El) -> Vec<(El, String)> {
+        let Some(p) = el.pattern::<IUIAutomationItemContainerPattern>(UIA_ItemContainerPatternId) else { return vec![] };
+        let mut out: Vec<(El, String)> = vec![];
+        let mut last: Option<IUIAutomationElement> = None;
+        while out.len() < 500 {
+            let Ok(x) = (unsafe { p.FindItemByProperty(last.as_ref(), UIA_PROPERTY_ID(0), &VARIANT::default()) }) else { break };
+            let name = unsafe { x.CurrentName() }.map(|s| s.to_string()).unwrap_or_default();
+            last = Some(x.clone());
+            out.push((El::of(x), name));
+        }
+        out
+    }
+
     /// Everything that can be picked under an element.
     fn options(&self, from: &IUIAutomationElement) -> Vec<(El, String)> {
         unsafe {
@@ -844,6 +879,11 @@ fn plain_controls(parent: HWND, focus: HWND) -> Vec<Node<El>> {
 
 /// All text, or the first `most` characters.
 fn whole(t: &IUIAutomationTextPattern, most: i32) -> Option<String> { unsafe { Some(t.DocumentRange().ok()?.GetText(most).ok()?.to_string()) } }
+fn combo_items(h: HWND) -> Vec<String> {
+    let n = send(h, CB_GETCOUNT, 0, 0).unwrap_or(0).clamp(0, 5000);
+    (0..n).map(|i| { let len = send(h, CB_GETLBTEXTLEN, i as usize, 0).unwrap_or(0).max(0) as usize; let mut b = vec![0u16; len + 2]; send(h, CB_GETLBTEXT, i as usize, b.as_mut_ptr() as isize); String::from_utf16_lossy(&b[..len]) }).collect()
+}
+
 /// A piece of another process's memory, for messages that point to what they say.
 struct Lent { p: HANDLE, at: *mut core::ffi::c_void }
 impl Lent {
@@ -1215,8 +1255,7 @@ impl Platform for Windows {
         let q = option.to_lowercase();
         if let Some(h) = el.hwnd().filter(|h| class(*h).to_lowercase().contains("combobox")) {
             // A standard drop-down is set directly, then its window is told as if the user had picked.
-            let n = send(h, CB_GETCOUNT, 0, 0).unwrap_or(0).clamp(0, 5000);
-            let all: Vec<String> = (0..n).map(|i| { let len = send(h, CB_GETLBTEXTLEN, i as usize, 0).unwrap_or(0).max(0) as usize; let mut b = vec![0u16; len + 2]; send(h, CB_GETLBTEXT, i as usize, b.as_mut_ptr() as isize); String::from_utf16_lossy(&b[..len]) }).collect();
+            let all = combo_items(h);
             let exact = all.iter().position(|o| o.to_lowercase() == q);
             // One that can be typed in takes any text: "red" is not "dark red" there.
             if exact.is_none() { if let Some(done) = self.type_into_combo(w, el, option) { return done; } }
@@ -1229,6 +1268,9 @@ impl Platform for Windows {
         } else if let Some(done) = self.type_into_combo(w, el, option) { return done; }
         let x = el.e.clone().ok_or("this drop-down has no list")?;
         if matches!(&*el.framework(), "Chrome" | "Gecko") && self.choose_on_page(w, el, &x, &q)? { return Ok(()); }
+        // Without unfolding it over the user's windows, where that can be done.
+        let held = self.held(el);
+        if let Some(i) = held.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| held.iter().position(|(_, n)| n.to_lowercase().contains(&q))) { if self.select(&held[i].0) { return Ok(()); } }
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let opened = list.as_ref().is_some_and(|p| unsafe { p.Expand().is_ok() }) || self.press(el)?;
         if !opened { let at = self.rect(el).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
@@ -1247,6 +1289,14 @@ impl Platform for Windows {
             if Instant::now() > end { if let Some(p) = &list { unsafe { let _ = p.Collapse(); } } return Err(format!("no option \"{option}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))); }
             std::thread::sleep(Duration::from_millis(30));
         }
+    }
+
+    fn offers(&mut self, el: &El) -> Vec<String> {
+        let names = match el.hwnd().filter(|h| class(*h).to_lowercase().contains("combobox")) {
+            Some(h) => combo_items(h),
+            None => el.e.as_ref().filter(|_| on_page(el)).map(|x| self.options(x)).unwrap_or_else(|| self.held(el)).into_iter().map(|o| o.1).collect(),
+        };
+        names.into_iter().filter(|n| !n.is_empty()).collect()
     }
 
     fn date(&mut self, el: &El) -> Vec<Part<El>> { self.date_parts(el) }
