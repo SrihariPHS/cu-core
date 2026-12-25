@@ -543,7 +543,9 @@ impl Platform for Linux {
         let said = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)])]);
         // A drop-down says what it shows, not everything it has to offer.
         if said[0].int() == 11 && !self.states(e).has(state::EDITABLE) { return self.shown_choice(e); }
-        let t = said[1].str().replace('\u{fffc}', "");
+        let mut t = said[1].str().replace('\u{fffc}', "");
+        // Some boxes of GTK 4 have nothing to say to "all of it", and all of it when they are told how much that is.
+        if t.is_empty() { if let Some(n) = self.ask(e.get(TEXT, "CharacterCount")).map(|v| v.int() as i32).filter(|n| *n > 0) { t = self.ask(e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(n)])).map(|v| v.str().replace('\u{fffc}', "")).unwrap_or_default(); } }
         if !t.is_empty() { return t; }
         // A container: the text of everything in it.
         let (mut out, mut wave) = (vec![], self.children(e));
