@@ -7,12 +7,11 @@ use x11rb::connection::Connection;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, HierarchyChange, HierarchyChangeData, HierarchyChangeDataAddMaster, HierarchyChangeDataRemoveMaster};
 use x11rb::protocol::xkb::ConnectionExt as _;
-use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, FocusInEvent, GetPropertyReply, ImageFormat, InputFocus, MapState, ModMask, NotifyDetail, NotifyMode, StackMode, Window, WindowClass,
+use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, CloseDown, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, FocusInEvent, GetPropertyReply, ImageFormat, InputFocus, MapState, ModMask, NotifyDetail, NotifyMode, PropMode, StackMode, Window, WindowClass,
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, FOCUS_IN_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
-use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
@@ -29,7 +28,7 @@ pub type Pair = (u16, String);
 pub struct X {
     c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
-    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, looked: std::time::Instant,
+    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: std::time::Instant,
 }
 
 fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
@@ -46,7 +45,7 @@ impl X {
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
         Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7,
-            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, looked: std::time::Instant::now() })
+            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: std::time::Instant::now() })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -304,6 +303,7 @@ impl X {
             self.device = None;
             if self.going.is_empty() { return true; }
             self.park();
+            self.rounds = 3;
             self.ask_all();
         }
         if self.looked.elapsed() > Duration::from_millis(500) {
@@ -313,6 +313,9 @@ impl X {
             self.left.retain(|_, all| { all.retain(|w| c.get_window_attributes(*w).is_ok_and(|r| r.reply().is_ok())); !all.is_empty() });
         }
         if !self.left.is_empty() { return false; }
+        // GTK answers when it reads the question, and has yet to do what it has read before. It reads on when that is done.
+        self.rounds -= 1;
+        if self.rounds > 0 { self.ask_all(); return false; }
         self.remove();
         self.old.is_empty()
     }
@@ -442,7 +445,11 @@ impl X {
         if self.rest == 0 {
             let id = self.c.generate_id().ok()?;
             let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+            let _ = self.c.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, format!("cu {}", std::process::id()).as_bytes());
             let _ = self.c.map_window(id);
+            // It has to outlast us, for as long as our keyboard is there: without it window managers look for something to focus, which
+            // is the app we were in, and give it the user's keyboard. `tidy_after` takes it away.
+            let _ = self.c.set_close_down_mode(CloseDown::RETAIN_PERMANENT);
             let _ = self.c.sync();
             self.rest = id;
         }
@@ -651,7 +658,8 @@ impl X {
 impl Drop for X {
     fn drop(&mut self) {
         for code in std::mem::take(&mut self.borrowed) { let _ = self.map_key(code, 0); }
-        // Our pointers are taken away by `tidy_after`, which has the time to wait for the apps.
+        // What is left is taken away by `tidy_after`, which has the time to wait for the apps.
+        if self.device.as_ref().is_none_or(|d| !d.own) && self.old.is_empty() && self.going.is_empty() { let _ = self.c.set_close_down_mode(CloseDown::DESTROY_ALL); }
         let _ = self.c.sync();
     }
 }
@@ -674,6 +682,9 @@ pub fn tidy_after(pid: u32) {
             std::thread::sleep(Duration::from_millis(5));
             x.user_acted();
         }
+        let name = format!("cu {pid}");
+        for w in x.all() { if x.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.value == name.as_bytes()) { let _ = x.c.kill_client(w); } }
+        let _ = x.c.sync();
     }
 }
 

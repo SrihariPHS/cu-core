@@ -70,7 +70,7 @@ fn env_address() -> Res<String> {
 }
 
 impl Linux { fn take_back(&mut self) { if std::mem::take(&mut self.given) && !self.guard.take_back() { if let Some(x) = self.x.as_mut() { x.forget(); } } } }
-impl Drop for Linux { fn drop(&mut self) { self.leave(); } }
+impl Drop for Linux { fn drop(&mut self) { if self.turn.is_some() { self.leave(); } } }
 
 impl Linux {
     pub fn new() -> Res<Self> {

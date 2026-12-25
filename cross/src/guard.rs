@@ -101,7 +101,14 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
                 x.old().append(&mut s.old);
                 s = if x.part(&mut s.free) { shared.1.wait(s).unwrap() } else { x.user_acted(); shared.1.wait_timeout(s, Duration::from_millis(5)).unwrap().0 };
             }
-            if s.quit { if s.away { x.call_manager_back(); } return; }
+            if s.quit {
+                if s.away { x.call_manager_back(); }
+                // Most apps answer at once. Whoever does not is waited for by `tidy_after`.
+                let end = Instant::now() + Duration::from_millis(100);
+                x.old().append(&mut s.old);
+                while !x.part(&mut s.free) && Instant::now() < end { std::thread::sleep(Duration::from_micros(500)); x.user_acted(); }
+                return;
+            }
             if x.user_acted() { acted = Some(Instant::now()); }
             let by_user = acted.is_some_and(|t| t.elapsed() <= Duration::from_millis(400));
             let busy = s.others.is_some_and(|t| t > Instant::now());
