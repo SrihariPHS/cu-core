@@ -27,6 +27,11 @@ struct Memory<E> { screen: Option<Screen<E>>, ids: Ids<E>, window: Option<u64>, 
 /// there to press yet. Undone: nothing came of it, and trying again does no harm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Miss { Final, Unfound, Undone }
+
+/// The app put another thing where the one to be pressed was, and it is certain that nothing was pressed. This is no failed attempt: an app
+/// can do so any number of times in a row, so what limits it is time and not a number of tries.
+fn replaced(why: &str) -> bool { why.contains("has just put") }
+fn out_of_time(act: &Act, begun: Instant) -> bool { begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() }
 /// How the pixels of the last picture map to the screen: its window, its size and the screen's pixels in one of its own.
 #[derive(Clone, Copy)]
 struct Shot { window: u64, w: f64, h: f64, scale: f64 }
@@ -345,6 +350,7 @@ impl<P: Platform> Engine<P> {
         let Some(now) = self.now(act, &e) else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         if self.p.text(&now) != old || same(&old, &said) { return false; }
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew: {}", clip(&said, 40)); }
         if let Err(why) = self.set(act, &now, &v) { act.notes.push(format!("the app drew a box anew that had been set, and it could not be set again: {why}")); }
         true
     }
@@ -353,11 +359,13 @@ impl<P: Platform> Engine<P> {
     /// a look at it and the leaving, and then what was left was an empty one. So it is looked at again after that.
     fn leave_written(&mut self, act: &mut Act, back: bool) -> bool {
         let mut left = false;
-        for _ in 0..2 {
+        let begun = Instant::now();
+        loop {
             self.written_still(act);
             if !self.leave_box(act, back) { break; }
             left = true;
             if !self.written_still(act) { break; }
+            if out_of_time(act, begun) { act.notes.push("the app keeps drawing the box anew while it is being set: look at what it says now".into()); break; }
         }
         self.wrote = None;
         left
@@ -687,9 +695,7 @@ impl<P: Platform> Engine<P> {
             let said = act.notes.len();
             (act.miss, act.again) = (Miss::Final, turn > 0);
             let Err(why) = self.run(act, step) else { return Ok(()) };
-            // A page can put another in its place several times in a row, and each time nothing was pressed.
-            let most = if why.contains("has just put") { 7 } else { 2 };
-            if waits || act.miss == Miss::Final || turn >= most || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
+            if waits || act.miss == Miss::Final || turn >= 2 && !replaced(&why) || out_of_time(act, begun) { return Err(why); }
             // An option of a drop-down that the step before opened, and that says what it offers only while it is open.
             if let (Some((e, names)), Step::Click { on: Ref::Name(n), right: false, count: 1, mods, .. }, Miss::Unfound) = (&list, step, act.miss) {
                 if names.is_empty() && *mods == Mods::default() && self.set(act, &e.clone(), &Value::from(n.as_str())).is_ok() { act.notes.truncate(said); act.stale = true; return Ok(()); }
@@ -802,9 +808,18 @@ impl<P: Platform> Engine<P> {
                     act.miss = Miss::Final;
                     let mut r = self.click(act, &t, *right, *count, *mods);
                     // Pressed twice of three times is not to be begun again: only the one that did not come about is.
-                    if i > 0 && r.is_err() {
-                        if act.miss == Miss::Undone { self.p.quiet(&act.app, 300); t = self.resolve(act, on, Need::Any)?; r = self.click(act, &t, *right, *count, *mods); }
+                    if i > 0 {
+                        let begun = Instant::now();
+                        while let Err(why) = &r {
+                            if act.miss != Miss::Undone || act.again && !replaced(why) || out_of_time(act, begun) { break; }
+                            act.again = true;
+                            self.p.quiet(&act.app, 300);
+                            act.stale = true;
+                            act.miss = Miss::Final;
+                            r = match self.resolve(act, on, Need::Any) { Ok(now) => { t = now; self.click(act, &t, *right, *count, *mods) } Err(why) => Err(why) };
+                        }
                         act.miss = Miss::Final;
+                        r = r.map_err(|why| format!("pressed {i} of {times} times, and then: {why}"));
                     }
                     r?;
                 }
