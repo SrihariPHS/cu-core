@@ -24,7 +24,8 @@ pub fn tidy<E>(n: &mut Node<E>) {
     // Text wrapped in a paragraph is one text.
     if n.role == "Text" && n.children.iter().all(|c| c.role == "Text") && !n.label.is_empty() { n.children.clear(); }
 }
-fn first_text<E>(nodes: &[Node<E>]) -> Option<String> { nodes.iter().find_map(|c| if !c.label.is_empty() && matches!(c.role, "Text" | "Image" | "Group") { Some(c.label.clone()) } else { first_text(&c.children) }) }
+/// What a list in it offers is not its name: an open drop-down would be called like its first option.
+fn first_text<E>(nodes: &[Node<E>]) -> Option<String> { nodes.iter().filter(|c| c.role != "Row").find_map(|c| if !c.label.is_empty() && matches!(c.role, "Text" | "Image" | "Group") { Some(c.label.clone()) } else { first_text(&c.children) }) }
 fn prune<E>(nodes: &mut Vec<Node<E>>, label: &str, value: &str) {
     nodes.retain(|c| !(matches!(c.role, "Text" | "Image") && (c.label.is_empty() || label.contains(c.label.trim()) || c.label == value)));
     for c in nodes { if matches!(c.role, "Group" | "Button") { prune(&mut c.children, label, value); if c.label == label && c.role == "Group" { c.label.clear(); } } }

@@ -1031,9 +1031,9 @@ impl Linux {
             if text { calls.push(r.el.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(if gecko { -1 } else { 2000 })])); }
             let number = has("Value") && matches!(kind, "Slider" | "Stepper" | "Progress");
             if number { for p in ["CurrentValue", "MinimumValue", "MaximumValue"] { calls.push(r.el.get(VALUE, p)); } }
-            // GTK 3 names a slider after the number beside it, with room for the longest one.
-            let numbered = kind == "Slider" && r.name.trim().replace(',', ".").parse::<f64>().is_ok();
-            let unnamed = (r.name.is_empty() || numbered) && (field || matches!(kind, "Button" | "PopUpButton" | "Slider" | "Stepper" | "CheckBox" | "Switch" | "Image" | "MenuButton" | "MenuItem" | "Link"));
+            // GTK 3 names or describes a slider by the number beside it, with room for the longest one.
+            let number_only = |s: &str| kind == "Slider" && s.trim().replace(',', ".").parse::<f64>().is_ok();
+            let unnamed = (r.name.is_empty() || number_only(&r.name)) && (field || matches!(kind, "Button" | "PopUpButton" | "Slider" | "Stepper" | "CheckBox" | "Switch" | "Image" | "MenuButton" | "MenuItem" | "Link"));
             if unnamed { calls.push(r.el.call(ACCESSIBLE, "GetRelationSet", vec![])); calls.push(r.el.get(ACCESSIBLE, "Description")); calls.push(r.el.call(ACCESSIBLE, "GetAttributes", vec![])); }
             let picked = field && r.states.has(state::FOCUSED);
             if picked { calls.push(r.el.call(TEXT, "GetSelection", vec![Arg::I(0)])); }
@@ -1074,7 +1074,7 @@ impl Linux {
                 at += 3;
                 if let Some(by) = relations.list().iter().find(|r| r.at(0).int() == 2).and_then(|r| r.at(1).list().first()) { lookups.push((i, El::new(by))); }
                 let hint = attributes.list().iter().find(|a| a.at(0).str() == "placeholder-text").map_or("", |a| a.at(1).str());
-                n.label = if about.is_empty() { hint.into() } else { about.into() };
+                n.label = if about.is_empty() || kind == "Slider" && about.trim().replace(',', ".").parse::<f64>().is_ok() { hint.into() } else { about.into() };
             }
             if picked { let (a, b) = (said[at].at(0).int() as usize, said[at].at(1).int() as usize); if b > a { n.selection = n.value.chars().skip(a).take(b - a).collect(); } }
             nodes.push(Some(n));
