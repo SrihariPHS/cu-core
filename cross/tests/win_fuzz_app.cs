@@ -60,7 +60,7 @@ class Wpf : Host {
     W.UIElement Label(Control c, C.Control box) {
         var p = new C.StackPanel { Orientation = C.Orientation.Horizontal, Margin = new W.Thickness(0, 3, 0, 3) }; box.MinWidth = 220;
         if (c.style == 3) { A.SetName(box, c.name); p.Children.Add(box); return p; }
-        var l = c.style == 1 ? (W.UIElement)new C.TextBlock { Text = c.name + ": " } : new C.Label { Content = new C.AccessText { Text = c.name }, Target = c.style == 0 ? box : null };
+        var l = c.style == 1 ? (W.UIElement)new C.TextBlock { Text = c.name + ": " } : new C.Label { Content = c.name, Target = c.style == 0 ? box : null };
         if (c.style == 2) A.SetLabeledBy(box, l); p.Children.Add(l); p.Children.Add(box); return p;
     }
     C.TextBox Box(Control c, bool lines) {
