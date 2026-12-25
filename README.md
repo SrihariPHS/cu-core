@@ -166,7 +166,8 @@ which is borrowed for about a second. Safari and Intel Macs have not been tried.
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an
 app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).
 `cu --space` avoids both: the agent then has a screen of its own. Stage Manager on the Mac keeps only a thumbnail of
-windows it has parked, so those can be read and used but not photographed; and a Chrome page that was hidden before cu-core first read
+windows it has parked, so those can be read and used but not photographed; their Save panel takes its Save button only in front, so the app comes up for a
+moment there; and a Chrome page that was hidden before cu-core first read
 it stays unseen until its window has been shown once (`{"focus":true}`).
 
 A browser gives all windows of one profile a single keyboard focus. On Windows, letters can go astray between two windows of the same
