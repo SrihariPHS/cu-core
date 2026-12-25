@@ -985,6 +985,7 @@ final class Act {
             let before = typedIn.flatMap { attrString($0, kAXValueAttribute) }, chosen = typedIn.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
             try typeGuarded(s)
             if let box { leaveGoTo(box) }
+            if box == nil, let typedIn, let before { plainly(s, in: typedIn, after: before, over: chosen) }
             // Sent is not arrived. A page that was frozen just as it got the caret can lose every key.
             if box == nil, let typedIn, let before, !s.isEmpty, !s.contains(where: { $0.isNewline || $0 == "\t" }), before != s, chosen != s, attached(typedIn),
                attrString(typedIn, kAXValueAttribute) == before, !settledFor(1, { attrString(typedIn, kAXValueAttribute) != before }) {
@@ -1480,6 +1481,7 @@ final class Act {
                 syncEvents()
                 if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s, softly: byKeys) }
                 syncEvents()
+                if !s.isEmpty, textRoles.contains(role), subrole != "AXSecureTextField" { plainly(s, in: e, after: old ?? "", over: old ?? "") }
                 if !settledFor(isWeb(e) ? 1 : 0.3, { let now = attrString(e, kAXValueAttribute); return now == s || byKeys && now == s + "\n" }) {
                     guard let raw = attr(e, kAXValueAttribute) else { notes.append("this field does not say what it reads: check the picture"); break }
                     let now = text(raw)
@@ -1883,6 +1885,31 @@ final class Act {
             Thread.sleep(forTimeInterval: 0.02)
         } while CACurrentMediaTime() < stop
         return false
+    }
+
+    /// The system makes quotes curly, two dashes one and the first letter a capital while somebody types. What was asked for is put in
+    /// the place of that, and of nothing else.
+    private func plainly(_ s: String, in typedIn: AXUIElement, after before: String, over chosen: String) {
+        let e = successor(typedIn)
+        func plain(_ s: String) -> String {
+            var t = s.lowercased()
+            for (fancy, simple) in [("\u{2018}", "'"), ("\u{2019}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\""), ("\u{2014}", "--"), ("\u{2013}", "--"), ("\u{2026}", "..."), ("\r", "\n"), ("\u{00A0}", " ")] { t = t.replacingOccurrences(of: fancy, with: simple) }
+            return t
+        }
+        // Chromium does no such thing: there it was the page's own doing.
+        guard !isChromium(pid), attached(e), let now = attrString(e, kAXValueAttribute) as NSString?, !(now as String).contains(s) else { return }
+        // What is new in the box lies between what it began with and what it ended with before.
+        let old = before as NSString, room = min(old.length - (chosen as NSString).length, now.length)
+        guard room >= 0 else { return }
+        var head = 0, tail = 0
+        while head < room, old.character(at: head) == now.character(at: head) { head += 1 }
+        while tail < room - head, old.character(at: old.length - 1 - tail) == now.character(at: now.length - 1 - tail) { tail += 1 }
+        let new = NSRange(location: head, length: now.length - head - tail)
+        guard new.length > 0, plain(now.substring(with: new)) == plain(s), now.substring(with: new) != s else { return }
+        let want = now.replacingCharacters(in: new, with: s)
+        if (try? setSelection(e, new)) != nil, insertText(s, into: e), settledFor(0.4, { attrString(e, kAXValueAttribute) == want }) { return }
+        if isWeb(e), textRoles.contains(roleOf(e)), write(e, kAXValueAttribute, want), settledFor(0.4, { attrString(e, kAXValueAttribute) == want }) { return }
+        notes.append("the app changed what was typed: it reads \"\(clip((attrString(e, kAXValueAttribute) ?? now as String), 60))\"")
     }
 
     /// The field to edit: the one named, or the one that has the text when the text itself was given as the name.
