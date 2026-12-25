@@ -309,18 +309,21 @@ impl Platform for Linux {
         if e.bus.is_empty() || e.grid.is_some() { return Ok(false); }
         // Menus opened this way would grab the user's keyboard and mouse; opened with our own pointer they grab ours.
         let v = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![])]);
-        if self.x.is_some() && (matches!(v[0].int(), 33 | 11 | 129) || States::read(&v[1]).has(42)) { return Ok(false); }
+        let opens = matches!(v[0].int(), 33 | 11 | 129) || States::read(&v[1]).has(42);
+        // Those a page draws itself grab nothing.
+        if self.x.is_some() && opens && (v[0].int() == 11 || self.page_of(e).is_none()) { return Ok(false); }
         // Firefox presses with a click at the element's place, which goes wrong while the page is still scrolling to it.
         if self.gecko(e) { self.scroll_into_view(e); }
+        let wanted = ["click", "press", "toggle", "activate", "jump", "select", "check", "uncheck", "open", "expand or contract", "showmenu", "push"];
         let actions = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null);
         let mut names: Vec<String> = actions.list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
-        if names.iter().all(|n| n.is_empty()) {
-            // Chromium only names them one at a time.
+        let named = |names: &[String]| wanted.iter().find_map(|w| names.iter().position(|n| n == w || n.ends_with(&format!(".{w}"))));
+        if named(&names).is_none() {
+            // Browsers only name them one at a time; asked for all at once Firefox calls each of them ";;".
             let n = self.ask(e.get(ACTION, "NActions")).map_or(0, |v| v.int()).clamp(0, 12);
             names = self.asks(&(0..n).map(|i| e.call(ACTION, "GetName", vec![Arg::I(i as i32)])).collect::<Vec<_>>()).iter().map(|v| v.str().to_lowercase()).collect();
         }
-        let wanted = ["click", "press", "toggle", "activate", "jump", "select", "check", "uncheck", "open", "expand or contract", "showmenu", "push"];
-        let Some(i) = wanted.iter().find_map(|w| names.iter().position(|n| n == w || n.ends_with(&format!(".{w}")))) else { return Ok(false) };
+        let Some(i) = named(&names) else { return Ok(false) };
         match self.bus.call(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)]), ANSWER) {
             Ok(V::B(false)) => Ok(false),
             Ok(_) | Err(Fail::Timeout) => Ok(true),
@@ -341,7 +344,8 @@ impl Platform for Linux {
 
     fn focus(&mut self, w: &Window<El>, e: &El) -> bool {
         self.all_selected = None;
-        if self.states(e).has(state::FOCUSED) { return true; }
+        // A browser whose window lost our keyboard in between still says what had the caret then: ask for it again.
+        if !self.browser(e) && self.states(e).has(state::FOCUSED) { return true; }
         // GTK 3 answers a focus request by raising its window over the user's: click instead.
         if self.gtk(e, "3") || e.grid.is_some() { return false; }
         if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
@@ -358,19 +362,12 @@ impl Platform for Linux {
     fn leave_box(&mut self, w: &Window<El>, e: &El) -> bool {
         if !self.browser(e) || !self.states(e).has(state::FOCUSED) { return false; }
         // The page itself takes the caret, which is nowhere then.
-        let mut page = e.clone();
-        for _ in 0..60 {
-            let Some(up) = self.parent(&page) else { return false };
-            page = up;
-            if self.ask(page.call(ACCESSIBLE, "GetRole", vec![])).is_some_and(|v| matches!(v.int(), 82 | 95)) {
-                if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
-                if !self.ask(page.call(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.yes()) { return false; }
-                let begun = Instant::now();
-                while self.states(e).has(state::FOCUSED) && (begun.elapsed() < Duration::from_millis(300) || begun.elapsed() < Duration::from_secs(3) && self.at_work(e)) { std::thread::sleep(Duration::from_millis(5)); }
-                return true;
-            }
-        }
-        false
+        let Some(page) = self.page_of(e) else { return false };
+        if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
+        if !self.ask(page.call(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.yes()) { return false; }
+        let begun = Instant::now();
+        while self.states(e).has(state::FOCUSED) && (begun.elapsed() < Duration::from_millis(300) || begun.elapsed() < Duration::from_secs(3) && self.at_work(e)) { std::thread::sleep(Duration::from_millis(5)); }
+        true
     }
 
     fn select(&mut self, e: &El) -> bool {
@@ -392,8 +389,13 @@ impl Platform for Linux {
         if e.bus.is_empty() { return false; }
         // Browsers know what is in view, and would move the page even when nothing is gained.
         let web = self.browser(e);
-        if web && self.states(e).has(state::SHOWING) { return true; }
         let mut was = self.rect(e);
+        if web && self.states(e).has(state::SHOWING) {
+            // Chromium says so too of what lies just outside the part of the page that is in view.
+            let Some(page) = self.page_of(e) else { return true };
+            let view = self.rect(&page);
+            if let (Some(p), Some(r)) = (view, was) { let c = r.center(); if c.x >= p.x && c.y >= p.y && c.x <= p.x + p.w && c.y <= p.y + p.h { return true; } } else { return true; }
+        }
         if !self.ask(e.call(COMPONENT, "ScrollTo", vec![Arg::U(6)])).is_some_and(|v| v.yes()) { return false; }
         if !web { return true; }
         // The page glides there: wait until it has arrived.
@@ -745,6 +747,22 @@ struct Reading { all: Vec<(Raw, bool, bool)>, links: Vec<Vec<usize>>, busy: bool
 impl Reading { fn web(&self, i: usize) -> bool { self.all[i].2 || matches!(self.all[i].0.role, 82 | 95) } }
 
 impl Linux {
+    /// The page an element is on; None for the browser's own buttons and for other apps.
+    fn page_of(&mut self, e: &El) -> Option<El> {
+        if !self.browser(e) { return None; }
+        let mut at = e.clone();
+        let mut last = None;
+        for _ in 0..80 {
+            // A page can hold others. The outermost is the one that has the window.
+            let v = self.asks(&[at.call(ACCESSIBLE, "GetRole", vec![]), at.get(ACCESSIBLE, "Parent")]);
+            if matches!(v[0].int(), 82 | 95) { last = Some(at.clone()); }
+            let up = El::new(&v[1]);
+            if up.none() || &*up.path == ROOT { break; }
+            at = up;
+        }
+        last
+    }
+
     fn at_work(&mut self, e: &El) -> bool { let pid = self.app_of(e).map_or(0, |a| a.pid); !self.work.never_rests(pid) && self.work.now(pid) }
 
     /// Choose from a list on a page without unfolding it over the user's windows, where that can be done with one change: a page

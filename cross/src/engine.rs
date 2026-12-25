@@ -408,7 +408,7 @@ impl<P: Platform> Engine<P> {
         // Scrolled out of view, or drawn without an accessibility element.
         let screen = self.reread(act, Some(name))?;
         match find(name, &screen.entries, need, true) {
-            Match::One(hit) => return Ok(hit.target.clone().unwrap()),
+            Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone().unwrap()); }
             Match::Many(all) => return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))),
             Match::None => {}
         }
@@ -428,7 +428,7 @@ impl<P: Platform> Engine<P> {
     fn look_for(&mut self, act: &mut Act, name: &str, need: Need, part: bool, settled: bool) -> Res<Option<Target<P::El>>> {
         let screen = self.reread(act, None)?;
         match find(name, &screen.entries, need, part) {
-            Match::One(hit) => return Ok(hit.target.clone()),
+            Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone()); }
             Match::Many(all) => {
                 // A link and the words in it, both of the same name: whichever is pressed, it is the same press.
                 let places: Vec<Option<Rect>> = all.iter().map(|e| if let Some(Target::El(x)) = &e.target { self.p.rect(x) } else { None }).collect();
@@ -528,7 +528,7 @@ impl<P: Platform> Engine<P> {
             if right { if plain && self.p.show_menu(e) { return Ok(()); } }
             else if count == 1 && plain {
                 if let Some(entry) = &entry {
-                    if entry.is_text() {
+                    if entry.is_text() || entry.role == "Stepper" {
                         let w = self.enter(act)?;
                         if self.p.focus(&w, e) { return Ok(()); }
                         self.press_mouse(act, t, false, 1, mods)?;
@@ -770,10 +770,13 @@ impl<P: Platform> Engine<P> {
         if s.is_empty() || s.contains('\n') && self.role(act, &e) != "TextArea" { return Ok(()); }
         self.filled = Some((e.clone(), leave));
         let mut now = was.clone();
-        if self.becomes(act, &mut e, 1000, |x, e| { now = x.p.text(e); now != was && (took(&now, s, &was) || hidden(&now)) }) { return Ok(()); }
-        // An editor can keep its text elsewhere, and a box may write things its own way.
-        if now != was { act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60))); }
-        Ok(())
+        let begun = Instant::now();
+        if self.becomes(act, &mut e, 1000, |x, e| { now = x.p.text(e); (now != was || begun.elapsed() > Duration::from_millis(100) && same(&now, s)) && (took(&now, s, &was) || same(&now, s) || hidden(&now)) }) { return Ok(()); }
+        // A box may write things its own way, or send them off and be empty again.
+        if now != was { act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60))); return Ok(()); }
+        // Nor does every editor say what is in it.
+        if now.is_empty() || !self.p.alive(&e) { act.notes.push("the box this was typed into shows nothing of it: check".into()); return Ok(()); }
+        Err(format!("the box does not show what was typed: it still reads \"{}\"", clip(&now, 60)))
     }
 
     fn scroll_point(&mut self, act: &mut Act, on: &Option<Ref>) -> Res<Point> {
@@ -1225,6 +1228,11 @@ fn took(now: &str, want: &str, old: &str) -> bool {
     }
     let sorted = |s: &str| { let mut v: Vec<char> = s.chars().collect(); v.sort(); v };
     a.contains(&b) || digits && sorted(&a) == sorted(&b)
+}
+/// "Java" found only as a piece of "JavaScript" may be something else than was meant: say so.
+fn piece<E>(name: &str, hit: &Entry<E>) -> Option<String> {
+    let (l, q) = (hit.label.to_lowercase(), name.to_lowercase());
+    (!has_words(&l, &q) && l.contains(&q)).then(|| format!("nothing is called \"{}\"; took \"{}\"", clip(name, 40), clip(&hit.label, 40)))
 }
 /// The same text; how a browser keeps two spaces in a row, and a line end after the last line, say nothing.
 fn same(now: &str, want: &str) -> bool { let flat = |s: &str| s.replace('\u{a0}', " ").replace("\r\n", "\n"); flat(now).trim_end() == flat(want).trim_end() }
