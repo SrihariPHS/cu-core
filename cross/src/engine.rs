@@ -427,6 +427,7 @@ impl<P: Platform> Engine<P> {
     /// One look at the screen for it. None if it is not there (yet).
     fn look_for(&mut self, act: &mut Act, name: &str, need: Need, part: bool, settled: bool) -> Res<Option<Target<P::El>>> {
         let screen = self.reread(act, None)?;
+        if let Some(e) = cell(name, &screen.entries) { return Ok(Some(Target::El(e))); }
         match find(name, &screen.entries, need, part) {
             Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone()); }
             Match::Many(all) => {
@@ -442,7 +443,6 @@ impl<P: Platform> Engine<P> {
             }
             Match::None => {}
         }
-        if let Some(e) = cell(name, &screen.entries) { return Ok(Some(Target::El(e))); }
         // Nothing is on its way, and a table goes on out of view: a row that is called exactly this is no reason to wait.
         if settled && screen.entries.iter().any(|e| e.text.starts_with("# rows ")) {
             let q = name.to_lowercase();
@@ -466,25 +466,18 @@ impl<P: Platform> Engine<P> {
         Ok((hits.len() == 1).then(|| hits.remove(0).1))
     }
 
-    fn point(&mut self, t: &Target<P::El>) -> Res<Point> {
-        match t {
-            Target::Spot(p) => Ok(*p),
-            Target::El(e) => {
-                // What was made just now may not have found its place yet.
-                for i in 0..12 {
-                    self.p.scroll_into_view(e);
-                    if let Some(r) = self.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0) { return Ok(r.center()); }
-                    if i > 0 && !self.p.alive(e) || stopped() { break; }
-                    sleep(40);
-                }
-                Err("element has no place on screen".into())
-            }
-        }
+    fn point(&mut self, act: &mut Act, t: &Target<P::El>) -> Res<Point> {
+        let mut e = match t { Target::Spot(p) => return Ok(*p), Target::El(e) => e.clone() };
+        // What was made just now may not have found its place yet.
+        let mut at = None;
+        self.becomes(act, &mut e, 480, |s, e| {
+            s.p.scroll_into_view(e);
+            at = s.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center());
+            at.is_some()
+        });
+        at.ok_or("element has no place on screen".into())
     }
 
-    // ---- doing things
-
-    /// Wait for our turn in this app (agents sharing an app alternate) and hold it until a wait or the end.
     fn enter(&mut self, act: &mut Act) -> Res<Window<P::El>> {
         if !act.inside {
             let left = act.end.saturating_duration_since(Instant::now()).as_millis() as u64;
@@ -499,8 +492,9 @@ impl<P: Platform> Engine<P> {
 
     /// Give the window its input and run `f`. The platform decides what that takes; often nothing.
     fn with_input<T>(&mut self, act: &mut Act, f: impl FnOnce(&mut Self, &Window<P::El>) -> Res<T>) -> Res<T> {
-        let w = self.enter(act)?;
-        self.p.begin_input(&w)?;
+        let mut w = self.enter(act)?;
+        // A window that closed or was swapped for another in that very moment cannot take it: ask which one it is now.
+        if self.p.begin_input(&w).is_err() { sleep(60); w = self.enter(act)?; self.p.begin_input(&w)?; }
         self.look_around(act)?; // taking the keyboard may make the app call this window focused: that is no news
         f(self, &w)
     }
@@ -547,7 +541,7 @@ impl<P: Platform> Engine<P> {
     }
 
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
-        let at = self.point(t)?;
+        let at = self.point(act, t)?;
         self.mouse(act, at, Mouse::Click { right, count }, mods)
     }
 
@@ -627,10 +621,10 @@ impl<P: Platform> Engine<P> {
                     self.click(act, &t, *right, *count, *mods)?;
                 }
             }
-            Step::Hover(on) => { let t = self.resolve(act, on, Need::Any)?; let at = self.point(&t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
+            Step::Hover(on) => { let t = self.resolve(act, on, Need::Any)?; let at = self.point(act, &t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
             Step::Drag { from, to, mods } => {
                 let (a, b) = (self.resolve(act, from, Need::Any)?, self.resolve(act, to, Need::Any)?);
-                let (a, b) = (self.point(&a)?, self.point(&b)?);
+                let (a, b) = (self.point(act, &a)?, self.point(act, &b)?);
                 self.mouse(act, a, Mouse::Drag { to: b }, *mods)?;
             }
             Step::Set(on, v) => {
@@ -762,7 +756,7 @@ impl<P: Platform> Engine<P> {
     /// the keys are sent, for they are on their way for a while. `leave`: the page is to take note of it.
     fn type_in(&mut self, act: &mut Act, s: &str, at: Option<P::El>, leave: bool) -> Res<()> {
         let w = self.enter(act)?;
-        if self.p.insert_text(&w, s) { return Ok(()); }
+        if self.p.insert_text(&w, s) { if let Some(e) = at { self.filled = Some((e, leave)); } return Ok(()); }
         let caret = |screen: Screen<P::El>| screen.entries.into_iter().find(|e| e.focused && e.is_text()).and_then(|e| if let Some(Target::El(x)) = e.target { Some(x) } else { None });
         let Some(mut e) = (match at { Some(e) => Some(e), None => self.reread(act, None).ok().and_then(caret) }) else { return self.with_input(act, |x, w| x.p.type_text(w, s)) };
         let was = self.p.text(&e);
@@ -832,10 +826,31 @@ impl<P: Platform> Engine<P> {
         let role = self.role(act, &e);
         let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         let toggle = matches!(role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem");
+        if role.is_empty() && self.p.opens_to_write(&e) {
+            // Twice, but not as a double click, which could open what the row stands for.
+            for _ in 0..2 { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; sleep(450); }
+            self.with_input(act, |x, w| {
+                x.p.key(w, "a", Mods { ctrl: true, ..Mods::default() })?;
+                if s.is_empty() { x.p.key(w, "delete", Mods::default())? } else { x.p.type_text(w, &s)? }
+                // This takes it like Return would. If there was no box after all it only goes one row down.
+                x.p.key(w, "down", Mods::default())
+            })?;
+            if self.becomes(act, &mut e, 1500, |x, e| x.p.text(e) == s) { return Ok(()); }
+            self.with_input(act, |x, w| x.p.key(w, "escape", Mods::default()))?;
+            return Err(format!("this cell did not take it, perhaps it cannot be changed: it reads \"{}\"", clip(&self.p.text(&e), 60)));
+        }
         if let (Some(open), false) = (v.as_bool().or_else(|| on_or_off(&s).filter(|_| !is_text(role) && role != "PopUpButton")), toggle) {
             let is = |x: &mut Self, act: &mut Act, e: &P::El| x.reread(act, None).ok().and_then(|_| x.entry(act, e)).and_then(|n| n.open());
             if let Some(now) = is(self, act, &e) {
-                if now == open || (self.p.expand(&e, open) || self.p.press(&e)?) && { let app = act.app.clone(); self.until(&app, 2000, |x| x.now(act, &e).is_some_and(|n| { e = n; is(x, act, &e) == Some(open) })) } { return Ok(()); }
+                if now == open { return Ok(()); }
+                // Twice only if the app put another in its place meanwhile: the first press went to the old one.
+                for _ in 0..2 {
+                    let was = e.clone();
+                    if !(self.p.expand(&e, open) || self.p.press(&e)?) { break; }
+                    let app = act.app.clone();
+                    if self.until(&app, 2000, |x| x.now(act, &e).is_some_and(|n| { e = n; is(x, act, &e) == Some(open) })) { return Ok(()); }
+                    if e == was { break; }
+                }
                 return Err(format!("it did not {}", if open { "open" } else { "close" }));
             }
         }
@@ -873,7 +888,14 @@ impl<P: Platform> Engine<P> {
         if self.p.set_text(e, s) && self.becomes(act, e, 300, |x, e| x.p.text(e) == s) {
             // The next key belongs in this field.
             let w = self.enter(act)?;
-            return if self.p.focus(&w, e) { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) };
+            for _ in 0..3 {
+                // The page may have taken note of it at once, and drawn the box anew.
+                let Some(now) = self.now(act, e) else { return Ok(()) };
+                *e = now;
+                if self.p.focus(&w, e) { return Ok(()); }
+                if self.p.alive(e) { return self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()); }
+            }
+            return Ok(());
         }
         // The app ignores set values: select everything and type over it. Once more if the box was made anew under the keys.
         let (mut said, app) = (String::new(), act.app.clone());
@@ -913,7 +935,13 @@ impl<P: Platform> Engine<P> {
         // Picked is not taken: a list can mark the option and leave the control, and the page behind it, as they were.
         let want = s.to_lowercase();
         let exact = self.p.offers(e).iter().any(|n| n.trim().to_lowercase() == want);
-        self.p.choose(&w, e, s)?;
+        if let Err(why) = self.p.choose(&w, e, s) {
+            // The page may have been drawing it anew. Only what took its place gets a second try.
+            self.p.quiet(&act.app, 300);
+            let n = self.now(act, e).filter(|n| n != e).ok_or(why)?;
+            *e = n;
+            self.p.choose(&w, e, s)?;
+        }
         let mut now = old.clone();
         let shows = |t: &str| { let t = t.trim().to_lowercase(); t == want || !exact && t.contains(&want) };
         if old.is_empty() || self.becomes(act, e, 1500, |x, e| { now = x.p.text(e); now.is_empty() || shows(&now) }) { return Ok(()); }

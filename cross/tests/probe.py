@@ -43,7 +43,10 @@ def tree(e, n=0, most=[0]):
     except Exception as x: print("  " * n + "?", x)
     c = walk.GetFirstChildElement(e)
     while c: tree(c, n + 1); c = walk.GetNextSiblingElement(c)
-root = uia.ElementFromHandle(top); time.sleep(2 if kind == "edge" else 0); root = uia.ElementFromHandle(top); tree(root)
+for _ in range(20):
+    try: root = uia.ElementFromHandle(top); break
+    except Exception as x: print("not yet:", x); time.sleep(.5)
+time.sleep(2 if kind == "edge" else 0); root = uia.ElementFromHandle(top); tree(root)
 def get(name, *types):
     c = uia.CreatePropertyCondition(U.UIA_NamePropertyId, name); a = root.FindAll(U.TreeScope_Descendants, c); al = [a.GetElement(i) for i in range(a.Length)]
     return next((e for t in types for e in al if names.get(e.CurrentControlType) == t), al[0] if al else None)
@@ -76,25 +79,25 @@ def options(e, raw=False):
     q = uia.CreateCacheRequest(); q.TreeFilter = uia.RawViewCondition if raw else uia.ControlViewCondition; q.AutomationElementMode = 1
     a = e.FindAllBuildCache(U.TreeScope_Descendants, uia.CreateOrCondition(uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_ListItemControlTypeId), uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_MenuItemControlTypeId)), q)
     return [a.GetElement(i) for i in range(a.Length)]
-def names(l): return [(e.CurrentName, "off" if e.CurrentIsOffscreen else "", e.CurrentBoundingRectangle.right - e.CurrentBoundingRectangle.left) for e in l]
+def listed(l): return [(e.CurrentName, "off" if e.CurrentIsOffscreen else "", e.CurrentBoundingRectangle.right - e.CurrentBoundingRectangle.left) for e in l]
 def state_of(e): p = pat(e, "ExpandCollapse"); return p.CurrentExpandCollapseState if p else None
 def watch(e, seconds=1.6):
     """What an opened list shows as time goes by."""
     t = time.time(); was = None
     while time.time() - t < seconds:
-        try: now = (state_of(e), names(options(e)), len(popups()), front() == me)
+        try: now = (state_of(e), listed(options(e)), len(popups()), front() == me)
         except Exception as x: now = repr(x)[:80]
         if now != was: print(f"    {1000 * (time.time() - t):5.0f} ms", now, flush=True); was = now
         time.sleep(.03)
 focus = lambda e: (pat(e, "LegacyIAccessible").Select(1), time.sleep(.2), bool(e.CurrentHasKeyboardFocus))
 if kind == "edge":
     s = lambda: get("Jade", "ComboBox")
-    print("closed:", names(options(s())), "raw:", names(options(s(), True)))
+    print("closed:", listed(options(s())), "raw:", listed(options(s(), True)))
     acc = pat(s(), "LegacyIAccessible").GetIAccessible(); print("as MSAA:", acc and acc.accChildCount)
     then2("value on the closed select", lambda: pat(s(), "Value").SetValue("Python"), 9)
     then2("expand without focus", lambda: (pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("    windows", [text(h) for h in popups()]); [tree(uia.ElementFromHandle(T.HWND(h)), 2, [200]) for h in popups()]
     then2("collapse", lambda: (pat(s(), "ExpandCollapse").Collapse(), watch(s(), .5)), 9)
-    then2("focus, expand", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("raw:", names(options(s(), True)))
+    then2("focus, expand", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("raw:", listed(options(s(), True)))
     then2("default action of Python", lambda: [pat(o, "LegacyIAccessible").DoDefaultAction() for o in options(s()) if o.CurrentName == "Python"], 9); watch(s(), .5)
     then2("again, Java by Select", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), time.sleep(.3), [pat(o, "SelectionItem").Select() for o in options(s()) if o.CurrentName == "Java"]), 9); watch(s(), .5)
     then2("expand and at once Python", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), [pat(o, "LegacyIAccessible").DoDefaultAction() for o in options(s()) if o.CurrentName == "Python"]), 9); watch(s(), .5)
@@ -104,7 +107,7 @@ if kind == "edge":
     then2("line end among letters", lambda: (focus(area()), chars(top, "ab"), key(top, 13), chars(top, "cd")), 5)
     def wait_null(n): [u.SendMessageTimeoutW(T.HWND(top), 0, 0, 0, 2, 500, None) for _ in range(n)]
     then2("with waits", lambda: (focus(area()), chars(top, "\r"), chars(top, "ef"), key(top, 13), wait_null(4), chars(top, "gh"), key(top, 13), time.sleep(.05), chars(top, "ij")), 5)
-    f = get("Lilac", "List"); print("list out of view", names(options(f)))
+    f = get("Lilac", "List"); print("list out of view", listed(options(f)))
 if kind == "wpf":
     s = lambda: get("Jade", "ComboBox"); sel = pat(s(), "Selection").GetCurrentSelection(); print("chosen:", [sel.GetElement(i).CurrentName for i in range(sel.Length)])
     then2("expand", lambda: (pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("    windows", [text(h) for h in popups()])
@@ -116,7 +119,7 @@ if kind == "wpf":
     then2("space on Small", lambda: (focus(get("Large", "RadioButton")), key(top, 32)), 10)
     then2("focus on the list", lambda: focus(get("Lilac", "List")), 11)
 if kind == "winforms":
-    m = lambda: get("Stone", "MenuItem"); print("closed:", names(options(m())))
+    m = lambda: get("Stone", "MenuItem"); print("closed:", listed(options(m())))
     then2("menu", lambda: (pat(m(), "Invoke").Invoke(), watch(m()))); print("    windows", [text(h) for h in popups()]); [tree(uia.ElementFromHandle(T.HWND(h)), 2, [250]) for h in popups()]; tree(m(), 2, [250])
     then2("item", lambda: [pat(o, "Invoke").Invoke() for o in options(m()) if o.CurrentName == "100"], 15); print("    windows", [text(h) for h in popups()])
     then2("item of the closed menu", lambda: [pat(o, "Invoke").Invoke() for o in options(m()) if o.CurrentName == "10"], 15)

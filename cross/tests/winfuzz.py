@@ -18,6 +18,6 @@ else:
     subprocess.run([net + r"\csc.exe", "/nologo", "/target:winexe", "/platform:x64", "/codepage:65001", "/out:" + app, *(f"/r:{net}\\{n}.dll" for n in need), os.path.join(here, "win_fuzz_app.cs")], check=True)
     command = f'"{app}" {kind} {port}'
     if kind == "build": shutil.copy(app, rest[0]); sys.exit()
-r = subprocess.run([sys.executable, os.path.join(here, "..", "..", "tests", "fuzz.py"), "--user", "person", "--open", command.replace("\\", "/"), "--port", port, *rest])
+r = subprocess.run([sys.executable, os.path.join(here, "..", "..", "tests", "fuzz.py"), "--user", "person", "--open", command.replace("\\", "/"), "--port", port, *(["--branches"] if kind == "winforms" else []), *rest])
 [subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True) for p in started]
 sys.exit(r.returncode)

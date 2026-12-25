@@ -40,8 +40,11 @@ abstract class Host {
     protected void Commit(Control c, Func<object, object> v, bool all = true, bool part = false) {
         if (drawing) return; int page = seed;
         Action go = () => { if (page != seed) return; state[c.id] = v(state[c.id]); Send(); if (all && mood == "redraw") Later(0, () => { if (page == seed) Redraw(); }); else if (part) Later(0, () => { if (page == seed) Redraw(); }); };
-        if (mood == "slow") Later(120 + dice.Next(500), go); else go();
+        if (mood == "slow") InOrder(c.id, go); else go();
     }
+    /* Slow, but in order: an app that lets an old answer overtake a new one is wrong by itself. */
+    readonly Dictionary<int, Queue<Action>> waiting = new Dictionary<int, Queue<Action>>();
+    void InOrder(int id, Action go) { if (!waiting.ContainsKey(id)) waiting[id] = new Queue<Action>(); waiting[id].Enqueue(go); Later(120 + dice.Next(500), () => waiting[id].Dequeue()()); }
     protected void Open(Control c, int ms, bool yes = true) { int page = seed; Later(ms, () => { if (page == seed) { if (yes) open.Add(c.id); else open.Remove(c.id); Redraw(); Send(); } }); }
     protected static string Plain(string s) { return (s ?? "").Replace("\r\n", "\n").Replace("\r", "\n"); }
     protected static string Number(double d) { return d.ToString(CultureInfo.InvariantCulture); }
@@ -89,7 +92,7 @@ class Wpf : Host {
         case "list": { var l = Named(new C.ListBox { ItemsSource = c.options, SelectedItem = Text(c) }, c.name); l.SelectionChanged += (s, e) => { var v = (string)l.SelectedItem; Commit(c, x => v); }; return l; }
         case "tabs": { var t = Named(new C.TabControl(), c.name); foreach (var o in c.options) t.Items.Add(new C.TabItem { Header = o, Content = new C.TextBlock { Text = "About " + o }, IsSelected = o == Text(c) }); t.SelectionChanged += (s, e) => { if (t.SelectedItem == null) return; var v = (string)((C.TabItem)t.SelectedItem).Header; Commit(c, x => v); }; return t; }
         case "cells": {
-            var g = new C.DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, CanUserSortColumns = false }; var data = new System.Data.DataTable(); data.Columns.Add(" "); foreach (var k in c.cols) data.Columns.Add(k); var now = (Dictionary<string, object>)state[c.id];
+            var g = new C.DataGrid { AutoGenerateColumns = false, CanUserAddRows = false, CanUserSortColumns = false }; var data = new System.Data.DataTable(); data.Columns.Add("Row"); foreach (var k in c.cols) data.Columns.Add(k); var now = (Dictionary<string, object>)state[c.id];
             foreach (var r in c.rows) data.Rows.Add(new object[] { r }.Concat(c.cols.Select(k => now[r + ", " + k])).ToArray());
             foreach (System.Data.DataColumn k in data.Columns) g.Columns.Add(new C.DataGridTextColumn { Header = k.ColumnName, Binding = new W.Data.Binding("[" + k.ColumnName + "]"), IsReadOnly = k.Ordinal == 0 }); g.ItemsSource = data.DefaultView;
             data.ColumnChanged += (s, e) => { var key = e.Row[0] + ", " + e.Column.ColumnName; var v = Convert.ToString(e.ProposedValue); Commit(c, x => new Dictionary<string, object>((Dictionary<string, object>)x) { { "", 0 } }.Where(q => q.Key != "" && q.Key != key).Concat(new[] { new KeyValuePair<string, object>(key, v) }).ToDictionary(q => q.Key, q => q.Value)); }; return g; }

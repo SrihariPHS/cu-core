@@ -40,10 +40,15 @@ impl Eq for El {}
 impl Hash for El { fn hash<H: Hasher>(&self, h: &mut H) { self.id.hash(h) } }
 impl std::fmt::Debug for El { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{:?}", self.id) } }
 impl El {
-    fn of(e: IUIAutomationElement) -> El {
-        let id = unsafe { e.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() };
+    fn of(e: IUIAutomationElement) -> El { let kind = unsafe { e.CurrentControlType() }.unwrap_or_default(); El::new(e, kind) }
+    /// Some apps give the id of what is gone to something else soon after, so its kind belongs to it.
+    fn new(e: IUIAutomationElement, kind: UIA_CONTROLTYPE_ID) -> El {
+        let mut id = unsafe { e.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() };
+        id.push(kind.0);
         El { id: id.into(), e: Some(e) }
     }
+    /// The Win32 window its id names, which can be gone while the element still answers.
+    fn home(&self) -> Option<HWND> { if self.e.is_some() && self.id.len() > 2 && self.id[0] == 42 { Some(HWND(self.id[1] as isize as *mut _)) } else { None } }
     fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> { unsafe { self.e.as_ref()?.GetCurrentPatternAs(id).ok() } }
     /// The Win32 control behind it, if it is one of its own.
     fn hwnd(&self) -> Option<HWND> { match &self.e { None => self.plain(), Some(e) => unsafe { e.CurrentNativeWindowHandle().ok() }.filter(|h| !h.is_invalid()) } }
@@ -70,7 +75,7 @@ const DTM_GETSYSTEMTIME: u32 = 0x1001;
 const DTM_SETSYSTEMTIME: u32 = 0x1002;
 const TCM_GETCURSEL: u32 = 0x130b;
 const TCM_SETCURFOCUS: u32 = 0x1330;
-const ANSWER: u32 = 500; // milliseconds a window gets to answer a message
+const ANSWER: u32 = 3000; // milliseconds a window gets to answer a message: one that is only busy is not to be given up
 
 pub struct Windows {
     uia: IUIAutomation,
@@ -276,13 +281,25 @@ struct Watch { until: Option<Instant>, pid: u32, name: String, user: isize, know
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 /// While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or presses
-/// Alt. Only who made the last input may ask for it, so if need be this makes one that does nothing.
+/// Alt, and says no to whoever asks while it holds, also to the one who has it: so it is let go first, and taken again. Only who made
+/// the last input may have it, so if need be this makes one that does nothing.
 fn lock_front() -> bool {
+    let mut held = HELD.lock().unwrap();
     let lock = || unsafe { LockSetForegroundWindow(LSFW_LOCK) }.is_ok();
-    let ok = lock() || { unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) }; lock() };
-    if !ok && std::env::var_os("CU_TRACE").is_some() { eprintln!("the front could not be locked"); }
-    ok
+    let ok = lock() || { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; lock() } || { unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) }; lock() };
+    let name = wide("Local\\cu-front-is-locked");
+    // Another agent may have it: that is as good.
+    if !ok { return unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) }.map(|h| unsafe { let _ = CloseHandle(h); }).is_ok() || { if std::env::var_os("CU_TRACE").is_some() { eprintln!("the front could not be locked"); } false }; }
+    if held.is_none() { *held = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }.ok().map(|h| h.0 as isize); }
+    true
 }
+fn unlock_front() {
+    let mut held = HELD.lock().unwrap();
+    let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) };
+    if let Some(h) = held.take() { let _ = unsafe { CloseHandle(HANDLE(h as *mut _)) }; }
+}
+/// For as long as this agent holds the front: a sign that others can see.
+static HELD: Mutex<Option<isize>> = Mutex::new(None);
 
 /// Some apps bring themselves to the front when an agent's step opens a window. While armed, this gives the front back
 /// to the user within a few milliseconds, unless the user did it: a click, or a key with Alt, Ctrl or Windows.
@@ -296,7 +313,7 @@ impl Guard {
             loop {
                 {
                     let mut s = theirs.0.lock().unwrap();
-                    if !s.armed() || s.quit { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; }
+                    if !s.armed() || s.quit { unlock_front(); }
                     while !s.armed() && !s.quit { s = theirs.1.wait(s).unwrap(); }
                     if s.quit { return; }
                     if [VK_LBUTTON, VK_RBUTTON, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0) { acted = Instant::now(); }
@@ -308,7 +325,7 @@ impl Guard {
                         if std::env::var_os("CU_TRACE").is_some() { eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
-                            if Turn::take("front", 0).is_some() { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
+                            if Turn::take("front", 0).is_some() { unlock_front(); to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
                         } else { s.user = now.0 as isize; }
                     }
                 }
@@ -364,7 +381,10 @@ impl Drop for Awake { fn drop(&mut self) { if self.0.lock().unwrap().take().is_s
 fn covered(ours: HWND, at: Point) -> Option<String> {
     let hit = unsafe { GetAncestor(WindowFromPoint(POINT { x: at.x.round() as i32, y: at.y.round() as i32 }), GA_ROOT) };
     let pid = app_pid(hit);
-    if hit.is_invalid() || hit == ours || pid == app_pid(ours) { return None; }
+    let r = frame(ours);
+    // The mouse would stop at the edge of the screen and press what is there.
+    if hit.is_invalid() || hit != ours && pid != app_pid(ours) && !(at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h) { return Some("it is out of view: something else".into()); }
+    if hit == ours || pid == app_pid(ours) { return None; }
     let path = program(pid);
     Some(described(&path).unwrap_or_else(|| stem(&path))).filter(|n| !n.is_empty()).or(Some("another window".into()))
 }
@@ -391,11 +411,11 @@ fn to_front(h: HWND) -> bool {
 // ---- reading
 
 #[rustfmt::skip]
-const PROPERTIES: [UIA_PROPERTY_ID; 32] = [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+const PROPERTIES: [UIA_PROPERTY_ID; 34] = [UIA_RuntimeIdPropertyId, UIA_NamePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
     UIA_ClassNamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_IsPasswordPropertyId, UIA_FrameworkIdPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_BoundingRectanglePropertyId, UIA_AriaRolePropertyId,
     UIA_IsValuePatternAvailablePropertyId, UIA_ValueValuePropertyId, UIA_ValueIsReadOnlyPropertyId, UIA_IsTogglePatternAvailablePropertyId, UIA_ToggleToggleStatePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsRangeValuePatternAvailablePropertyId, UIA_RangeValueValuePropertyId, UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId,
-    UIA_IsTextPatternAvailablePropertyId, UIA_GridRowCountPropertyId, UIA_IsInvokePatternAvailablePropertyId, UIA_IsGridItemPatternAvailablePropertyId, UIA_GridItemColumnPropertyId];
+    UIA_IsTextPatternAvailablePropertyId, UIA_GridRowCountPropertyId, UIA_IsInvokePatternAvailablePropertyId, UIA_IsGridItemPatternAvailablePropertyId, UIA_GridItemColumnPropertyId, UIA_AriaPropertiesPropertyId, UIA_IsSelectionPatternAvailablePropertyId];
 
 /// An element with what it said when asked, and how to get to its children if they did not come along with it.
 struct Seen<'a>(IUIAutomationElement, Option<&'a Step>);
@@ -440,10 +460,12 @@ fn role(s: &Seen, web: bool) -> &'static str {
         _ => "Group",
     }
 }
-fn multiline(s: &Seen) -> bool { let h = HWND(s.int(UIA_NativeWindowHandlePropertyId) as isize as *mut _); !h.is_invalid() && style(h).0 & 4 != 0 }
+fn multiline(s: &Seen) -> bool { s.text(UIA_AriaPropertiesPropertyId).contains("multiline=true") || { let h = HWND(s.int(UIA_NativeWindowHandlePropertyId) as isize as *mut _); !h.is_invalid() && style(h).0 & 4 != 0 } }
 
 /// Asks for more than an app of 20,000 elements would have.
-struct Limit { left: usize, end: Instant, partial: bool }
+struct Limit { left: usize, end: Instant, partial: bool,
+    /// Names that UI Automation got wrong, and what they are.
+    names: HashMap<String, String> }
 
 #[allow(non_upper_case_globals)]
 impl Windows {
@@ -466,6 +488,11 @@ impl Windows {
                 let of = |t: UIA_CONTROLTYPE_ID| uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0));
                 let rows = uia.CreateOrCondition(&uia.CreateOrCondition(&of(UIA_ListItemControlTypeId)?, &of(UIA_DataItemControlTypeId)?)?, &of(UIA_TreeItemControlTypeId)?)?;
                 let hidden = uia.CreateAndCondition(&rows, &uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(true))?)?;
+                // Not in WPF, which makes only the rows it shows, nor the items of a list on a page, which are as much a part of it as
+                // all else below the fold.
+                let made = |by: &str| uia.CreatePropertyCondition(UIA_FrameworkIdPropertyId, &VARIANT::from(BSTR::from(by)));
+                let shown = uia.CreateOrCondition(&made("WPF")?, &uia.CreateAndCondition(&of(UIA_ListItemControlTypeId)?, &uia.CreateOrCondition(&made("Chrome")?, &made("Gecko")?)?)?)?;
+                let hidden = uia.CreateAndCondition(&hidden, &uia.CreateNotCondition(&shown)?)?;
                 r.SetTreeFilter(&uia.CreateAndCondition(&control, &uia.CreateNotCondition(&hidden)?)?)?;
                 Ok(r)
             };
@@ -494,31 +521,32 @@ impl Windows {
         Some(Ok(()))
     }
 
-    /// A drop-down of a page. Its list would open as a window of its own, which closes when it is not in front; closed and with the
-    /// keyboard, it takes the option whose name is typed. False if it did not.
+    /// A drop-down of a page says what it offers only while its list is open, and that closes at once if the page does not have the
+    /// keyboard. False if there is no list to be had.
     fn choose_on_page(&mut self, w: &Window<El>, el: &El, x: &IUIAutomationElement, q: &str) -> Res<bool> {
         let Some(value) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return Ok(false) };
         let reads = || unsafe { value.CurrentValue() }.map(|v| v.to_string().trim().to_lowercase()).unwrap_or_default();
         let wait = |ms: u64, ok: &dyn Fn() -> bool| { let end = Instant::now() + Duration::from_millis(ms); loop { if ok() { return true; } if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(15)); } };
+        // Pressed once more, the option that is chosen would be taken back.
+        if reads() == q { return Ok(true); }
+        self.keyboard(window_of(w.key), el);
+        let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
+        let open = || list.as_ref().is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s == ExpandCollapseState_Expanded));
+        let shut = || if let Some(p) = list.as_ref().filter(|_| open()) { let _ = unsafe { p.Collapse() }; };
+        if let Some(p) = list.as_ref().filter(|_| !open()) { let _ = unsafe { p.Expand() }; }
+        wait(1500, &|| !self.options(x).is_empty());
         let all = self.options(x);
+        if all.is_empty() { shut(); return Ok(false); }
         let names: Vec<String> = all.iter().map(|(_, n)| n.trim().to_lowercase()).collect();
-        let at = names.iter().position(|n| n == q).or_else(|| names.iter().position(|n| n.contains(q)));
-        if at.is_none() && !all.is_empty() { return Err(format!("no option \"{q}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))); }
+        let Some(at) = names.iter().position(|n| n == q).or_else(|| names.iter().position(|n| n.contains(q))) else { shut(); return Err(format!("no option \"{q}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))) };
         // Drawn anew: it was taken. The caller looks at what stands there now.
-        let gone = || unsafe { x.CurrentControlType() }.is_err();
-        let took = || gone() || { let now = reads(); match at { Some(i) => now == names[i], None => !now.is_empty() && now.contains(q) } };
-        if took() { return Ok(true); }
-        if let Some(i) = at { if act_on(&all[i].0) && wait(1500, &took) { return Ok(true); } }
-        // Without the keyboard, what is typed would land in another field.
-        if !self.keyboard(window_of(w.key), el) { return Ok(false); }
-        self.type_text(w, at.map_or(q, |i| names[i].as_str()))?;
-        if wait(600, &took) { return Ok(true); }
-        // Another option begins the same way: go on from there one by one.
-        if let (Some(i), Some(now)) = (at, names.iter().position(|n| *n == reads())) {
-            for _ in 0..i.abs_diff(now) { self.key(w, if i > now { "down" } else { "up" }, Mods::default())?; }
-            if wait(400, &took) { return Ok(true); }
-        }
-        Ok(false)
+        let took = || unsafe { x.CurrentControlType() }.is_err() || reads() == names[at];
+        let done = took() || act_on(&all[at].0) && wait(1500, &took);
+        shut();
+        if done || !self.keyboard(window_of(w.key), el) { return Ok(done); }
+        // One by one, as with the arrow keys.
+        if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
+        Ok(wait(600, &took))
     }
 
     fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
@@ -529,10 +557,13 @@ impl Windows {
         let kind = s.kind();
         if !top && matches!(kind, UIA_ScrollBarControlTypeId | UIA_SeparatorControlTypeId | UIA_ThumbControlTypeId | UIA_TitleBarControlTypeId | UIA_ToolTipControlTypeId) { return None; }
         // On a web page things below the fold count too: scrolling to them is automatic.
-        if !top && !web && !minimized && s.yes(UIA_IsOffscreenPropertyId) { return None; }
+        if !top && !web && !minimized && s.yes(UIA_IsOffscreenPropertyId) {
+            // WPF says so of what is only scrolled out of view, too.
+            let r = if s.text(UIA_FrameworkIdPropertyId) == "WPF" { unsafe { s.0.CachedBoundingRectangle() }.unwrap_or_default() } else { RECT::default() };
+            if r.right <= r.left || r.bottom <= r.top { return None; }
+        }
         let role = if top { "Window" } else { role(s, false) };
-        let id: Vec<i32> = unsafe { s.0.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() };
-        let mut n = Node::new(El { id: id.into(), e: Some(s.0.clone()) }, role);
+        let mut n = Node::new(El::new(s.0.clone(), kind), role);
         n.label = s.text(UIA_NamePropertyId);
         if n.label.is_empty() && !top { n.label = s.text(UIA_HelpTextPropertyId); }
         n.enabled = s.yes(UIA_IsEnabledPropertyId);
@@ -560,7 +591,6 @@ impl Windows {
             let (v, lo, hi) = (s.num(UIA_RangeValueValuePropertyId), s.num(UIA_RangeValueMinimumPropertyId), s.num(UIA_RangeValueMaximumPropertyId));
             n.value = format!("{}", (v * 1000.0).round() / 1000.0);
             if role != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); }
-            if own != 0 && role == "Slider" { if let Some((v, lo, hi)) = n.el.trackbar().and_then(track) { n.value = v.to_string(); n.range = Some((lo, hi)); } }
         } else if matches!(role, "TextField" | "TextArea" | "PopUpButton" | "Text" | "Stepper") || (role == "Row" && n.label.is_empty()) {
             n.value = s.text(UIA_ValueValuePropertyId);
             if role == "TextArea" && n.value.is_empty() || role == "Text" && n.label.is_empty() { if let Some(t) = n.el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId) { n.value = whole(&t, 2000).unwrap_or_default(); } }
@@ -568,19 +598,30 @@ impl Windows {
             if n.value == n.label { n.value.clear(); }
             n.value = n.value.replace("\r\n", "\n").replace('\r', "\n");
         }
+        if own != 0 && role == "Slider" { if let Some((v, lo, hi)) = n.el.trackbar().and_then(track) { n.value = v.to_string(); n.range = Some((lo, hi)); } }
+        if role == "PopUpButton" && n.value.is_empty() && s.yes(UIA_IsSelectionPatternAvailablePropertyId) { n.value = chosen(&n.el).unwrap_or_default(); }
+        // In a rich box the end of the last line counts as text, and is none.
+        if own != 0 && n.value.ends_with('\n') && kind_of.to_lowercase().contains("richedit") { n.value.pop(); }
+        // An "&" in a name marks the key for it, unless a space comes after it: then it was meant as one, and is lost to UI Automation.
+        if own != 0 && (n.label.contains("  ") || n.label.ends_with(' ')) {
+            let whole = said(HWND(own as *mut _));
+            if whole.replace('&', "") == n.label { let real = plain_name(&whole); limit.names.insert(std::mem::replace(&mut n.label, real.clone()), real); }
+        }
         if role == "Table" || role == "List" { n.total_rows = s.int(UIA_GridRowCountPropertyId).max(0) as usize; }
         // A box with buttons for more and less beside it calls itself a drop-down, and offers nothing: it is a box to write in.
         if role == "PopUpButton" && !s.yes(UIA_IsExpandCollapsePatternAvailablePropertyId) && !kind_of.to_lowercase().contains("combobox") {
             if let Some(b) = s.children().iter().find(|c| c.kind() == UIA_EditControlTypeId).and_then(|c| self.node(c, web, false, minimized, focus, typed, limit)) { return Some(Node { label: if n.label.is_empty() { b.label.clone() } else { n.label }, ..b }); }
         }
         // What a closed drop-down could offer is not on the screen, and a text field has nothing inside.
-        if matches!(role, "TextField" | "Stepper") || (matches!(role, "PopUpButton" | "MenuItem") && n.expanded != Some(true)) { return Some(n); }
+        if matches!(role, "TextField" | "Stepper" | "Slider") || role == "PopUpButton" && n.expanded != Some(true) || role == "MenuItem" && n.expanded == Some(false) { return Some(n); }
         if role == "TextArea" { return Some(n); }
         let web = web || role == "WebArea";
         let mut inside = s.children();
         // Rows out of view were left out. Of a small table on a page they are wanted, as everything below the fold is.
-        let whole = if web && role == "Table" && (1..=60).contains(&n.total_rows) && inside.len() < n.total_rows { self.all.as_ref().and_then(|r| unsafe { s.0.BuildUpdatedCache(r) }.ok()) } else { None };
+        let whole = if web && role == "Table" && (1..=60).contains(&n.total_rows) && inside.iter().filter(|c| c.kind() == UIA_DataItemControlTypeId).count() < n.total_rows { self.all.as_ref().and_then(|r| unsafe { s.0.BuildUpdatedCache(r) }.ok()) } else { None };
         if let Some(t) = whole { inside = Seen(t, None).children(); }
+        // What stood in the rows that were left out says nothing without them.
+        else if web && role == "Table" { inside.retain(|c| !c.yes(UIA_IsOffscreenPropertyId)); }
         for c in inside {
             // The heading of a row says nothing that its first cell does not.
             if role == "Row" && c.kind() == UIA_HeaderItemControlTypeId && c.text(UIA_NamePropertyId).trim().is_empty() { continue; }
@@ -591,7 +632,7 @@ impl Windows {
                 if !kids.is_empty() && kids.iter().all(head) { n.columns = kids.iter().map(|k| k.text(UIA_NamePropertyId).trim().to_string()).collect(); continue; }
                 let cells: Vec<_> = kids.iter().filter(|k| !head(k)).collect();
                 if !cells.is_empty() && cells.iter().all(|k| k.kind() == UIA_DataItemControlTypeId) {
-                    let el = |s: &Seen| El { id: unsafe { s.0.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() }.into(), e: Some(s.0.clone()) };
+                    let el = |s: &Seen| El::new(s.0.clone(), s.kind());
                     let mut row = Node::new(el(&c), "Row");
                     row.children = cells.iter().map(|k| { let mut x = Node::new(el(k), "Cell"); x.label = k.text(UIA_ValueValuePropertyId); x }).collect();
                     n.children.push(row);
@@ -601,6 +642,7 @@ impl Windows {
             if c.kind() == UIA_HeaderControlTypeId && matches!(role, "Table" | "List") { n.columns = c.children().iter().map(|h| h.text(UIA_NamePropertyId)).collect(); continue; }
             if let Some(mut k) = self.node(&c, web, false, minimized, focus, typed, limit) {
                 // Cells of a table say their content as text or as value.
+                if k.role == "Cell" && c.kind() == UIA_CustomControlTypeId && c.yes(UIA_IsValuePatternAvailablePropertyId) { k.label = c.text(UIA_ValueValuePropertyId); }
                 if role == "Row" && matches!(k.role, "Text" | "TextField" | "Group") && k.children.is_empty() { if k.label.is_empty() || (!k.value.is_empty() && k.role == "TextField") { k.label = std::mem::take(&mut k.value); } k.role = "Cell"; }
                 // An empty cell is not mentioned: it is missed by the number of the next one.
                 if web && role == "Row" && k.role == "Cell" { while n.children.len() < c.int(UIA_GridItemColumnPropertyId).clamp(0, 200) as usize { n.children.push(Node::new(k.el.clone(), "Cell")); } }
@@ -749,6 +791,7 @@ impl Windows {
     /// The same for what is drawn by its app or on a page: it takes the keyboard within a window that stays behind.
     fn keyboard(&self, top: HWND, el: &El) -> bool {
         let Some(x) = &el.e else { return false };
+        let top = unsafe { GetAncestor(top, GA_ROOT) };
         let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
         if has() && mine() { return true; }
@@ -935,6 +978,16 @@ fn local_date(text: &str) -> Option<(u32, u32, u32)> {
     Some((get('y')?, get('M')?, get('d')?)).filter(|d| (1..=12).contains(&d.1) && (1..=31).contains(&d.2))
 }
 
+/// What a standard control shows of its text: "&Save" is Save with a line under the S, "&&" is one "&".
+fn plain_name(s: &str) -> String {
+    let mut out = String::new();
+    let mut all = s.chars().peekable();
+    while let Some(c) = all.next() { if c != '&' || matches!(all.peek(), None | Some(' ')) { out.push(c); } else if all.peek() == Some(&'&') { out.push('&'); all.next(); } }
+    out
+}
+/// What is chosen in a drop-down that says it no other way.
+fn chosen(el: &El) -> Option<String> { unsafe { el.pattern::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId)?.GetCurrentSelection().ok()?.GetElement(0).ok()?.CurrentName().ok().map(|n| n.to_string()) } }
+
 /// A standard text box: takes text messages.
 fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
 
@@ -1001,8 +1054,11 @@ impl Platform for Windows {
         let read = |x: &Self| -> Option<(Node<El>, bool)> {
             let request = if options.search.is_some() { &x.all } else { &x.view };
             let s = match request.as_ref().and_then(|r| unsafe { top.BuildUpdatedCache(r) }.ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
-            let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false };
-            let n = x.node(&s, false, true, unsafe { IsIconic(h).as_bool() }, gui(h).hwndFocus, x.focus.get(&pid), &mut limit)?;
+            let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false, names: HashMap::new() };
+            let mut n = x.node(&s, false, true, unsafe { IsIconic(h).as_bool() }, gui(h).hwndFocus, x.focus.get(&pid), &mut limit)?;
+            // A box is called what the words beside it say.
+            fn rename(n: &mut Node<El>, names: &HashMap<String, String>) { if let Some(real) = names.get(&n.label) { n.label = real.clone(); } for c in &mut n.children { rename(c, names); } }
+            if !limit.names.is_empty() { rename(&mut n, &limit.names); }
             Some((n, limit.partial))
         };
         let Some((mut root, mut partial)) = read(self) else { return Ok(bare(true)) };
@@ -1021,7 +1077,7 @@ impl Platform for Windows {
         Ok(Tree { root, busy: false, partial })
     }
 
-    fn alive(&mut self, el: &El) -> bool { match &el.e { None => el.plain().is_some_and(|h| unsafe { IsWindow(Some(h)).as_bool() }), Some(x) => unsafe { x.CurrentControlType().is_ok() } } }
+    fn alive(&mut self, el: &El) -> bool { match &el.e { None => el.plain().is_some_and(|h| unsafe { IsWindow(Some(h)).as_bool() }), Some(x) => el.home().is_none_or(|h| unsafe { IsWindow(Some(h)).as_bool() }) && unsafe { x.CurrentControlType().is_ok() } } }
 
     fn rect(&mut self, el: &El) -> Option<Rect> {
         let Some(x) = &el.e else { return el.plain().map(frame) };
@@ -1044,7 +1100,10 @@ impl Platform for Windows {
             if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
                 if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
                 if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?; return Ok(true); }
+                return Err("it did not take the keyboard while its window is behind, so it could not be pressed: use foreground".into());
             }
+            // The list of a drop-down closes at once if the page does not have the keyboard.
+            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { self.keyboard(top, el); } }
             if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return Ok(true), Some(false) => return Err("it is disabled".into()), None => {} } }
             if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return Ok(true); } }
             if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
@@ -1084,6 +1143,10 @@ impl Platform for Windows {
     }
 
     fn expand(&mut self, el: &El, open: bool) -> bool {
+        // A standard tree does not tell its app of a branch that was opened in any other way than by mouse or keyboard.
+        if let Some(h) = self.holder(el).filter(|h| x_kind(el) == UIA_TreeItemControlTypeId && class(*h).to_lowercase().contains("systreeview32")) {
+            return el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select() }.is_ok()) && send(h, WM_KEYDOWN, if open { VK_ADD } else { VK_SUBTRACT }.0 as usize, 1).is_some();
+        }
         el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { if open { p.Expand() } else { p.Collapse() } }.is_ok())
     }
 
@@ -1107,8 +1170,16 @@ impl Platform for Windows {
         let top = window_of(w.key);
         // A box with a window of its own is left for the next thing that takes the keyboard.
         if let Some(h) = el.hwnd().filter(|h| *h != top && edits(*h)) {
-            let next = unsafe { GetNextDlgTabItem(top, Some(h), false) }.ok().filter(|n| *n != h);
-            return gui(top).hwndFocus == h && next.is_some_and(|n| self.give_keys(top, n));
+            if gui(top).hwndFocus != h { return false; }
+            // What the box is a part of gives the keyboard back to it.
+            let mut n = h;
+            for _ in 0..60 {
+                let Ok(next) = (unsafe { GetNextDlgTabItem(top, Some(n), false) }) else { return false };
+                if next == h || next == n { return false; }
+                n = next;
+                if !unsafe { IsChild(n, h) }.as_bool() && { self.give_keys(top, n); gui(top).hwndFocus != h } { return true; }
+            }
+            return false;
         }
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let Some(x) = el.e.clone().filter(|x| has(x)) else { return false };
@@ -1188,7 +1259,11 @@ impl Platform for Windows {
                 let Some(h) = el.plain() else { return String::new() };
                 return if style(h).0 & WS_CHILD.0 != 0 { clean(said(h)) } else { self.element(h).map(|x| self.text(&x)).unwrap_or_default() };
             };
-            if let Some(p) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) { if let Ok(v) = p.CurrentValue() { if !v.is_empty() { return clean(v.to_string()); } } }
+            if let Some(h) = el.hwnd().filter(|h| class(*h).to_lowercase().contains("richedit")) { return clean(said(h)); }
+            let kind = x_kind(el);
+            // An empty box on a page gives its name for its text, if one asks further.
+            if let Some(p) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) { if let Ok(v) = p.CurrentValue() { if !v.is_empty() || kind == UIA_EditControlTypeId && on_page(el) { return clean(v.to_string()); } } }
+            if kind == UIA_ComboBoxControlTypeId { if let Some(v) = chosen(el) { return v; } }
             if let Some(t) = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, -1)) { return clean(t); }
             // A container: the text of everything in it.
             let mut out: Vec<String> = vec![];
@@ -1330,14 +1405,14 @@ impl Platform for Windows {
             // It tells its window only of what the keyboard does to it, so the last step to the date is a key: there and back. In
             // the days of a month that is not always the way back, but it is in another part of the date.
             self.give_keys(window_of(w.key), h);
+            let press = |h: HWND, k: VIRTUAL_KEY| send(h, WM_KEYDOWN, k.0 as usize, 1 | 1 << 24).is_some() && send(h, WM_KEYUP, k.0 as usize, 1 | 1 << 24 | 3 << 30).is_some();
             for _ in 0..4 {
-                for (there, back) in [("up", "down"), ("down", "up")] {
+                for (there, back) in [(VK_UP, VK_DOWN), (VK_DOWN, VK_UP)] {
                     if !pick_date(h, &want) { return Some(false); }
-                    if self.key(w, there, Mods::default()).is_err() || self.key(w, back, Mods::default()).is_err() { return Some(false); }
-                    send(h, WM_NULL, 0, 0);
+                    if !press(h, there) || !press(h, back) { return Some(false); }
                     if picked_date(h).is_some_and(|t| same(&t)) { return Some(true); }
                 }
-                let _ = self.key(w, "right", Mods::default());
+                press(h, VK_RIGHT);
             }
             return Some(false);
         }
@@ -1448,16 +1523,17 @@ impl Platform for Windows {
             return Ok(());
         }
         if !self.focus.contains_key(&app_pid(h)) && !self.someone_listens(h) { return Err("no field in this window has the caret, so nothing was typed: click the one you mean first".into()); }
-        let to = self.keys_go_to(h);
+        let mut to = self.keys_go_to(h);
         for c in text.chars() {
-            match c { '\n' => self.key(w, "return", Mods::default())?, '\t' => self.key(w, "tab", Mods::default())?, c => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { post(to, WM_CHAR, *u as usize, 1)?; } } }
+            // The letters after such a key would overtake what Windows makes of it, so it has to be over first.
+            match c { '\n' | '\t' => { self.key(w, if c == '\n' { "return" } else { "tab" }, Mods::default())?; for _ in 0..4 { send(to, WM_NULL, 0, 0); } settle(thread(to).1, 300); to = self.keys_go_to(h); }, c => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { post(to, WM_CHAR, *u as usize, 1)?; } } }
         }
         Ok(())
     }
 
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).map(key_of) }
-    fn bring_to_front(&mut self, key: u64) -> bool { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; self.guard.stand_down(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
+    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); unlock_front(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool {
         let (p, s) = (at.unwrap_or_default(), size.unwrap_or_default());
