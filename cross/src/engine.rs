@@ -809,9 +809,14 @@ impl<P: Platform> Engine<P> {
                     if let Target::El(e) = t { at = Some(e); }
                 }
                 if into.is_none() { at = self.caret_back(act); }
-                self.all = false;
+                let all = std::mem::take(&mut self.all);
                 let was = at.as_ref().map(|e| (e.clone(), self.p.text(e)));
                 self.type_in(act, s, at, into.is_some())?;
+                // Drawn anew between the choice of all of it and the first letter: then the old text is still there, beside the new.
+                if let (true, Some((e, old))) = (all && !s.is_empty(), &was) { if let Some(e) = self.now(act, e) {
+                    let now = self.p.text(&e);
+                    if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
+                } }
                 if let Some((e, old)) = was.filter(|x| self.p.alive(&x.0)) {
                     let now = self.p.text(&e);
                     if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
@@ -852,6 +857,8 @@ impl<P: Platform> Engine<P> {
                 // What is typed next belongs in this text, and only a box that has the caret can be left, which is when many apps take note.
                 let w = self.enter(act)?;
                 if !self.p.focus(&w, &e) && is_text(self.role(act, &e)) { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
+                let now = self.p.text(&e);
+                if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
                 self.filled = Some((e, true));
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }

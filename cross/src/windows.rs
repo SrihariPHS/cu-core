@@ -1736,7 +1736,7 @@ impl Platform for Windows {
         let ok = to_front(window_of(key));
         self.front = ok.then_some(key as isize);
         // An app that is only now done with what it was told in front may put itself there once more.
-        if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); }
+        if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
         ok
     }
     fn belongs(&mut self, key: u64, app: &AppInfo) -> bool { app_pid(window_of(key)) == app.pid }
