@@ -83,9 +83,13 @@ try:
     o = act({"click": "Drop it"}); check(o[1] and "fits" in o[0] and log().get("used") == "u3950", "one name for many buttons is asked about, in view or not", o)
     o = act({"wait_gone": "Use item 200", "timeout": 1}); check(o[1] and "is still" in o[0], "out of view is not gone", o)
     o = tool("state", app=str(page.pid), find="Item 1250"); check("Use item 1250" in o[0], f"find looks through all of it ({o[2]:.0f} ms)", o)
+    o = tool("state", app=str(page.pid), find="Water"); check(re.search(r'e\d+ TextField\[r2,c4\] "Water, March"', o[0]), "a row found out of view keeps its last box and column", o)
     # Another program (a window manager, another agent's tool) switches the page's accessibility off again.
     if switch_off(page.pid):
-        time.sleep(4); o = tool("state", app=str(page.pid)); check("Order form" in o[0], f"the page is found again after another program hid it ({o[2]:.0f} ms)", o[0][:300])
+        time.sleep(4); o = tool("state", app=str(page.pid)); check(not o[1] and "Hint far down" in o[0], f"the page is found again after another program hid it ({o[2]:.0f} ms)", o[0][:300])
+        o = tool("state", app=str(page.pid), find="Order form"); check(not o[1] and "Order form" in o[0], "and the heading out of view can be found again", o)
+        switch_off(page.pid)
+        o = act({"wait_gone": "Order form", "timeout": 1}); check(o[1] and ("cannot be read" in o[0] or "is still" in o[0]), "a page that cannot be read has not gone away", o)
 finally:
     page.terminate(); server.terminate(); page.wait(10); time.sleep(0.5); shutil.rmtree(D, ignore_errors=True)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)

@@ -58,7 +58,7 @@ func state(_ args: [String: Any]) throws -> Reply {
         }
     }
     if options.frames, place == nil { lines.append("# no places: this window has no picture they could be in" + (windowInfo(pid)?.parked == true ? " (Stage Manager has parked it as a thumbnail); act [{\"focus\":true}] brings it back" : "")) }
-    if find.isEmpty, snap.elementCount >= 3, !snap.entries.contains(where: { $0.text == unseenPage }), let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, hasDrawing(pid, snap) {
+    if find.isEmpty, snap.elementCount >= 3, !snap.unreadablePage, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, hasDrawing(pid, snap) {
         // Not where: a model that has seen no picture yet takes such numbers for a place to click.
         lines.append("# part of this window has no elements (a canvas or picture?): a screenshot shows it; words in it can be clicked by name")
     }

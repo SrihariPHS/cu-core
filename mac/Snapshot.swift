@@ -53,7 +53,9 @@ final class Snapshot {
     var short = false            // a search ran out of time before it had seen every row
     var loading = false        // a page still loading
     var long = false           // a long page: what is out of view was not read, but for what was looked for
-    var cut = false            // more things side by side than are read
+    var cut = false            // more siblings or search results than are read
+    var unreadablePage = false
+    var searchCut: Bool { hasPage && (cut || partial) }
     var narrowed = false       // read while searching: a table's rows are the hits, not what is in view, and a long page has the hits too
     var takenAt: CFTimeInterval = 0
     var focusedWindow: AXUIElement?
@@ -214,7 +216,7 @@ private final class Node {
         case "WebArea": loading = (attr(element, "AXLoaded") as? Bool) == false
         default: break
         }
-        if let page, table == nil {
+        if let page, table == nil, role != "Row" {
             let part = page.part(of: kids, in: role)
             if role == "WebArea", part.kept.isEmpty { self.page = nil } else { (kids, gaps) = part }
         }
@@ -227,8 +229,8 @@ private final class Node {
         if role != "Row" { for c in children { c.page = page } }
     }
     /// Read this page by what is in view and what is looked for.
-    func shorten(_ options: ReadOptions) {
-        guard let p = Page(element, words: options.words + (options.search.map { [$0] } ?? []), also: options.also, controls: options.controls) else { return }
+    func shorten(_ options: ReadOptions, _ time: PageTime) {
+        guard let p = Page(element, words: options.words + (options.search.map { [$0] } ?? []), also: options.also, controls: options.controls, time: time), !time.expired else { return }
         page = p
         let part = p.part(of: attrList(element, kAXChildrenAttribute), in: role)
         gaps = part.gaps
@@ -346,8 +348,8 @@ struct UncheckedBuffer<T>: @unchecked Sendable { let base: UnsafeMutableBufferPo
 
 /// Load a whole tree, one level at a time, several elements at once: the app answers queued requests in one go,
 /// which is about 2.5 times faster than asking one by one. False if time ran out first.
-private func fetch(_ root: Node, _ pid: pid_t, _ options: ReadOptions, _ until: CFTimeInterval) -> Bool {
-    var deadline = until
+private func fetch(_ root: Node, _ pid: pid_t, _ options: ReadOptions, _ until: CFTimeInterval, _ time: PageTime) -> Bool {
+    var deadline = until + time.used
     var level = [root], seen = 0, depth = 0
     while !level.isEmpty, depth < 60 {
         if level.count == 1 { level[0].load(options) } else {
@@ -360,8 +362,15 @@ private func fetch(_ root: Node, _ pid: pid_t, _ options: ReadOptions, _ until: 
                 }
             }
         }
-        let asked = CACurrentMediaTime()
-        for page in level where page.role == "WebArea" && page.page == nil && (memory(pid).longPages.contains(ElementKey(page.element)) ? canSearch(page.element) : isLong(page.element)) { page.shorten(options); deadline += CACurrentMediaTime() - asked }
+        for page in level where page.role == "WebArea" && page.page == nil {
+            guard CACurrentMediaTime() < deadline else { return false }
+            time.search {
+                let known = memory(pid).longPages.contains(ElementKey(page.element))
+                if known ? canSearch(page.element, time) : isLong(page.element, time) { page.shorten(options, time) }
+            }
+            if time.done { return false }
+            deadline = until + time.used
+        }
         seen += level.count
         if CACurrentMediaTime() > deadline || seen > 6000 || Session.current.isCancelled { return false }
         level = level.flatMap(\.children)
@@ -423,13 +432,16 @@ func outOfSight(_ pid: pid_t) -> Bool {
 /// its windows are. Only while Stage Manager has all of them parked: anywhere else the user could see them go and come.
 private func wakePage(_ pid: pid_t) {
     let app = appElement(pid), windows = appWindows(pid).filter { $0.bounds.height > 40 }, turn = appTurn(pid), session = Session.current
-    guard !isFront(pid), !windows.isEmpty, windows.allSatisfy(\.parked), !attrBool(app, kAXHiddenAttribute), turn.take(session, within: 0) else { return }
+    guard !isFront(pid), !windows.isEmpty, windows.allSatisfy(\.parked), turn.take(session, within: 0) else { return }
     defer { turn.give(session) }
+    guard (attr(app, kAXHiddenAttribute) as? Bool) == false else { return }
     _ = setAttr(app, kAXHiddenAttribute, kCFBooleanTrue)
     Thread.sleep(forTimeInterval: 0.05)  // done in one go it does not notice
     // Whatever it said to the first, it must not stay hidden.
     let stop = CACurrentMediaTime() + 3
-    repeat { _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse); if !attrBool(app, kAXHiddenAttribute) { return }; Thread.sleep(forTimeInterval: 0.05) } while CACurrentMediaTime() < stop
+    repeat { _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse); if (attr(app, kAXHiddenAttribute) as? Bool) == false { return }; Thread.sleep(forTimeInterval: 0.05) } while CACurrentMediaTime() < stop
+    _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse)
+    if tracing { fputs("   could not confirm that app \(pid) was unhidden after 3 s; asked once more\n", stderr) }
 }
 
 let unseenPage = "# window note: the page in this window cannot be read yet: the browser has not shown it since it was asked to describe its pages. act with foreground:true and steps [{\"wait\":500}] shows it once and gives the front back"
@@ -439,6 +451,7 @@ let unseenPage = "# window note: the page in this window cannot be read yet: the
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
     let snap = pageSnapshot(pid, options)
     guard !snap.hasPage, !snap.unanswered, isChromium(pid), sharedLock.withLock({ webSwitch[pid] != nil }), !isFront(pid), mayHavePage(snap) else { return snap }
+    snap.unreadablePage = true
     snap.entries.append(Entry(id: nil, text: unseenPage))
     return snap
 }
@@ -499,6 +512,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     AXUIElementSetMessagingTimeout(app, 0.5)
     snap.takenAt = CACurrentMediaTime()
     snap.narrowed = options.search != nil
+    let time = PageTime()
     var deadline = snap.takenAt + options.budget
     // An app that is stuck would let every question below run into its time limit. What was on screen before still counts.
     var list: CFTypeRef?
@@ -555,7 +569,14 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if role == "WebArea" { snap.hasPage = true }
         if role == "WebArea", !node.children.isEmpty { if !snap.hasWebContent { sharedLock.withLock { pageSeen[pid] = node.element } }; snap.hasWebContent = true }
         if role == "WebArea", node.page != nil, !snap.long { snap.long = true; note("# a long page: only what is in view is listed; state with find searches all of it, and steps find things by name anywhere on it") }
-        if role == "WebArea" { for m in node.page?.many ?? [] where snap.long && node.page !== noted { note("# window note: \"\(clip(m.words, 40))\" is in \(m.count >= 5000 ? "5000 or more" : "\(m.count)") places on this page, and 200 of them are listed") }; noted = node.page }
+        if role == "WebArea", let page = node.page, page !== noted {
+            if page.missedControls { snap.cut = true }
+            for words in page.many {
+                snap.cut = true
+                note("# window note: only some matches for \"\(clip(words, 40))\" were read; the search stops at 200 matches or hints and checks at most 20000 fields")
+            }
+            noted = page
+        }
 
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
@@ -650,6 +671,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 headings = attrList(top, kAXChildrenAttribute).prefix(60).map { words($0, 3) }
             }
             for (i, r) in rows.enumerated() {
+                if r.more > 0 { snap.cut = true; note("# window note: only the first 1000 cells of this row are listed") }
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), columns: table.columns, place: options.frames ? frame(r.element) : nil))
@@ -706,15 +728,21 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func pagesIn(_ n: Node) -> [Node] { n.role == "WebArea" ? [n] : n.children.flatMap(pagesIn) }
     func cut(_ n: Node) -> Bool { n.more > 0 || n.children.contains(where: cut) }
     func walk(_ element: AXUIElement) {
-        var root = Node(element), whole = fetch(root, pid, options, deadline)
+        var root = Node(element), whole = fetch(root, pid, options, deadline, time)
         // Too much for the time there is, or for one list: then as a long page, and from now on.
-        let pages = whole && !cut(root) ? [] : pagesIn(root).filter { $0.page == nil && !mem.longPages.contains(ElementKey($0.element)) && canSearch($0.element) }
-        if !pages.isEmpty {
-            pages.forEach { mem.longPages.insert(ElementKey($0.element)) }
-            root = Node(element); deadline = CACurrentMediaTime() + options.budget
-            whole = fetch(root, pid, options, deadline)
+        var pages: [Node] = []
+        if !whole || cut(root) {
+            for p in pagesIn(root) where p.page == nil && !mem.longPages.contains(ElementKey(p.element)) {
+                time.search { if canSearch(p.element, time) { pages.append(p) } }
+                if time.done { whole = false; break }
+            }
         }
-        if !whole { snap.partial = true; if CACurrentMediaTime() > deadline { snap.unanswered = true } }
+        if !pages.isEmpty, !time.done {
+            pages.forEach { mem.longPages.insert(ElementKey($0.element)) }
+            root = Node(element); deadline = CACurrentMediaTime() + options.budget - time.used
+            whole = fetch(root, pid, options, deadline, time)
+        }
+        if !whole { snap.partial = true; if time.done || CACurrentMediaTime() > deadline + time.used { snap.unanswered = true } }
         if root.values.isEmpty { snap.unanswered = true }
         show(root)
     }

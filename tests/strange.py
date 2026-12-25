@@ -110,6 +110,7 @@ def web():
         # This page saves a box when it is left, and nothing here leaves it.
         step("a box in a table of the page, known by row and column, and saved", "bill", "2=31", {"set": "Water, February", "value": "31"})
         step("and one that is typed into", "bill", "3=44", {"set": "Water, March", "value": ""}, {"type": "44", "into": "Water, March"})
+        step("a row with a button in the middle", "parcel", "opened", {"double_click": "Parcel"})
         step("a branch of a tree is opened by a click", "branch", True, {"click": "Metals"})
         step("and what is in it is clicked", "leaf", "Copper", {"click": "Copper"})
         step("a button the page draws anew at every press", "candles", 3, *[{"click": "Add a candle"}] * 3)

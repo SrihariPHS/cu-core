@@ -420,13 +420,13 @@ final class Act {
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
-            let entries = read(ReadOptions(words: wordsFor(name))).entries
+            let snap = read(ReadOptions(words: wordsFor(name))), entries = snap.entries
             if let one = cell(name, in: entries) { return one }
             // While the step before is still at work, what is called so in part may be there before what is called so in full.
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
             // {click:"Size"}, {click:"No"}: the menu that has it may be on its way, and "Notes" was there all along.
             let early = afterPress && (setting || fromPopup) && CACurrentMediaTime() - began < 1.2
-            switch Act.match(name, in: entries, setting: setting, whole: !quiet, folds: folding) {
+            switch Act.match(name, in: entries, setting: setting, whole: !quiet || snap.searchCut, folds: folding) {
             case .one(let hit):
                 let inPart = hit.label.lowercased() != name.lowercased() && Act.part(name.lowercased(), of: hit.label.lowercased()) != .none
                 // {click:"Add Pearl"}, {set:"Pearl"}: the box "Pearl of mine" was there all along, and the one that is meant may take its time.
@@ -439,6 +439,7 @@ final class Act {
                 throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all), .several)
             case .none: break
             }
+            if snap.searchCut { throw CUError("\"\(name)\" was not found in full before the page search stopped; use a more specific name or an id", .unfound) }
             // Nothing is on its way, and a table goes on out of view: no need to wait for what is most likely in there.
             // After another step only once the app has been quiet for a while, or it would be looked for in what is just going away.
             if settled || !looked && CACurrentMediaTime() - began > 0.7 && lastChange(pid) < CACurrentMediaTime() - 0.4 { settled = false; looked = true; if let row = farRow(name) ?? farCell(name) { return row } }
@@ -456,7 +457,8 @@ final class Act {
             }
         } catch { hint = " (\(error))" }
         let most = max(1, min(10, deadline - CACurrentMediaTime() - 3))
-        switch Act.match(name, in: read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2)).entries, setting: setting, folds: folding) {
+        let last = read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2))
+        switch Act.match(name, in: last.entries, setting: setting, whole: last.searchCut, folds: folding) {
         case .one(let hit): if let t = hit.target { return t }
         case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all), .several)
         case .none: break
@@ -523,7 +525,7 @@ final class Act {
 
     /// A clickable screen point for a target, scrolled into view first.
     /// `pointer`: for the real pointer, which presses whatever window is on top there.
-    private func point(_ target: Target, pointer: Bool = false) throws -> CGPoint {
+    private func point(_ target: Target, pointer: Bool = false, click: Bool = false) throws -> CGPoint {
         switch target {
         case .point(let p): return p
         case .element(let e):
@@ -545,10 +547,52 @@ final class Act {
             }
             guard let f, f.width > 0, f.height > 0 else { throw CUError(gone, .unfound) }
             if !sure { throw CUError(other.map { "\"\(clip(nameOf($0), 40))\" lies over the place to click; nothing was pressed" } ?? "it keeps moving; nothing was pressed") }
-            let p = CGPoint(x: f.midX, y: f.midY)
+            let p = click && roleOf(e) == "Row" && isWeb(e) ? try rowPoint(e, f) : CGPoint(x: f.midX, y: f.midY)
             if guarded { for b in try at(p) where !isIn(b, e) && !isIn(e, b) && (pointer || !apart(b, e)) { try askAbout(b) } }
             return p
         }
+    }
+
+    /// A click on the row must not press a button in it, even when what the app gives for the spot is the text of the button.
+    private func rowPoint(_ row: AXUIElement, _ f: CGRect) throws -> CGPoint {
+        func belongs(_ hit: AXUIElement) -> Bool {
+            var e = hit
+            for _ in 0..<16 {
+                if same(e, row) { return true }
+                guard ["StaticText", "Image", "Group", "Cell", "Heading"].contains(roleOf(e)),
+                      let up = attrElement(e, kAXParentAttribute) else { return false }
+                e = up
+            }
+            return false
+        }
+        // A parked window may not answer a hit test. Then go by the places of the controls in the row.
+        var places: [CGRect] = [], left = 100
+        func read(_ e: AXUIElement) -> Bool {
+            guard let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+            for child in kids {
+                left -= 1
+                guard left >= 0 else { return false }
+                switch roleOf(child) {
+                case "StaticText", "Image": break
+                case "Group", "Cell", "Heading": if !read(child) { return false }
+                default:
+                    guard let place = frame(child) else { return false }
+                    places.append(place.insetBy(dx: -1, dy: -1))
+                }
+            }
+            return true
+        }
+        var checked = false
+        for x in [0.5, 0.15, 0.85, 0.03, 0.97] {
+            let p = CGPoint(x: f.minX + x * f.width, y: f.midY)
+            if let hit = top(at: p) {
+                if belongs(hit) { return p }
+            } else {
+                if !checked { guard read(row) else { break }; checked = true }
+                if !places.contains(where: { $0.contains(p) }), frame(row) == f { return p }
+            }
+        }
+        throw CUError("cannot find a place to click the row clear of its controls; nothing was pressed")
     }
 
     /// Before a step that could close the document: has the app noted that it changed? The title bar shows it ("Edited" appears in
@@ -641,7 +685,7 @@ final class Act {
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
     private func seen() throws -> [Entry] {
         let snap = read(ReadOptions(controls: true))
-        guard !snap.unanswered, !snap.partial else { throw CUError(snap.unanswered ? "the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again" : "this window has more in it than is read, so what this would press cannot be told; nothing was pressed. Click the button itself") }
+        guard !snap.unanswered, !snap.partial, !snap.cut, !snap.unreadablePage else { throw CUError(snap.unanswered ? "the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again" : "this window has more in it than is read, so what this would press cannot be told; nothing was pressed. Click the button itself") }
         return snap.entries
     }
 
@@ -695,7 +739,7 @@ final class Act {
     private func menuNext() throws { try beforeMenu(pid); menuAsked = true }
 
     private func press(_ t: Target, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) throws {
-        let p = try point(t)
+        let p = try point(t, click: true)
         clickAt(p, pid, ground(of: t, at: p), right: right, count: count, flags: flags)
     }
 
@@ -725,7 +769,7 @@ final class Act {
             if dropping { try ask(names(e)) }
             try askAbout(e)
             // What cannot be pressed by itself gets a click, which goes to whatever lies over it.
-            if !textRoles.contains(roleOf(e)), !actions(e).contains(kAXPressAction), let p = try? point(t), let over = top(at: p), !same(over, e), same(attrElement(over, kAXWindowAttribute), attrElement(e, kAXWindowAttribute)) { try askAbout(over) }
+            if !textRoles.contains(roleOf(e)), !actions(e).contains(kAXPressAction), let p = try? point(t, click: true), let over = top(at: p), !same(over, e), same(attrElement(over, kAXWindowAttribute), attrElement(e, kAXWindowAttribute)) { try askAbout(over) }
         }
     }
 
@@ -2156,10 +2200,10 @@ final class Act {
         var was = "", found = false, several: [Entry] = []
         let known = mem.targets[name]?.element.map { [$0] } ?? []
         repeat {
-            let entries = read(ReadOptions(words: known.isEmpty ? wordsFor(name) : [], also: known)).entries
+            let snap = read(ReadOptions(words: known.isEmpty ? wordsFor(name) : [], also: known)), entries = snap.entries
             several = []
             var entry = entries.first { $0.id == name }
-            if entry == nil { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
+            if entry == nil { switch Act.match(name, in: entries, whole: snap.searchCut) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
             if let entry, entry.target != nil {
                 found = true
                 was = entry.value
@@ -2186,6 +2230,7 @@ final class Act {
     private func waitFor(_ wanted: String, gone: Bool, timeout: Double, new: Bool = false) throws {
         let q = wanted.lowercased(), began = CACurrentMediaTime()
         let stop = min(deadline, began + timeout)
+        var unreadable = false
         var searched = CFTimeInterval(0), there = Set(places().map(ElementKey.init)), asking: (e: AXUIElement, since: CFTimeInterval)?
         if let shown = placesBefore { there = shown }
         // An id is that element, not text that happens to read "e1".
@@ -2195,8 +2240,9 @@ final class Act {
         let elsewhere = gone && mem.targets.values.contains { $0.role != "Row" && !$0.text.contains("[r") && $0.says(q) }
         repeat {
             let snap = read(ReadOptions(words: known == nil ? wordsFor(q) : [], also: known?.element.map { [$0] } ?? [])), hits = snap.entries.filter(hit)
+            unreadable = gone && hits.isEmpty && snap.unreadablePage
             // Out of view is not gone.
-            if gone, hits.isEmpty, known == nil {
+            if gone, hits.isEmpty, known == nil, !unreadable {
                 if snap.cut || snap.partial && !snap.unanswered { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
                 let rest = goesOn && !elsewhere ? far(q, 2.5) : (false, true)
                 if !rest.0, !rest.1 { notes.append("\"\(clip(wanted, 60))\" is not in view, but not every row of the long list was looked at for it; the same again goes on from there") }
@@ -2208,7 +2254,7 @@ final class Act {
             if !gone, known == nil, mayOpen, hits.isEmpty || hits.allSatisfy({ $0.text.hasPrefix("# other windows") }), appTurn(pid).handovers == handovers,
                let w = windowList(appElement(pid)).first(where: { w in !there.contains(ElementKey(w)) && !same(w, mem.window) && (attrString(w, kAXTitleAttribute) ?? "").lowercased().contains(q) }) { work(in: w); return }
             // An app that is too busy to answer shows nothing, which does not mean that it is gone.
-            if gone != hits.isEmpty || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
+            if gone != hits.isEmpty || unreadable || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
                 guard let old = hits.first, !hits.contains(where: { menuAsked && $0.role == "MenuItem" }), hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
                 if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
             }
@@ -2227,6 +2273,7 @@ final class Act {
             while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.015) }
         } while CACurrentMediaTime() < stop && !session.isCancelled
         guard !session.isCancelled else { throw CUError("stopped") }
+        if unreadable { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: the page cannot be read yet") }
         if !gone, known == nil, inTable(q, within: min(2, timeout * 0.4)) { return }
         waitedInVain = true
         throw CUError("\"\(wanted)\" \(gone ? "is still" : "did not appear") on screen after \(Int(timeout)) s")
