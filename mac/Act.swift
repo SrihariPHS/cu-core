@@ -256,11 +256,11 @@ final class Act {
     /// matches are an error with the choices listed: pressing the wrong button is worse than asking.
     /// To set something, what can hold a value comes first: the file called "Old", not the tab called "Old".
     /// `whole`: only by its whole name.
-    static func match(_ name: String, in entries: [Entry], setting: Bool = false, whole: Bool = false) -> Match {
-        let found = find(name, in: entries, setting: setting, whole: whole)
+    static func match(_ name: String, in entries: [Entry], setting: Bool = false, whole: Bool = false, folds: Bool = false) -> Match {
+        let found = find(name, in: entries, setting: setting, whole: whole, folds: folds)
         // "Format:" and "Format" are the same to anybody who reads them.
         guard case .none = found, name.count > 1, name.hasSuffix(":") else { return found }
-        return find(String(name.dropLast()), in: entries, setting: setting, whole: whole)
+        return find(String(name.dropLast()), in: entries, setting: setting, whole: whole, folds: folds)
     }
     enum Part { case none, piece, words }
     /// "Red" is a part of "Dark red", and "Java" a piece of "JavaScript". "10" is nothing at all of "100".
@@ -277,12 +277,12 @@ final class Act {
         return best
     }
     /// To set "Tulip" is never meant for the button "Add Tulip", unless it is one that opens and closes.
-    private static func takesValue(_ e: Entry) -> Bool {
+    private static func takesValue(_ e: Entry, folds: Bool) -> Bool {
         if valueRoles.contains(e.role) || ["Row", "Cell", "RadioButton", "MenuButton", "Text", "StaticText"].contains(e.role) { return true }
-        if case .element(let x)? = e.target { return attr(x, kAXExpandedAttribute) != nil || attr(x, kAXDisclosingAttribute) != nil }
+        if folds, case .element(let x)? = e.target { return attr(x, kAXExpandedAttribute) != nil || attr(x, kAXDisclosingAttribute) != nil }
         return false
     }
-    private static func find(_ name: String, in entries: [Entry], setting: Bool, whole: Bool) -> Match {
+    private static func find(_ name: String, in entries: [Entry], setting: Bool, whole: Bool, folds: Bool) -> Match {
         let q = name.lowercased()
         let named = entries.filter { $0.id != nil }
         func holds(_ e: Entry) -> Bool {
@@ -331,7 +331,7 @@ final class Act {
         let rows = named.filter { $0.role == "Row" && $0.label.lowercased().components(separatedBy: " | ").contains(q) }
         if rows.count == 1 { return .one(rows[0]) }
         if whole { return .none }
-        let partial = best(named.filter { part(q, of: $0.label.lowercased()) != .none && (!setting || takesValue($0)) })
+        let partial = best(named.filter { part(q, of: $0.label.lowercased()) != .none && (!setting || takesValue($0, folds: folds)) })
         return partial.isEmpty ? (rows.first.map { .one($0) } ?? .none) : (partial.count == 1 ? .one(partial[0]) : .many(partial))
     }
 
@@ -380,6 +380,7 @@ final class Act {
     }
 
     private var setting = false  // a label is being looked up to be given a value
+    private var folding = false  // and that value is on or off, so it may be something that opens and closes
 
     /// "Water, February": the cell of a table by its row and column.
     private func cell(_ name: String, in entries: [Entry]) -> Target? {
@@ -407,7 +408,7 @@ final class Act {
             if let one = cell(name, in: entries) { return one }
             // While the step before is still at work, what is called so in part may be there before what is called so in full.
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
-            switch Act.match(name, in: entries, setting: setting, whole: !quiet) {
+            switch Act.match(name, in: entries, setting: setting, whole: !quiet, folds: folding) {
             case .one(let hit):
                 if hit.label.lowercased() != name.lowercased(), Act.part(name.lowercased(), of: hit.label.lowercased()) == .piece { notes.append("nothing here is called \"\(name)\"; took \"\(clip(hit.label, 60))\"") }
                 return hit.target!
@@ -431,7 +432,7 @@ final class Act {
             }
         } catch { hint = " (\(error))" }
         let most = max(1, min(10, deadline - CACurrentMediaTime() - 3))
-        switch Act.match(name, in: read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2)).entries, setting: setting) {
+        switch Act.match(name, in: read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2)).entries, setting: setting, folds: folding) {
         case .one(let hit): if let t = hit.target { return t }
         case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all))
         case .none: break
@@ -761,7 +762,11 @@ final class Act {
         if !run.isEmpty { typeText(run, pid, keys: keys) }
     }
     /// The same for a field that is typed over because it cannot be written to.
-    private func typeOver(_ s: String) throws { if guarded, s.contains(where: { $0.isNewline || $0 == "\t" }) { try typeGuarded(s) } else { typeKeys(s, pid) } }
+    /// `softly`: a new line with shift held, since Return alone sends the message in many a chat.
+    private func typeOver(_ s: String, softly: Bool = false) throws {
+        if softly { for (i, line) in s.split(separator: "\n", omittingEmptySubsequences: false).enumerated() { if i > 0 { try pressKey("shift+return", pid, keys: true) }; if !line.isEmpty { typeKeys(String(line), pid) } }; return }
+        if guarded, s.contains(where: { $0.isNewline || $0 == "\t" }) { try typeGuarded(s) } else { typeKeys(s, pid) }
+    }
 
     // MARK: Doing things
 
@@ -875,8 +880,8 @@ final class Act {
             if opened != nil, case .name(let name) = ref, let box = focusedElement(pid), textRoles.contains(roleOf(box)), attrString(box, kAXValueAttribute) == name {
                 return try finishName(box, "\(value)")
             }
-            setting = true
-            defer { setting = false }
+            setting = true; folding = value is Bool
+            defer { setting = false; folding = false }
             let e = try element(ref)
             workIn(e)
             onText = textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil
@@ -985,8 +990,7 @@ final class Act {
     }
 
     /// Many pages and apps take note of a box only when it is left, which a person does by pressing somewhere else. Until then it
-    /// shows the new text and nothing has been saved. The caret goes back afterwards: a Return may be next. Chromium tells the page
-    /// by itself.
+    /// shows the new text and nothing has been saved. The caret goes back afterwards: a Return may be next.
     private func leaveBox() {
         guard let box = filled else { return }
         filled = nil
@@ -1009,7 +1013,7 @@ final class Act {
         return Array((near(["TextField"]) + near(["TextArea", "Table", "Outline", "List"])).prefix(4))
     }
     private func fills(_ e: AXUIElement) {
-        guard ["TextField", "TextArea", "ComboBox"].contains(roleOf(e)), !isChromium(pid) else { return }
+        guard ["TextField", "TextArea", "ComboBox"].contains(roleOf(e)) else { return }
         if isWeb(e) { filled = e; return }
         // Not a document, nor what stands in a toolbar or a panel for files: those are done when Return is pressed.
         guard attrString(e, kAXSubroleAttribute) != "AXSearchField", attrString(e, kAXFilenameAttribute) == nil, foreignOwner(e, pid) == nil, !inToolbarOrPanel(e) else { return }
@@ -1314,7 +1318,11 @@ final class Act {
             if textRoles.contains(role) { try focusField(e) }
             let old = attr(e, kAXValueAttribute).map { text($0) }
             // A page that is out of sight tells about its fields late, and to type meanwhile would write the text twice.
-            let done = write(e, kAXValueAttribute, s) && settledFor(isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
+            // Rich text on a page of Chromium's (a chat, a mail, notes) would show it and its page never hear of it: there it takes keys.
+            // It cannot be told from a plain text area, which takes them as well.
+            let byKeys = role == "TextArea" && isWeb(e) && isChromium(pid)
+            if byKeys, old == s { break }
+            let done = !byKeys && write(e, kAXValueAttribute, s) && settledFor(isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
             if !done, !attached(e), case let now = successor(e), !same(now, e) { return try set(now, value) }  // it was drawn anew
             if !done {
                 // The app ignores set values: select everything and type over it.
@@ -1322,9 +1330,9 @@ final class Act {
                 var all = CFRange(location: 0, length: ((attrString(e, kAXValueAttribute) ?? "") as NSString).length)
                 if !setAttr(e, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!) { try pressKey("cmd+a", pid, keys: true) }
                 syncEvents()
-                if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s) }
+                if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s, softly: byKeys) }
                 syncEvents()
-                if !settledFor(isWeb(e) ? 1 : 0.3, { attrString(e, kAXValueAttribute) == s }) {
+                if !settledFor(isWeb(e) ? 1 : 0.3, { let now = attrString(e, kAXValueAttribute); return now == s || byKeys && now == s + "\n" }) {
                     guard let raw = attr(e, kAXValueAttribute) else { notes.append("this field does not say what it reads: check the picture"); break }
                     let now = text(raw)
                     if subrole == "AXSecureTextField" { if now.count == s.count { break } }
