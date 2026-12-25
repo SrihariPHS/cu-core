@@ -19,7 +19,7 @@ abstract class Host {
         /* An app that hangs says where, and ends: nobody could tell otherwise what it was doing. */
         var ui = Thread.CurrentThread; new Thread(() => { while (true) { Thread.Sleep(500); if (Environment.TickCount - alive < 15000) continue;
 #pragma warning disable 618
-            string where = ""; var cdb = Environment.GetEnvironmentVariable("CU_CDB"); if (cdb != null) for (int i = 0; i < 3; i++) { var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cdb, "-pv -p " + System.Diagnostics.Process.GetCurrentProcess().Id + " -logo stack" + i + ".txt -y srv*C:\\sym*https://msdl.microsoft.com/download/symbols -c \"~0 kc 70;q\"") { UseShellExecute = false, WorkingDirectory = System.IO.Path.GetTempPath(), CreateNoWindow = true }); p.WaitForExit(90000); } for (int i = 0; i < 3; i++) { try { ui.Suspend(); try { where += "\n-- " + new System.Diagnostics.StackTrace(ui, false); } finally { ui.Resume(); } } catch (Exception x) { where += "\n-- " + x.Message; } Thread.Sleep(300); }
+            string where = ""; for (int i = 0; i < 3; i++) { try { ui.Suspend(); try { where += "\n-- " + new System.Diagnostics.StackTrace(ui, false); } finally { ui.Resume(); } } catch (Exception x) { where += "\n-- " + x.Message; } Thread.Sleep(300); }
 #pragma warning restore 618
             System.IO.File.WriteAllText(Environment.GetEnvironmentVariable("CU_USER_LOG") + ".crash", "15 s without an answer, page " + seed + where); System.Diagnostics.Process.GetCurrentProcess().Kill(); } }) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
     }

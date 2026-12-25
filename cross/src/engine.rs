@@ -545,7 +545,8 @@ impl<P: Platform> Engine<P> {
             at = s.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center());
             at.is_some()
         });
-        if at.is_none() { act.miss = Miss::Unfound; }
+        // Nothing was pressed yet, and the next look may find what took its place.
+        if at.is_none() { act.miss = Miss::Undone; }
         at.ok_or("element has no place on screen".into())
     }
 

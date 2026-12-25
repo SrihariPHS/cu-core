@@ -314,7 +314,7 @@ impl Guard {
         let shared = Arc::new((Mutex::new(Watch::default()), Condvar::new()));
         let theirs = shared.clone();
         std::thread::spawn(move || {
-            let mut acted = Instant::now();
+            let (mut acted, mut told) = (Instant::now(), 0);
             loop {
                 {
                     let mut s = theirs.0.lock().unwrap();
@@ -327,7 +327,7 @@ impl Guard {
                         let pid = app_pid(now);
                         let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
                         let user = HWND(s.user as *mut _);
-                        if std::env::var_os("CU_TRACE").is_some() { eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
+                        if told != now.0 as isize && std::env::var_os("CU_TRACE").is_some() { told = now.0 as isize; eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
                             if Turn::take("front", 0).is_some() { unlock_front(); to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
@@ -1069,7 +1069,7 @@ struct Lent { p: HANDLE, at: *mut core::ffi::c_void }
 impl Lent {
     fn new(h: HWND) -> Option<Lent> { unsafe {
         let p = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, thread(h).1).ok()?;
-        let at = VirtualAllocEx(p, None, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let at = VirtualAllocEx(p, None, 128, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if at.is_null() { let _ = CloseHandle(p); return None; }
         Some(Lent { p, at })
     } }
@@ -1111,6 +1111,26 @@ fn plain_name(s: &str) -> String {
 }
 /// What is chosen in a drop-down that says it no other way.
 fn chosen(el: &El) -> Option<String> { unsafe { el.pattern::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId)?.GetCurrentSelection().ok()?.GetElement(0).ok()?.CurrentName().ok().map(|n| n.to_string()) } }
+
+/// Put this in the place of what is selected in a standard text box. In a rich one it would look like what it replaces, a link too, and
+/// a link that is none any more makes UI Automation go round in circles within the app, for good. So that is taken off first.
+fn write_over(h: HWND, text: &[u16]) -> bool {
+    if class(h).to_lowercase().contains("richedit") {
+        if let Some(m) = Lent::new(h) {
+            let (get, set, picked, link) = (WM_USER + 58, WM_USER + 68, 1, 0x20); // EM_GETCHARFORMAT, EM_SETCHARFORMAT, SCF_SELECTION, CFM_LINK
+            // CHARFORMATW: its size, which parts of it count, what is on.
+            let mut look = [0u32; 23];
+            look[0] = 92;
+            let put = |look: &[u32; 23]| unsafe { WriteProcessMemory(m.p, m.at, look.as_ptr() as *const _, 92, None) }.is_ok();
+            if put(&look) && send(h, get, picked, m.at as isize).is_some() && unsafe { ReadProcessMemory(m.p, m.at, look.as_mut_ptr() as *mut _, 92, None) }.is_ok() && (look[1] & link == 0 || look[2] & link != 0) {
+                look = [0; 23];
+                (look[0], look[1]) = (92, link);
+                if put(&look) { send(h, set, picked, m.at as isize); }
+            }
+        }
+    }
+    send(h, EM_REPLACESEL, 1, text.as_ptr() as isize).is_some()
+}
 
 /// A standard text box: takes text messages.
 fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
@@ -1428,15 +1448,7 @@ impl Platform for Windows {
             if style(h).0 & ES_READONLY as u32 != 0 { return false; }
             // As if typed: it can be undone, and the app hears of the change.
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-            if class(h).to_lowercase().contains("richedit") {
-                match std::env::var("CU_RICH").as_deref() {
-                    Ok("settext") => return send(h, WM_SETTEXT, 0, t.as_ptr() as isize).is_some(),
-                    Ok("clear") => { send(h, EM_SETSEL, 0, -1); send(h, WM_CLEAR, 0, 0); }
-                    Ok("keys") => return false,
-                    _ => {}
-                }
-            }
-            return send(h, EM_SETSEL, 0, -1).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
+            return send(h, EM_SETSEL, 0, -1).is_some() && write_over(h, &t);
         }
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
@@ -1468,7 +1480,7 @@ impl Platform for Windows {
             // A single line ends the typing with a key press the app may be waiting for.
             if text.contains('\n') && style(to).0 & ES_MULTILINE as u32 == 0 { return false; }
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-            return send(to, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
+            return write_over(to, &t);
         }
         let Some(el) = self.focus.get(&app_pid(h)).cloned() else { return false };
         self.splice(&el, text) == Some(true)
@@ -1486,7 +1498,7 @@ impl Platform for Windows {
         let Some(h) = el.hwnd().filter(|h| edits(*h) && style(*h).0 & ES_READONLY as u32 == 0) else { return false };
         let (a, b) = self.units(el, h, start, len);
         let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-        send(h, EM_SETSEL, a, b as isize).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some()
+        send(h, EM_SETSEL, a, b as isize).is_some() && write_over(h, &t)
     }
 
     fn checked(&mut self, el: &El) -> Option<bool> { if let Some(h) = el.plain() { return send(h, BM_GETCHECK, 0, 0).map(|v| v == 1); } mark(el) }
