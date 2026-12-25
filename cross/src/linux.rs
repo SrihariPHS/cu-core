@@ -1031,7 +1031,9 @@ impl Linux {
             if text { calls.push(r.el.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(if gecko { -1 } else { 2000 })])); }
             let number = has("Value") && matches!(kind, "Slider" | "Stepper" | "Progress");
             if number { for p in ["CurrentValue", "MinimumValue", "MaximumValue"] { calls.push(r.el.get(VALUE, p)); } }
-            let unnamed = r.name.is_empty() && (field || matches!(kind, "Button" | "PopUpButton" | "Slider" | "Stepper" | "CheckBox" | "Switch" | "Image" | "MenuButton" | "MenuItem" | "Link"));
+            // GTK 3 names a slider after the number beside it, with room for the longest one.
+            let numbered = kind == "Slider" && r.name.trim().replace(',', ".").parse::<f64>().is_ok();
+            let unnamed = (r.name.is_empty() || numbered) && (field || matches!(kind, "Button" | "PopUpButton" | "Slider" | "Stepper" | "CheckBox" | "Switch" | "Image" | "MenuButton" | "MenuItem" | "Link"));
             if unnamed { calls.push(r.el.call(ACCESSIBLE, "GetRelationSet", vec![])); calls.push(r.el.get(ACCESSIBLE, "Description")); calls.push(r.el.call(ACCESSIBLE, "GetAttributes", vec![])); }
             let picked = field && r.states.has(state::FOCUSED);
             if picked { calls.push(r.el.call(TEXT, "GetSelection", vec![Arg::I(0)])); }
@@ -1046,7 +1048,7 @@ impl Linux {
             // The window of an open menu is itself a menu, not an item in one.
             let mut n = Node::new(r.el.clone(), if i == 0 && kind == "MenuItem" { "Window" } else { kind });
             let s = r.states;
-            n.label = r.name.clone();
+            n.label = if kind == "Slider" && unnamed { String::new() } else { r.name.clone() };
             n.focused = s.has(state::FOCUSED) && kind != "Window";
             n.selected = s.has(state::SELECTED) && matches!(kind, "Row" | "Tab" | "Cell" | "MenuItem");
             n.enabled = s.has(state::SENSITIVE) || s.has(state::ENABLED);
@@ -1065,8 +1067,6 @@ impl Linux {
                 let v: Vec<Option<f64>> = said[at..at + 3].iter().map(V::num).collect();
                 at += 3;
                 if let (Some(v), false) = (v[0], text) { n.value = format!("{}", (v * 1000.0).round() / 1000.0); }
-                // GTK 3 names a slider after the number beside it.
-                if n.label == n.value { n.label.clear(); }
                 if let (Some(lo), Some(hi)) = (v[1], v[2]) { if kind != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); } }
             }
             if unnamed {
