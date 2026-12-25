@@ -1887,6 +1887,32 @@ final class Act {
         return false
     }
 
+    /// Safari's engine looks at what is put in as well, and only leaves single signs alone that are typed: so one after the other is typed over.
+    private func straighten(_ e: AXUIElement, _ want: String) -> Bool {
+        for _ in 0..<12 {
+            guard let now = attrString(e, kAXValueAttribute), now != want, let (at, sign) = firstOdd(now, want), (try? setSelection(e, at)) != nil else { break }
+            syncEvents()
+            typeKeys(sign, pid)
+            syncEvents()
+            _ = settledFor(0.25) { attrString(e, kAXValueAttribute) != now }
+        }
+        _ = settledFor(0.15) { attrString(e, kAXValueAttribute) != want }  // the last one may be looked at yet
+        return attrString(e, kAXValueAttribute) == want
+    }
+    /// The first sign that is not what it was to be, and what belongs there.
+    private func firstOdd(_ now: String, _ want: String) -> (NSRange, String)? {
+        let fancy: [Character: String] = ["\u{2018}": "'", "\u{2019}": "'", "\u{201C}": "\"", "\u{201D}": "\"", "\u{2014}": "--", "\u{2013}": "--", "\u{2026}": "..."]
+        var i = now.startIndex, rest = Substring(want)
+        while i < now.endIndex {
+            let c = now[i]
+            if rest.first == c { rest = rest.dropFirst(); i = now.index(after: i); continue }
+            let place = NSRange(i..<now.index(after: i), in: now)
+            if let sign = fancy[c], rest.hasPrefix(sign) { return (place, sign) }
+            guard let w = rest.first, w.lowercased() == c.lowercased() else { return nil }
+            return (place, String(w))
+        }
+        return nil
+    }
     /// The system makes quotes curly, two dashes one and the first letter a capital while somebody types. What was asked for is put in
     /// the place of that, and of nothing else.
     private func plainly(_ s: String, in typedIn: AXUIElement, after before: String, over chosen: String) {
@@ -1907,8 +1933,8 @@ final class Act {
         let new = NSRange(location: head, length: now.length - head - tail)
         guard new.length > 0, plain(now.substring(with: new)) == plain(s), now.substring(with: new) != s else { return }
         let want = now.replacingCharacters(in: new, with: s)
-        if (try? setSelection(e, new)) != nil, insertText(s, into: e), settledFor(0.4, { attrString(e, kAXValueAttribute) == want }) { return }
-        if isWeb(e), textRoles.contains(roleOf(e)), write(e, kAXValueAttribute, want), settledFor(0.4, { attrString(e, kAXValueAttribute) == want }) { return }
+        if !isWeb(e), (try? setSelection(e, new)) != nil, insertText(s, into: e), settledFor(0.4, { attrString(e, kAXValueAttribute) == want }) { return }
+        if isWeb(e), straighten(e, want) { return (try? setSelection(e, NSRange(location: new.location + (s as NSString).length, length: 0))) ?? () }
         notes.append("the app changed what was typed: it reads \"\(clip((attrString(e, kAXValueAttribute) ?? now as String), 60))\"")
     }
 
@@ -1961,6 +1987,7 @@ final class Act {
             let want = NSMutableString(string: whole)
             for r in (all ? found.reversed() : [found[0]]) { want.replaceCharacters(in: r, with: with) }
             if !settledFor(0.4, { attrString(e, kAXValueAttribute) == want as String }), roleOf(e) == "TextField" || roleOf(e) == "TextArea" { try put(e, want as String) }
+            if !isChromium(pid), textRoles.contains(roleOf(e)), settledFor(0.15, { attrString(e, kAXValueAttribute) != want as String }) { _ = straighten(e, want as String) }
         }
         guard with == find || settledFor(0.5, { attrString(e, kAXValueAttribute) != whole as String }) else { throw CUError("the app did not take it: the text is as before") }
         if all { notes.append("replaced \"\(clip(find, 40))\" in \(found.count) place\(found.count == 1 ? "" : "s")") }
