@@ -45,6 +45,12 @@ test: all
 	sh tests/fixture/build.sh && sh tests/strange/build.sh && sh tests/textedit.sh
 	build/cu-core & pid=$$!; sleep 1; for t in client fixture host background panels strange agents web; do python3 tests/$$t.py || bad=1; done; kill $$pid; test -z "$$bad"
 
+# Windows and pages made up from a seed. SEED=n makes others, PAGES=n more of them.
+SEED ?= 1000
+PAGES ?= 6
+fuzz: all
+	build/cu-core & pid=$$!; sleep 1; for look in chrome webkit swiftui appkit; do sh tests/fuzz/mac.sh $$look --seed $(SEED) --pages $(PAGES) || bad=1; done; kill $$pid; test -z "$$bad"
+
 # Linux and Windows builds and the Linux tests, in a container.
 cross:
 	docker build -t cu-cross cross/docker
@@ -54,4 +60,4 @@ cross:
 clean:
 	rm -rf build
 
-.PHONY: all app install test cross clean
+.PHONY: all app install test fuzz cross clean

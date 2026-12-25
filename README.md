@@ -171,7 +171,7 @@ windows it has parked, so those can be read and used but not photographed.
 
 ## Develop
 
-`make test` (macOS), `make cross` (Linux tests and the Windows build, in Docker). [DESIGN.md](DESIGN.md) explains how it works.
+`make test` and `make fuzz` (macOS), `make cross` (Linux tests and the Windows build, in Docker). [DESIGN.md](DESIGN.md) explains how it works.
 `mac/` is the Swift engine, `cu.c` its client, `cross/` the Rust engine for Linux and Windows.
 
 `coreuse/` is the older, separate implementation with 19 small tools. It still builds, but new work goes into cu-core.

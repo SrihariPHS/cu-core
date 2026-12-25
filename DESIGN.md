@@ -35,7 +35,19 @@ One daemon holds the permissions and the warm state; `cu` is a small C client th
 - Nothing goes by an app's name. What a control is follows from what it can do (it has an on and an off, it opens, it holds text),
   and `tests/strange.py` drives apps built to be unfamiliar. What cannot be told that way is per toolkit, not per app: Chromium
   describes its pages only when asked, and has to be asked again when another program switched that off.
+- An open native menu takes the whole keyboard, whoever opened it. While an agent works, a tap on real key presses hands them to the
+  app in front (`UserKeys` in `KeyFocus.swift`), so the user can go on writing with an agent's menu open.
+- Many boxes are only taken note of when they are left. After writing in one, the caret goes somewhere else before the next press or
+  at the end of the act, and comes back. A page may draw itself anew for that, so what is pressed next is looked up again: a press on
+  a control that has just been replaced succeeds and nobody hears of it.
+- Saying yes is no proof. A web slider in Chromium accepts a value and stays where it is, a number box says it gave up the caret and
+  keeps it, and the option that is chosen already is un-chosen by a press. So what a step was to change is looked at afterwards.
+- Buttons that open and close say `open` or `closed`, and a cell of a table is found as "row, column".
 - Parts of a window that no element covers are compared with the picture once, so a canvas is pointed out instead of missed.
+
+`tests/fuzz.py` looks for the faults nobody thought of: it makes up windows and pages, with controls, names, moods (slow, frozen for
+moments, drawing themselves anew) and orders of steps from a seed, and compares what cu reports with what the app itself says it was
+told. The same seeds run on every system; see `tests/fuzz/README.md`.
 
 ## Linux and Windows (`cross/`)
 
