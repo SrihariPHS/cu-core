@@ -34,7 +34,10 @@ try:
         pages.append(subprocess.Popen([CHROME, f"--user-data-dir={D}/{i}", "--no-first-run", "--no-default-browser-check", "--new-window", f"http://127.0.0.1:{server.server_address[1]}/{i}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         stop = time.time() + 15
         while f"/{i}" not in says and time.time() < stop: time.sleep(0.05)
-    time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(2.5)
+    time.sleep(1); subprocess.run(["open", D]); time.sleep(1)  # a window of Finder, or Stage Manager leaves the last one where it is
+    stop = time.time() + 10  # Stage Manager takes its time with several
+    while time.time() < stop and any(says.get(f"/{i}") != "hidden" for i in range(N)): time.sleep(0.1)
+    time.sleep(1)
     hidden = [i for i in range(N) if says.get(f"/{i}") == "hidden"]
     if not hidden: print("skipped: the windows are in view behind Finder"); sys.exit()
     away, watching = [], [True]
