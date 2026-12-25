@@ -380,7 +380,7 @@ final class Act {
                 let were = alike(mem.latest).count, now = read().entries, are = alike(mem.latest)
                 if let again = now.first(where: { $0.id == String(parts[0]) }), let t = again.target { return t }
                 if !entry.label.isEmpty, were <= 1, are.count == 1, let t = are[0].target { return t }
-                throw CUError("\(id) (\(entry.text)) is gone from the screen")
+                throw CUError("\(id) (\(entry.text)) is gone from the screen", .unfound)
             }
         }
         return target
@@ -425,14 +425,15 @@ final class Act {
                 return hit.target!
             case .many(let all):
                 if let one = oneSpot(all) { return one }
-                throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all))
+                throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all), .several)
             case .none: break
             }
             // Nothing is on its way, and a table goes on out of view: no need to wait for what is most likely in there.
             // After another step only once the app has been quiet for a while, or it would be looked for in what is just going away.
-            if settled || !looked && CACurrentMediaTime() - began > 0.7 && lastChange(pid) < CACurrentMediaTime() - 0.4 { settled = false; looked = true; if let row = farRow(name) { return row } }
+            if settled || !looked && CACurrentMediaTime() - began > 0.7 && lastChange(pid) < CACurrentMediaTime() - 0.4 { settled = false; looked = true; if let row = farRow(name) ?? farCell(name) { return row } }
             Thread.sleep(forTimeInterval: 0.05)
         } while CACurrentMediaTime() < stop
+        if let far = farCell(name) { return far }  // the table itself may only have come up since
         // Drawn without an accessibility element, or scrolled out of view in a long table. Reading the picture takes a
         // quarter of a second, looking through a long table several, so the picture goes first.
         var hint = ""
@@ -446,7 +447,7 @@ final class Act {
         let most = max(1, min(10, deadline - CACurrentMediaTime() - 3))
         switch Act.match(name, in: read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2)).entries, setting: setting, folds: folding) {
         case .one(let hit): if let t = hit.target { return t }
-        case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all))
+        case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all), .several)
         case .none: break
         }
         if hasMenu(pid, name) {
@@ -455,7 +456,7 @@ final class Act {
         // The search above may have run out of time.
         let short = mem.latest?.entries.first { $0.text.hasPrefix("# window note: looked through") }.map { " (" + $0.text.dropFirst("# window note: ".count) + ")" } ?? ""
         let near = read().entries.filter { $0.id != nil && $0.isControl && !$0.label.isEmpty }.prefix(40).map { "\($0.id!) \($0.label.prefix(30))" }
-        throw CUError("nothing labelled \"\(name)\" on screen\(short). Controls here: " + near.joined(separator: ", ") + hint)
+        throw CUError("nothing labelled \"\(name)\" on screen\(short). Controls here: " + near.joined(separator: ", ") + hint, .unfound)
     }
 
     /// A table or list has more in it than is in view.
@@ -468,6 +469,21 @@ final class Act {
         return read(ReadOptions(search: name, first: true, searchLimit: 0.25, budget: 1.25)).entries.first {
             let label = $0.label.lowercased(); return $0.role == "Row" && $0.id != nil && (label == q || label.components(separatedBy: " | ")[0] == q)
         }?.target
+    }
+
+    /// "Water, February" in a row out of view: the row is brought into view, and has its cells then.
+    private func farCell(_ name: String) -> Target? {
+        guard goesOn, let comma = name.range(of: ", ", options: .backwards) else { return nil }
+        let row = String(name[..<comma.lowerBound]).lowercased(), column = String(name[comma.upperBound...]).lowercased()
+        let columns = { (e: Entry) in e.columns.isEmpty ? e.label.components(separatedBy: " | ") : e.columns }
+        guard let at = current().entries.lazy.filter({ $0.role == "Row" }).compactMap({ columns($0).firstIndex { $0.lowercased() == column } }).first else { return nil }
+        let isIt = { (e: Entry) in e.role == "Row" && e.label.lowercased().components(separatedBy: " | ")[0] == row }
+        guard let far = read(ReadOptions(search: String(name[..<comma.lowerBound]), searchLimit: 0.25, budget: 1.25)).entries.first(where: isIt), case .element(let e)? = far.target else { return nil }
+        for x in [e] + attrList(e, kAXChildrenAttribute).suffix(1) + attrList(e, kAXChildrenAttribute).suffix(1).flatMap({ attrList($0, kAXChildrenAttribute) }) where perform(x, "AXScrollToVisible") { break }
+        syncEvents()
+        waitQuiet(pid, atMost: 0.4)
+        guard let there = read().entries.first(where: isIt) else { return nil }
+        return at < there.cells.count ? .element(there.cells[at]) : nil
     }
 
     /// A link and the words in it, both of the same name: whichever is pressed, it is the same press.
@@ -516,7 +532,7 @@ final class Act {
                 }
                 return other == nil
             }
-            guard let f, f.width > 0, f.height > 0 else { throw CUError(gone) }
+            guard let f, f.width > 0, f.height > 0 else { throw CUError(gone, .unfound) }
             if !sure { throw CUError(other.map { "\"\(clip(nameOf($0), 40))\" lies over the place to click; nothing was pressed" } ?? "it keeps moving; nothing was pressed") }
             let p = CGPoint(x: f.midX, y: f.midY)
             if guarded { for b in try at(p) where !isIn(b, e) && !isIn(e, b) && (pointer || !apart(b, e)) { try askAbout(b) } }
@@ -793,6 +809,37 @@ final class Act {
         _ = settledFor(again ? 1 : 0.1) { lastChange(pid) > pressed }
         waitQuiet(pid, atMost: 0.15)
         stale = true
+    }
+
+    /// One rule for every step. One that names a state ("Country is Japan") and not a deed can be done again without harm: before it is
+    /// called a failure, it is done again from the start, with everything looked up anew, once the app has come to rest. A press is a
+    /// deed, and only repeated if nothing was there to press yet.
+    func carryOut(_ step: Step) throws {
+        let popup = mem.popup, began = CACurrentMediaTime()
+        if !step.isWait { mem.popup = nil }
+        for turn in 0... {
+            let said = notes.count
+            do { return try run(step) } catch let miss as CUError where miss.miss != .final && turn < 2 && CACurrentMediaTime() - began < 5 {
+                // An option of a list that the step before opened: the list has closed again, or was slow to say what is in it.
+                if turn == 0, case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, let popup, case let now = successor(popup), attached(now) {
+                    do { try choose(now, name); return notes.removeSubrange(said...) } catch let other as CUError where other.miss != .effect || "\(other)".hasPrefix("no option") {}
+                }
+                var state = false
+                if case .set = step { state = true }
+                guard miss.miss == .effect && state || miss.miss == .unfound && comingUp(since: began) else { throw miss }
+                notes.removeSubrange(said...)
+                syncEvents()
+                waitQuiet(pid, atMost: 0.6)
+                stale = true
+            }
+        }
+    }
+    /// The app is still busy with what it shows, or a page has nothing in it yet.
+    private func comingUp(since: CFTimeInterval) -> Bool {
+        if lastChange(pid) > since - 1 { return true }
+        let there = current().entries
+        guard let page = there.firstIndex(where: { $0.role == "WebArea" }) else { return !there.contains { $0.isControl && $0.role != "Button" } }
+        return !there[page...].dropFirst().contains { $0.isControl }
     }
 
     func run(_ step: Step) throws {
@@ -1084,7 +1131,7 @@ final class Act {
                 return !place.contains(CGPoint(x: there.midX, y: there.midY)) && !there.contains(CGPoint(x: place.midX, y: place.midY))
             }
         }
-        if stuck(), !settledFor(0.4, { !stuck() }) { throw CUError("this did not take the caret, which is still in \"\(clip(focusedElement(pid).map(nameOf) ?? "", 40))\"; nothing was typed") }
+        if stuck(), !settledFor(0.4, { !stuck() }) { throw CUError("this did not take the caret, which is still in \"\(clip(focusedElement(pid).map(nameOf) ?? "", 40))\"; nothing was typed", .effect) }
     }
 
     /// File names in lists are "text fields" too, but clicking one means selecting the item.
@@ -1182,6 +1229,7 @@ final class Act {
             return
         }
         if ["PopUpButton", "MenuButton"].contains(roleOf(e)) {
+            mem.popup = e
             try menuNext()
             if !isWeb(e) {
                 // The menu before may still be fading out, and this one would not open.
@@ -1353,9 +1401,9 @@ final class Act {
             if done() { return }
             // On a page it can say yes to being opened this way and do nothing: there it takes a press.
             if canSet(e, key), !(isWeb(e) && role == "Button"), setAttr(e, key, open as CFBoolean), settledFor(1, done) { return }
-            guard ["Button", "MenuButton", "PopUpButton"].contains(role) else { throw CUError("it did not \(open ? "open" : "close")") }
+            guard ["Button", "MenuButton", "PopUpButton"].contains(role) else { throw CUError("it did not \(open ? "open" : "close")", .effect) }
             try click(.element(e), right: false, count: 1, mods: [])
-            guard settledFor(1.5, done) else { throw CUError("it was pressed, and did not \(open ? "open" : "close")") }
+            guard settledFor(1.5, done) else { throw CUError("it was pressed, and did not \(open ? "open" : "close")", .effect) }
             return
         }
         switch toggles.contains(String(subrole.dropFirst(2))) ? "Toggle" : role {  // many a switch is a button to its app
@@ -1411,7 +1459,7 @@ final class Act {
             if !done, !attached(e), case let now = successor(e), !same(now, e) { return try set(now, value) }  // it was drawn anew
             if !done {
                 // The app ignores set values: select everything and type over it.
-                guard textRoles.contains(role) else { throw CUError(attr(e, kAXRoleAttribute) == nil ? "it is not on screen any more: look with state" : "value not settable; try click + type") }
+                guard textRoles.contains(role) else { throw CUError(attr(e, kAXRoleAttribute) == nil ? "it is not on screen any more: look with state" : "value not settable; try click + type", .unfound) }
                 var all = CFRange(location: 0, length: ((attrString(e, kAXValueAttribute) ?? "") as NSString).length)
                 if !setAttr(e, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!) { try pressKey("cmd+a", pid, keys: true) }
                 syncEvents()
@@ -1422,7 +1470,7 @@ final class Act {
                     let now = text(raw)
                     if subrole == "AXSecureTextField" { if now.count == s.count { break } }
                     // An empty field can show its hint as if it were its text.
-                    else if !took(now, s, over: old ?? ""), !(s.isEmpty && now != old) { throw CUError("the field did not take it: it reads \"\(clip(now, 60))\"") }
+                    else if !took(now, s, over: old ?? ""), !(s.isEmpty && now != old) { throw CUError("the field did not take it: it reads \"\(clip(now, 60))\"", .effect) }
                     notes.append("the field now reads \"\(clip(now, 60))\"")
                 }
             }
@@ -1574,7 +1622,7 @@ final class Act {
         syncEvents()
         typeKeys(said.hasSuffix("%") ? String(said.dropLast()) : said, pid)
         syncEvents()
-        guard settledFor(2.5, { now() == want }) else { throw CUError("the field did not take it: it reads \"\(text(attr(e, kAXValueAttribute)))\"") }
+        guard settledFor(2.5, { now() == want }) else { throw CUError("the field did not take it: it reads \"\(text(attr(e, kAXValueAttribute)))\"", .effect) }
         fills(e)
     }
 
@@ -1612,7 +1660,9 @@ final class Act {
         let start = off()
         if nudge(), off() > start { _ = nudge() }  // it was as near as a step can bring it: back
         // Far away, click the track where the value sits (the knob jumps there), then correct for the knob's own width.
-        if off() > max(near, step * 6), isSlider, let f = frame(e), hi > lo {
+        if off() > max(near, step * 6), isSlider, hi > lo {
+            _ = try point(.element(e))  // brings it into view: out of it, it has no place to click
+            guard let f = frame(e) else { throw CUError(gone, .unfound) }
             let vertical = f.height > f.width
             func spot(_ v: Double) -> CGPoint {
                 let t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
@@ -1632,7 +1682,7 @@ final class Act {
         if off() <= exact { return }
         /// It goes in steps, and this is the nearest one. Further off is not what was asked for.
         func nearest() throws {
-            guard off() <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))") }
+            guard off() <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
             notes.append("closest reachable value is \(read())")
         }
         try nearest()
@@ -1649,7 +1699,7 @@ final class Act {
         defer { AXUIElementSetMessagingTimeout(e, 0) }
         if !isWeb(e) { _ = settledFor(0.4) { openMenu(of: e) == nil } }  // the one before may still be fading out
         let opened = perform(e, kAXPressAction) || perform(e, kAXShowMenuAction)
-        guard opened else { throw CUError("popup did not open") }
+        guard opened else { throw CUError("popup did not open", .effect) }
         func menu() -> AXUIElement? { openMenu(of: e) }
         // Web pages list a popup's options directly under it, native menus inside an AXMenu; names can arrive late.
         // So wait for the one wanted, or until the list has stopped growing.
@@ -1671,15 +1721,15 @@ final class Act {
         guard let i = wanted() else {
             if let m = menu() { _ = perform(m, kAXCancelAction) }
             if items.isEmpty { try ask([title]); if setAttr(e, kAXValueAttribute, title as CFString), settledFor(0.5, { text(attr(e, kAXValueAttribute)).lowercased() == q }) { return } }
-            throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "))
+            throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "), .effect)
         }
         do { try ask([titles[i]]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
-        guard perform(items[i], kAXPressAction) else { throw CUError("option did not press") }
+        guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .effect) }
         var now = e
         let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
         _ = settledFor(0.5) { menu() == nil && shows() }
         // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
-        if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"") }
+        if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"", .effect) }
     }
 
     // MARK: What web pages have of their own
@@ -1726,7 +1776,7 @@ final class Act {
             try choose(e, option)
         }
         try closeList(e)
-        guard settledFor(0.5, shows) else { throw CUError("it still shows \"\(text(attr(e, kAXValueAttribute)))\"") }
+        guard settledFor(0.5, shows) else { throw CUError("it still shows \"\(text(attr(e, kAXValueAttribute)))\"", .effect) }
     }
 
     /// The value can change with the list still open, and then the next click on it would close it.
@@ -1788,12 +1838,20 @@ final class Act {
         let took = { typed.allSatisfy { Int(text(attr(self.successor($0.part), kAXValueAttribute))) == $0.number } }
         // A busy page can lose a digit.
         if !typed.isEmpty, !settledFor(0.6, took) { for t in typed where Int(text(attr(successor(t.part), kAXValueAttribute))) != t.number { try typePart(successor(t.part), String(format: t.number > 99 ? "%04d" : "%02d", t.number)) } }
-        if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", ")) }
+        if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", "), .effect) }
     }
 
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {
-        let stop = CACurrentMediaTime() + seconds
-        repeat { if ok() { return true }; Thread.sleep(forTimeInterval: 0.02) } while CACurrentMediaTime() < stop
+        // Time in which the app was too busy to answer is no time it had to do what it was asked.
+        var stop = CACurrentMediaTime() + seconds
+        let last = stop + 3
+        repeat {
+            let asked = CACurrentMediaTime()
+            if ok() { return true }
+            let took = CACurrentMediaTime() - asked
+            if took > 0.15 { stop = min(last, stop + took) }
+            Thread.sleep(forTimeInterval: 0.02)
+        } while CACurrentMediaTime() < stop
         return false
     }
 
@@ -1919,7 +1977,7 @@ final class Act {
             }
             Thread.sleep(forTimeInterval: 0.05)
         } while CACurrentMediaTime() < stop && !session.isCancelled
-        if !several.isEmpty { throw CUError("\"\(name)\" fits \(several.count) things, use the id of the one you mean: " + choices(several)) }
+        if !several.isEmpty { throw CUError("\"\(name)\" fits \(several.count) things, use the id of the one you mean: " + choices(several), .several) }
         throw CUError(found ? "expected \(name) to be \"\(want[0])\" but it is \(was.isEmpty ? "empty" : "\"\(clip(was, 120))\"")" : "expected \(name) to be \"\(want[0])\" but it is not on screen")
     }
 
