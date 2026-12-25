@@ -111,6 +111,8 @@ pub trait Platform {
     fn offers(&mut self, _e: &Self::El) -> Vec<String> { vec![] }
     /// The parts of a DateField, in the order they are shown.
     fn date(&mut self, _e: &Self::El) -> Vec<Part<Self::El>> { vec![] }
+    /// Set a DateField in one go, where the system has a way that tells the app. None if its parts are to be typed.
+    fn put_date(&mut self, _w: &Window<Self::El>, _e: &Self::El, _when: &crate::dates::When) -> Option<bool> { None }
     /// Take the caret out of a box on a page, which many pages wait for before they take note of what is in it. False where that
     /// is not needed. The engine puts the caret back.
     fn leave_box(&mut self, _w: &Window<Self::El>, _e: &Self::El) -> bool { false }

@@ -958,6 +958,11 @@ impl<P: Platform> Engine<P> {
         };
         let all = wanted(&self.p.date(e));
         if all.is_empty() { return Err(if self.p.date(e).is_empty() { "this date box does not show its parts: click it and type" } else { "this box has no such part: it takes a date like 2027-03-14 or a time like 14:30, whichever it shows" }.into()); }
+        let w = self.enter(act)?;
+        if let Some(took) = self.p.put_date(&w, e, &when) {
+            if took && self.becomes(act, e, 1000, |x, e| { let parts = x.p.date(e); !parts.is_empty() && wanted(&parts).into_iter().all(|(i, k, _, n)| dates::reads(k, &parts[i].text) == Some(n)) }) { self.filled = Some((e.clone(), true)); return Ok(()); }
+            return Err(format!("the field did not take it: it reads \"{}\"", dates::said(&self.p.date(e))));
+        }
         let missing = |parts: &[Part<P::El>]| wanted(parts).into_iter().find(|(i, k, _, n)| dates::reads(*k, &parts[*i].text) != Some(*n));
         // A day that the old month does not have is not taken, but is when the month has changed: so go round twice.
         for _ in 0..2 {
