@@ -13,15 +13,15 @@ what cu-core says. The numbers below were never used before, and both versions g
 | **Windows**, Windows Forms (2 runs) | 44/144 | 19 | 47 | 60 | **143/144** | 1 | 0 | 0 |
 | **Windows**, Edge (1 run; the other ran out of time with 3.1) | 36/72 | 4 | 32 | 0 | **72/72** | 0 | 0 | 0 |
 | **Linux**, Chromium, Firefox, GTK 3, GTK 4 (3 runs) | 143/432 | 35 | 254 | 8 | **432/432** | 0 | 0 | 0 |
-MACROW
+| **Mac**, AppKit, SwiftUI, WebKit, Chrome (2 runs) | 52/144 | 26 | 66 | 0 | **144/144** | 0 | 0 | 0 |
 
 (One Windows Forms page of 3.1 never came up, which is why its row does not add up. Half the runs asked for the app to be brought to the front for every act.)
 
 Read it with care. 3.2 was made better with the help of this very test (other numbers, the same generator), so it shows what was
 fixed and not how a new app will go. Many of the refusals of 3.1 on Linux and Windows are kinds of control it did not know, such as dates and sliders.
 
-Much longer runs of 3.2 alone, on Windows, nine kinds of window and mood, each on every push: 1,973 right, 0 wrong, 1 refused in the last one;
-2,092 right, 1 wrong, 1 refused in the one before.
+Much longer runs of 3.2 alone, on Windows, nine kinds of window and mood, each on every push. The last three: 2,081 right, 1 wrong, 0 refused;
+1,966 right, 2 wrong, 0 refused; 2,188 right, 1 wrong, 1 refused. So about 1 act in 1,500 goes wrong unnoticed there, nearly always on a page that answers slowly.
 
 ## cu-core 3.1: the final build (2026-12-23)
 

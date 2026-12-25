@@ -170,9 +170,9 @@ windows it has parked, so those can be read and used but not photographed; their
 moment there; and a Chrome page that was hidden before cu-core first read
 it stays unseen until its window has been shown once (`{"focus":true}`).
 
-A browser gives all windows of one profile a single keyboard focus. On Windows, letters can go astray between two windows of the same
-browser when the user types in one while an agent types in the other, and on Linux Chromium does not hear the user at all while an
-agent works. Give the agent a profile of its own there (on Linux also `cu --space`).
+A browser gives all windows of one profile a single keyboard focus. On Windows, while the user works in another window of the same
+browser, an agent can press buttons, `set` and `type` into fields of one line, and is told so when it asks for more (keys, real clicks, drop-downs).
+On Linux Chromium does not hear the user at all while an agent works. Give the agent a profile of its own there (on Linux also `cu --space`).
 
 ## Develop
 
