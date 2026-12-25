@@ -35,7 +35,7 @@ Whole tasks done by small models on a Mac mini. Work is scored by what ended up 
 | Claude Haiku 5.5 | 6 passed, 79 s and 29 calls each | **13 passed, 17 s and 6 calls each** |
 | GPT-6 Luna | 4 passed, 29 s and 8 calls each | **12 passed, 15 s and 3 calls each** |
 
-Three more runs of the last build: 75 of 78. Linux: 12 of 12. Next to Codex's own computer use, with GPT-6 Luna: both 12 of 13,
+Three more runs of that build: 75 of 78. Linux: 12 of 12. Next to Codex's own computer use, with GPT-6 Luna: both 12 of 13,
 at 13.5 s a task against 24.9 s (one run). On twenty other tasks 3.1 passed 55 of 56 runs; on first contact with the
 last eight it was 12 of 16: that is the number to expect on something new. What it stumbled over is fixed. Details and limits: [BENCHMARKS.md](BENCHMARKS.md).
 
@@ -165,9 +165,13 @@ which is borrowed for about a second. Safari and Intel Macs have not been tried.
 
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an
 app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).
-`cu --space` avoids both: the agent then has a screen of its own. The macOS Save
-panel accepts its Save button only in front, so the app comes up for about a second there. Stage Manager keeps only a thumbnail of
-windows it has parked, so those can be read and used but not photographed.
+`cu --space` avoids both: the agent then has a screen of its own. Stage Manager on the Mac keeps only a thumbnail of
+windows it has parked, so those can be read and used but not photographed; and a Chrome page that was hidden before cu-core first read
+it stays unseen until its window has been shown once (`{"focus":true}`).
+
+A browser gives all windows of one profile a single keyboard focus. On Windows, letters can go astray between two windows of the same
+browser when the user types in one while an agent types in the other, and on Linux Chromium does not hear the user at all while an
+agent works. Give the agent a profile of its own there (on Linux also `cu --space`).
 
 ## Develop
 

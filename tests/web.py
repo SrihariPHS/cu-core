@@ -32,7 +32,8 @@ server = subprocess.Popen([sys.executable, ROOT + "/tests/web/serve.py", PORT, L
 page = subprocess.Popen([CHROME, f"--user-data-dir={D}/profile", "--no-first-run", "--no-default-browser-check", "--new-window", f"http://127.0.0.1:{PORT}/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def act(*steps, meta=None): return tool("act", meta, app=str(page.pid), steps=list(steps))
 try:
-    time.sleep(3); subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8)
+    # Read once while its window can be seen: a page that is hidden before anybody has read it stays unknown (a known fault, also in 3.1).
+    time.sleep(3); tool("state", app=str(page.pid)); subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8)
     o = act({"wait_for": "Order form"}, {"set": "Name", "value": "Grace"}, {"click": "Email"}, {"type": "g@example.com"}, {"click": "Gift wrap"}, {"click": "Fast"}, {"set": "Comments", "value": "leave at door"})
     d = log(); check((d.get("name"), d.get("email"), d.get("gift"), d.get("speed"), d.get("comments")) == ("Grace", "g@example.com", True, "fast", "leave at door"), f"fill in a form in one batch ({o[2]:.0f} ms)", (o, d))
     o = act({"set": "Country", "value": "Brazil"}); check(log().get("country") == "Brazil", f"set a drop-down ({o[2]:.0f} ms)", o)
