@@ -439,7 +439,6 @@ final class Act {
                 throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all), .several)
             case .none: break
             }
-            if snap.searchCut { throw CUError("\"\(name)\" was not found in full before the page search stopped; use a more specific name or an id", .unfound) }
             // Nothing is on its way, and a table goes on out of view: no need to wait for what is most likely in there.
             // After another step only once the app has been quiet for a while, or it would be looked for in what is just going away.
             if settled || !looked && CACurrentMediaTime() - began > 0.7 && lastChange(pid) < CACurrentMediaTime() - 0.4 { settled = false; looked = true; if let row = farRow(name) ?? farCell(name) { return row } }
@@ -461,7 +460,7 @@ final class Act {
         switch Act.match(name, in: last.entries, setting: setting, whole: last.searchCut, folds: folding) {
         case .one(let hit): if let t = hit.target { return t }
         case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all), .several)
-        case .none: break
+        case .none: if last.searchCut { throw CUError("nothing here is called exactly \"\(name)\", and it is a part of more than are read: use the whole name of the one you mean", .unfound) }
         }
         if hasMenu(pid, name) {
             throw CUError("\"\(name)\" is a menu of the app: use {menu:\"\(name) > ...\"} in one step; state with menu:\"\(name)\" lists what is in it")

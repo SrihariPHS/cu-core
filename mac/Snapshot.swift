@@ -55,7 +55,7 @@ final class Snapshot {
     var long = false           // a long page: what is out of view was not read, but for what was looked for
     var cut = false            // more siblings or search results than are read
     var unreadablePage = false
-    var searchCut: Bool { hasPage && (cut || partial) }
+    var searchCut = false      // what was looked for is in more places than are read: another one may fit better
     var narrowed = false       // read while searching: a table's rows are the hits, not what is in view, and a long page has the hits too
     var takenAt: CFTimeInterval = 0
     var focusedWindow: AXUIElement?
@@ -572,7 +572,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if role == "WebArea", let page = node.page, page !== noted {
             if page.missedControls { snap.cut = true }
             for words in page.many {
-                snap.cut = true
+                snap.cut = true; snap.searchCut = true
                 note("# window note: only some matches for \"\(clip(words, 40))\" were read; the search stops at 200 matches or hints and checks at most 20000 fields")
             }
             noted = page
