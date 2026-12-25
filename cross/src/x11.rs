@@ -29,7 +29,7 @@ pub type Pair = (u16, String);
 pub struct X {
     c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
-    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: std::time::Instant,
+    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: std::time::Instant, began: std::time::Instant, still: Vec<(u16, u32)>,
 }
 
 fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
@@ -46,7 +46,7 @@ impl X {
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
         Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7,
-            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: std::time::Instant::now() })
+            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: std::time::Instant::now(), began: std::time::Instant::now(), still: vec![] })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -316,8 +316,11 @@ impl X {
         if !self.left.is_empty() { return false; }
         // GTK answers when it reads the question, and has yet to do what it has read before. It reads on when that is done.
         self.rounds -= 1;
+        // All the last answers have to be fresh.
+        if self.rounds == 0 && self.began.elapsed() > Duration::from_millis(30) { self.rounds = 2; }
+        if self.rounds == 2 { self.still = self.pointed(); }
         if self.rounds > 0 { self.ask_all(); return false; }
-        self.remove();
+        if !self.remove() { self.rounds = 3; self.ask_all(); return false; }
         self.old.is_empty()
     }
     fn park(&mut self) {
@@ -340,7 +343,7 @@ impl X {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1 << 20);
         self.asked = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.left.clear();
-        self.looked = std::time::Instant::now();
+        (self.looked, self.began) = (std::time::Instant::now(), std::time::Instant::now());
         let _ = self.c.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY));
         let mut all = self.words(self.root, self.atoms._NET_CLIENT_LIST);
         all.extend(self.all());
@@ -360,9 +363,17 @@ impl X {
         if m.window == self.root && d[1] == self.asked { self.left.remove(&self.connection(d[2])); }
     }
 
-    fn remove(&mut self) {
-        // Another agent may be tidying up as well, and the number be somebody else's by now.
+    /// Where every keyboard points.
+    fn pointed(&self) -> Vec<(u16, u32)> {
+        self.devices().iter().filter(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD).map(|d| (d.deviceid, self.c.xinput_xi_get_focus(d.deviceid).ok().and_then(|r| r.reply().ok()).map_or(0, |r| r.focus))).collect()
+    }
+
+    /// Not if any keyboard has moved since the apps were asked. A window of GTK 3 that gets one asks where each pointer is that it knows of,
+    /// and ends if one of them is gone and it has not read that yet. Nobody can move one while the server is ours.
+    fn remove(&mut self) -> bool {
         let _ = self.c.grab_server();
+        if self.pointed() != self.still { let _ = self.c.ungrab_server(); let _ = self.c.sync(); return false; }
+        // Another agent may be tidying up as well, and the number be somebody else's by now.
         let gone: Vec<_> = self.devices().iter().filter(|d| self.going.iter().any(|g| is(d, g))).map(|d| HierarchyChange { len: 3,
             data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: d.deviceid, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) }).collect();
         if !gone.is_empty() { if let Ok(Err(e)) = self.c.xinput_xi_change_hierarchy(&gone).map(|r| r.check()) { eprintln!("could not remove {:?}: {e:?}", self.going); } }
@@ -371,6 +382,7 @@ impl X {
         let _ = self.c.destroy_window(self.spot);
         let _ = self.c.sync();
         self.going.clear();
+        true
     }
 
     fn read_keys(&mut self) -> Res<()> {

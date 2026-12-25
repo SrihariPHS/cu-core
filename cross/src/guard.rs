@@ -123,7 +123,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             }
             if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; }
             else if !s.away && busy && !by_user && s.user > 1 && !x.user_holds() && !lent() { s.away = x.send_manager_away(); there = x.manager_at(); }
-            if !busy && !s.away { x.old().append(&mut s.old); x.part(&mut s.free); }
+            if !busy && !s.away && !by_user { x.old().append(&mut s.old); x.part(&mut s.free); }
             let now = x.keyboard_at();
             let had = s.user > 1 && x.shown(s.user);
             if now != s.user && nobodys(x, now) {
