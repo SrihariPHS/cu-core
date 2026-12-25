@@ -194,12 +194,14 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
 /// has got as much longer as it should, or has stopped changing (it may leave letters out), or shows nothing of them at all.
 private func arrived(_ string: String, in field: AXUIElement, after before: String, replacing picked: Int) {
     let want = (before as NSString).length - picked + (string as NSString).length, began = CACurrentMediaTime()
-    var last = before, since = began
+    var last = before, since = began, nudged = began, pid: pid_t = 0
+    AXUIElementGetPid(field, &pid)
     while CACurrentMediaTime() - began < 4 {
         let asked = CACurrentMediaTime()
         guard let now = textNow(field) else { return }
         since += CACurrentMediaTime() - asked  // an app that is busy answers late, and has not got to the keys yet either
         if now != last { last = now; since = CACurrentMediaTime() }
+        if CACurrentMediaTime() - since > 0.1, CACurrentMediaTime() - nudged > 0.15 { nudged = CACurrentMediaTime(); nudge(pid, field) }
         if now != before, (now as NSString).length >= want { return }
         if CACurrentMediaTime() - since > (now == before ? 0.6 : 1) { return }
         Thread.sleep(forTimeInterval: 0.01)

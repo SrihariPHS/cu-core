@@ -1472,7 +1472,7 @@ final class Act {
             // It cannot be told from a plain text area, which takes them as well.
             let byKeys = role == "TextArea" && isWeb(e) && isChromium(pid)
             if byKeys, old == s { break }
-            let done = !byKeys && write(e, kAXValueAttribute, s) && settledFor(isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
+            let done = !byKeys && write(e, kAXValueAttribute, s) && told(e, old, isWeb(e) ? 1.5 : 0.3, { attrString(e, kAXValueAttribute) == s })
             if !done, !attached(e), case let now = successor(e), !same(now, e) { return try set(now, value) }  // it was drawn anew
             if !done {
                 // The app ignores set values: select everything and type over it.
@@ -1483,7 +1483,7 @@ final class Act {
                 if s.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(s, softly: byKeys) }
                 syncEvents()
                 if !s.isEmpty, textRoles.contains(role), subrole != "AXSecureTextField" { plainly(s, in: e, after: old ?? "", over: old ?? "") }
-                if !settledFor(isWeb(e) ? 1 : 0.3, { let now = attrString(e, kAXValueAttribute); return now == s || byKeys && now == s + "\n" }) {
+                if !told(e, old, isWeb(e) ? 1 : 0.3, { let now = attrString(e, kAXValueAttribute); return now == s || byKeys && now == s + "\n" }) {
                     guard let raw = attr(e, kAXValueAttribute) else { notes.append("this field does not say what it reads: check the picture"); break }
                     let now = text(raw)
                     if subrole == "AXSecureTextField" { if now.count == s.count { break } }
@@ -1870,9 +1870,9 @@ final class Act {
             }
         }
         // Not every page gives the value of the whole field, but its parts say what they hold.
-        let took = { typed.allSatisfy { Int(text(attr(self.successor($0.part), kAXValueAttribute))) == $0.number } }
+        let took = { if let last = typed.last?.part { nudge(self.pid, self.successor(last)) }; return typed.allSatisfy { Int(text(attr(self.successor($0.part), kAXValueAttribute))) == $0.number } }
         // A busy page can lose a digit.
-        if !typed.isEmpty, !settledFor(0.6, took) { for t in typed where Int(text(attr(successor(t.part), kAXValueAttribute))) != t.number { try typePart(successor(t.part), String(format: t.number > 99 ? "%04d" : "%02d", t.number)) } }
+        if !typed.isEmpty, !settledFor(isWeb(e) && isChromium(pid) ? 2.5 : 0.6, took) { for t in typed where Int(text(attr(successor(t.part), kAXValueAttribute))) != t.number { try typePart(successor(t.part), String(format: t.number > 99 ? "%04d" : "%02d", t.number)) } }
         if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", "), .effect) }
     }
 
@@ -1889,6 +1889,19 @@ final class Act {
         } while CACurrentMediaTime() < stop
         return false
     }
+
+    /// What Chromium has not told yet about a page out of sight is not lost: written once more it would stand there twice.
+    /// `old`: what the box read before.
+    private func told(_ e: AXUIElement, _ old: String?, _ seconds: Double, _ ok: () -> Bool) -> Bool {
+        guard isWeb(e), isChromium(pid) else { return settledFor(seconds, ok) }
+        let stop = CACurrentMediaTime() + max(seconds, 2.5)
+        while true {
+            if settledFor(0.25, ok) { return true }
+            if CACurrentMediaTime() > stop - (textNow(e) == old ? 0 : max(0, 2.5 - max(seconds, 1.3))) { return false }
+            nudge(pid, e)
+        }
+    }
+    private func patience(_ e: AXUIElement, _ old: String?, _ seconds: Double) -> Double { isChromium(pid) ? textNow(e) == old ? 2.5 : max(seconds, 1.3) : seconds }
 
     /// Text without what the system makes of it: no curly quotes, long dashes or capitals.
     private func plain(_ s: String) -> String {
@@ -1927,9 +1940,10 @@ final class Act {
             guard short() != nil else { return }
             // Late is not lost: the page has to have come to rest first.
             var last = textNow(typedIn), since = CACurrentMediaTime()
-            let stop = since + 4
-            while CACurrentMediaTime() - since < 0.7, CACurrentMediaTime() < stop {
+            let stop = since + 6
+            while CACurrentMediaTime() - since < patience(typedIn, before, 0.7), CACurrentMediaTime() < stop {
                 Thread.sleep(forTimeInterval: 0.03)
+                nudge(pid, typedIn)
                 let asked = CACurrentMediaTime(), now = textNow(typedIn)
                 since += CACurrentMediaTime() - asked
                 if now != last { last = now; since = CACurrentMediaTime() }
@@ -2030,7 +2044,7 @@ final class Act {
             // Replacing the selection keeps the surrounding formatting; typing is the fallback.
             let before = attrString(e, kAXValueAttribute)
             // A page can say that it took it and leave everything as it was.
-            if insertText(with, into: e), !isWeb(e) || with == find || settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
+            if insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }
             if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
         }
@@ -2038,7 +2052,7 @@ final class Act {
         if isWeb(e) {
             let want = NSMutableString(string: whole)
             for r in (all ? found.reversed() : [found[0]]) { want.replaceCharacters(in: r, with: with) }
-            if !settledFor(0.4, { attrString(e, kAXValueAttribute) == want as String }), roleOf(e) == "TextField" || roleOf(e) == "TextArea" { try put(e, want as String) }
+            if !told(e, whole as String, 0.4, { attrString(e, kAXValueAttribute) == want as String }), roleOf(e) == "TextField" || roleOf(e) == "TextArea" { try put(e, want as String) }
             if !isChromium(pid), textRoles.contains(roleOf(e)), settledFor(0.15, { attrString(e, kAXValueAttribute) != want as String }) { _ = straighten(e, want as String) }
         }
         guard with == find || settledFor(0.5, { attrString(e, kAXValueAttribute) != whole as String }) else { throw CUError("the app did not take it: the text is as before") }
