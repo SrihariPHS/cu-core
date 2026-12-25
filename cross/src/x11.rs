@@ -25,7 +25,7 @@ pub struct XWindow { pub id: u32, pub pid: u32, pub title: String, pub class: St
 struct Device { pointer: u16, keyboard: u16, keys: u16, own: bool }
 
 pub struct X {
-    c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, pings: u32, redirected: HashSet<u32>,
+    c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
 }
 
@@ -42,7 +42,7 @@ impl X {
         let user_pointer = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_POINTER && !d.name.starts_with(b"cu ")).map_or(2, |d| d.deviceid);
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
-        Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7 })
+        Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7 })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -256,7 +256,13 @@ impl X {
     }
     /// Give the manager the idle one, made on first use. False if there is none to be had.
     pub fn send_manager_away(&mut self) -> bool {
-        if self.device.is_none() { self.device = self.make(&format!("cu {} idle", std::process::id())); }
+        if self.device.is_none() {
+            let Some(d) = self.make(&format!("cu {} idle", std::process::id())) else { return false };
+            // A new keyboard's focus is on whatever lies under its pointer. The server then takes that window for one that has the focus
+            // already and does not tell it when it really gets it, and Chromium drops the keys that follow.
+            if let Some(rest) = self.resting() { let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.keyboard); }
+            self.device = Some(d);
+        }
         let Some(d) = &self.device else { return false };
         self.manager_uses(d.pointer);
         true
@@ -289,7 +295,19 @@ impl X {
     pub fn adopt(&mut self, w: u32, on: bool) {
         if on && self.device().is_err() { return; }
         let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
+        self.adopted.retain(|a| *a != w);
+        if on { self.adopted.push(w); }
         let _ = self.c.xinput_xi_set_client_pointer(w, if on { d.pointer } else { self.user_pointer }).map(|r| r.check());
+    }
+
+    /// Chromium listens to one keyboard only, the one made last. When another agent has made its own since, ours is made anew.
+    pub fn be_heard(&mut self) {
+        let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
+        let (pointer, keyboard) = (d.pointer, d.keyboard);
+        if self.devices().iter().rfind(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD).is_none_or(|d| d.deviceid == keyboard) { return; }
+        self.remove(pointer);
+        self.device = None;
+        if self.device().is_ok() { for w in self.adopted.clone() { self.adopt(w, true); } }
     }
 
     /// Point our keyboard at a window. The user's keyboard keeps pointing at theirs.
@@ -322,16 +340,21 @@ impl X {
     /// Take our keyboard away from whatever it points at.
     pub fn unfocus(&mut self) {
         let Some(keyboard) = self.device.as_ref().filter(|d| d.own).map(|d| d.keyboard) else { return };
-        // Onto a tiny window of our own: pointing it at nothing makes window managers look for something to focus.
-        if self.rest == 0 {
-            let Ok(id) = self.c.generate_id() else { return };
-            let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
-            let _ = self.c.map_window(id);
-            self.rest = id;
-        }
-        let _ = self.c.xinput_xi_set_focus(self.rest, x11rb::CURRENT_TIME, keyboard);
+        let Some(rest) = self.resting() else { return };
+        let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, keyboard);
         self.remind_manager();
         let _ = self.c.sync();
+    }
+    /// A tiny window of our own for a keyboard that is not in use: pointing it at nothing makes window managers look for something to focus.
+    fn resting(&mut self) -> Option<u32> {
+        if self.rest == 0 {
+            let id = self.c.generate_id().ok()?;
+            let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+            let _ = self.c.map_window(id);
+            let _ = self.c.sync();
+            self.rest = id;
+        }
+        Some(self.rest)
     }
 
     /// Window managers grab plain clicks to focus and raise the clicked window, for any pointer. While this unused

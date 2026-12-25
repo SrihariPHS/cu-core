@@ -469,7 +469,7 @@ impl Platform for Linux {
         if !self.browser(e) && self.states(e).has(state::FOCUSED) { return true; }
         // GTK 3 answers a focus request by raising its window over the user's: click instead.
         if self.gtk(e, "3") || e.grid.is_some() { return false; }
-        if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
+        let _ = self.begin_input(w);
         if !self.ask(e.call(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.yes()) { return false; }
         let begun = Instant::now();
         loop {
@@ -490,7 +490,7 @@ impl Platform for Linux {
         if !self.states(e).has(state::FOCUSED) { return false; }
         // The page itself takes the caret, which is nowhere then.
         let Some(page) = self.page_of(e) else { return false };
-        if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
+        let _ = self.begin_input(w);
         if !self.ask(page.call(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.yes()) { return false; }
         let begun = Instant::now();
         while self.states(e).has(state::FOCUSED) && (begun.elapsed() < Duration::from_millis(300) || begun.elapsed() < Duration::from_secs(3) && self.at_work(e)) { std::thread::sleep(Duration::from_millis(5)); }
@@ -731,7 +731,12 @@ impl Platform for Linux {
         at.is_some_and(|e| self.press(&e).unwrap_or(false))
     }
 
-    fn begin_input(&mut self, w: &Window<El>) -> Res<()> { let key = w.key as u32; self.x()?.focus(key) }
+    fn begin_input(&mut self, w: &Window<El>) -> Res<()> {
+        let (key, chromium) = (w.key as u32, self.app_of(&w.el).is_some_and(|a| a.toolkit == "Chromium"));
+        let x = self.x()?;
+        if chromium { x.be_heard(); }
+        x.focus(key)
+    }
     fn end_input(&mut self) {
         // An open menu or suggestion list would close if its window lost the keyboard.
         if let Some(x) = self.x.as_mut() { if !x.windows().iter().any(|w| w.popup) { x.unfocus(); } }
