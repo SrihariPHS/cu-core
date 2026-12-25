@@ -12,6 +12,7 @@ mod dates;
 mod engine;
 mod files;
 mod platform;
+mod prof;
 mod screen;
 mod steps;
 mod tidy;
@@ -22,8 +23,8 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-#[cfg(target_os = "linux")] fn platform() -> platform::Res<linux::Linux> { linux::Linux::new() }
-#[cfg(windows)] fn platform() -> platform::Res<windows::Windows> { windows::Windows::new() }
+#[cfg(target_os = "linux")] fn platform() -> platform::Res<Host> { Ok(prof::Timed(prof::time("new", linux::Linux::new)?)) }
+#[cfg(windows)] fn platform() -> platform::Res<Host> { Ok(prof::Timed(prof::time("new", windows::Windows::new)?)) }
 
 const GUIDE: &str = "Computer use for this computer. Works in the background: the user keeps their mouse, keyboard and screen.
 1. open or state once: you get lines `id Role \"label\" = \"value\"`.
@@ -68,16 +69,19 @@ fn base64(b: &[u8]) -> String {
 
 /// Runs calls on this thread, connecting to the desktop on first use and again if that connection is lost.
 struct Worker { engine: Option<Engine<Host>> }
-#[cfg(target_os = "linux")] type Host = linux::Linux;
-#[cfg(windows)] type Host = windows::Windows;
+#[cfg(target_os = "linux")] type Host = prof::Timed<linux::Linux>;
+#[cfg(windows)] type Host = prof::Timed<windows::Windows>;
 impl Worker {
     fn call(&mut self, tool: &str, args: &Value) -> Result<Reply, String> {
         if self.engine.is_none() { self.engine = Some(Engine::new(platform()?)); }
         let engine = self.engine.as_mut().unwrap();
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.call(tool, args))) {
+        let begun = std::time::Instant::now();
+        let r =         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.call(tool, args))) {
             Ok(r) => r,
             Err(_) => { self.engine = None; Err("internal error; state was reset, call state again".into()) }
-        }
+        };
+        if std::env::var_os("CU_PROF").is_some() { prof::say(tool, begun.elapsed().as_secs_f64() * 1000.0); }
+        r
     }
 }
 

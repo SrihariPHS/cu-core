@@ -15,7 +15,7 @@ const MAX_LINES: usize = 300;
 /// Set by the reader thread when the client cancels a call or goes away; every wait looks at it.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 fn stopped() -> bool { STOP.load(Ordering::Relaxed) }
-fn sleep(ms: u64) { std::thread::sleep(Duration::from_millis(ms)) }
+fn sleep(ms: u64) { crate::prof::time("sleep", || std::thread::sleep(Duration::from_millis(ms))) }
 
 pub struct Reply { pub text: String, pub jpeg: Option<Vec<u8>> }
 impl From<String> for Reply { fn from(text: String) -> Self { Reply { text, jpeg: None } } }
@@ -152,7 +152,7 @@ impl<P: Platform> Engine<P> {
             printer.screen.busy |= tree.busy;
             printer.screen.partial |= tree.partial;
             printer.screen.windows.push(w.key);
-            printer.show(&tree.root);
+            crate::prof::time("-print", || printer.show(&tree.root));
         }
         let mut screen = printer.screen;
         let m = self.apps.entry(app.pid).or_default();

@@ -44,13 +44,13 @@ impl El {
     fn of(e: IUIAutomationElement) -> El { let kind = unsafe { e.CurrentControlType() }.unwrap_or_default(); El::new(e, kind) }
     /// Some apps give the id of what is gone to something else soon after, so its kind belongs to it.
     fn new(e: IUIAutomationElement, kind: UIA_CONTROLTYPE_ID) -> El {
-        let mut id = unsafe { e.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() };
+        let mut id = crate::prof::time("-runtimeid", || unsafe { e.GetRuntimeId().map(|a| numbers(a)).unwrap_or_default() });
         id.push(kind.0);
         El { id: id.into(), e: Some(e) }
     }
     /// The Win32 window its id names, which can be gone while the element still answers.
     fn home(&self) -> Option<HWND> { if self.e.is_some() && self.id.len() > 2 && self.id[0] == 42 { Some(HWND(self.id[1] as isize as *mut _)) } else { None } }
-    fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> { unsafe { self.e.as_ref()?.GetCurrentPatternAs(id).ok() } }
+    fn pattern<T: Interface>(&self, id: UIA_PATTERN_ID) -> Option<T> { crate::prof::time("-pattern", || unsafe { self.e.as_ref()?.GetCurrentPatternAs(id).ok() }) }
     /// The Win32 control behind it, if it is one of its own.
     fn hwnd(&self) -> Option<HWND> { match &self.e { None => self.plain(), Some(e) => unsafe { e.CurrentNativeWindowHandle().ok() }.filter(|h| !h.is_invalid()) } }
     /// A standard slider is asked itself: UI Automation gives its place in percent, whatever its scale.
@@ -841,7 +841,8 @@ impl Windows {
     }
 
     /// The same for what is drawn by its app or on a page: it takes the keyboard within a window that stays behind.
-    fn keyboard(&self, top: HWND, el: &El) -> bool {
+    fn keyboard(&self, top: HWND, el: &El) -> bool { crate::prof::time("-keyboard", || self.keyboard_(top, el)) }
+    fn keyboard_(&self, top: HWND, el: &El) -> bool {
         let Some(x) = &el.e else { return false };
         let top = unsafe { GetAncestor(top, GA_ROOT) };
         let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
@@ -1213,9 +1214,10 @@ impl Platform for Windows {
         let pid = app_pid(h);
         let read = |x: &Self| -> Option<(Node<El>, bool)> {
             let request = if options.search.is_some() { &x.all } else { &x.view };
-            let s = match request.as_ref().and_then(|r| unsafe { top.BuildUpdatedCache(r) }.ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
+            let s = match request.as_ref().and_then(|r| crate::prof::time("-uia", || unsafe { top.BuildUpdatedCache(r) }).ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
             let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false, names: HashMap::new() };
-            let mut n = x.node(&s, false, true, unsafe { IsIconic(h).as_bool() }, gui(h).hwndFocus, x.focus.get(&pid), &mut limit)?;
+            let mut n = crate::prof::time("-nodes", || x.node(&s, false, true, unsafe { IsIconic(h).as_bool() }, gui(h).hwndFocus, x.focus.get(&pid), &mut limit))?;
+            for _ in 0..20000 - limit.left { crate::prof::add("-count", 0.0); }
             // A box is called what the words beside it say.
             fn rename(n: &mut Node<El>, names: &HashMap<String, String>) { if let Some(real) = names.get(&n.label) { n.label = real.clone(); } for c in &mut n.children { rename(c, names); } }
             if !limit.names.is_empty() { rename(&mut n, &limit.names); }

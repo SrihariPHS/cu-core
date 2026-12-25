@@ -1,0 +1,45 @@
+# Measuring only, on this branch only: never merged.
+name: probe-b
+on: { push: { branches: ["hunt/b"], paths: [".github/workflows/probe-b.yml"] } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: cross, shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross, shared-key: windows }
+      - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32 && cp target/release/cu.exe cu.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: built, path: "cross/*.exe" }
+  run:
+    needs: build
+    env: { CU_TRACE: 1, CU_PROF: 1 }
+    defaults: { run: { working-directory: cross, shell: bash } }
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        what:
+          - winfuzz.py win_app.exe wpf --seed 71000 --pages 500 --seconds 150
+          - winfuzz.py win_app.exe winforms --seed 71000 --pages 500 --seconds 150
+          - winfuzz.py win_app.exe edge --seed 71000 --pages 500 --seconds 150
+          - winfuzz.py win_app.exe wpf --kind menu --seed 72000 --pages 900 --seconds 420 -v
+          - winfuzz.py win_app.exe wpf --kind menu --seed 73000 --pages 900 --seconds 420 -v
+          - winfuzz.py win_app.exe winforms --branches --kind fold --mood shift --seed 72000 --pages 900 --seconds 420 -v
+          - winfuzz.py win_app.exe winforms --branches --kind fold --mood shift --seed 73000 --pages 900 --seconds 420 -v
+          - probe.py win_app.exe start frozen many
+          - probe.py win_app.exe wpf:20000 wpfgrid:20000 wpfmany:3000
+          - probe.py win_app.exe forms:20000 tree:5000 forms:200
+          - probe.py win_app.exe web
+          - probe.py win_app.exe real typing
+        include:
+          - { os: windows-11-arm, what: probe.py win_app.exe start real typing }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: built, path: cross }
+      - run: CU="$(cygpath -w "$PWD/cu.exe")" timeout 700 python tests/${{ matrix.what }} 2>&1
