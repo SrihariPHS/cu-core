@@ -809,9 +809,14 @@ impl<P: Platform> Engine<P> {
                     if let Target::El(e) = t { at = Some(e); }
                 }
                 if into.is_none() { at = self.caret_back(act); }
-                self.all = false;
+                let all = std::mem::take(&mut self.all);
                 let was = at.as_ref().map(|e| (e.clone(), self.p.text(e)));
                 self.type_in(act, s, at, into.is_some())?;
+                // Drawn anew between the choice of all of it and the first letter: then the old text is still there, beside the new.
+                if let (true, Some((e, old))) = (all && !s.is_empty(), &was) { if let Some(e) = self.now(act, e) {
+                    let now = self.p.text(&e);
+                    if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
+                } }
                 if let Some((e, old)) = was.filter(|x| self.p.alive(&x.0)) {
                     let now = self.p.text(&e);
                     if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
