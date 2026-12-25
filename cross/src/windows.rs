@@ -1639,6 +1639,11 @@ impl Platform for Windows {
     }
     fn end_input(&mut self) {}
 
+    fn caught_up(&mut self, w: &Window<El>) -> bool {
+        let (h, start) = (window_of(w.key), Instant::now());
+        if ["WindowsForms", "HwndWrapper"].iter().any(|c| class(h).starts_with(c)) { caught_up(h, 1000); }
+        start.elapsed() > Duration::from_millis(15)
+    }
     fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> {
         let top = window_of(w.key);
         self.focus.remove(&app_pid(top));

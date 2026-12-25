@@ -364,6 +364,8 @@ impl<P: Platform> Engine<P> {
     fn caret_back(&mut self, act: &mut Act) -> Option<P::El> {
         let old = self.writing.clone()?;
         if self.p.alive(&old) { return Some(old); }
+        // What was typed can have gone with the old one.
+        if self.wrote.as_ref().is_some_and(|x| x.0 == old) { self.written_still(act); }
         let e = self.now(act, &old)?;
         let w = self.enter(act).ok()?;
         if self.p.focus(&w, &e) && self.all { let ctrl = Mods { ctrl: true, ..Mods::default() }; let _ = self.with_input(act, |x, w| x.p.key(w, "a", ctrl)); }
@@ -634,6 +636,8 @@ impl<P: Platform> Engine<P> {
     }
 
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
+        // What the app has still to draw can push it to another place.
+        if self.enter(act).is_ok_and(|w| self.p.caught_up(&w)) { act.stale = true; }
         let at = self.point(act, t)?;
         let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
         // Something else was there: a page may have moved in that very moment.
@@ -806,10 +810,16 @@ impl<P: Platform> Engine<P> {
                 }
                 if into.is_none() { at = self.caret_back(act); }
                 self.all = false;
+                let was = at.as_ref().map(|e| (e.clone(), self.p.text(e)));
                 self.type_in(act, s, at, into.is_some())?;
+                if let Some((e, old)) = was.filter(|x| self.p.alive(&x.0)) {
+                    let now = self.p.text(&e);
+                    if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
+                }
             }
             Step::Key(keys, times) => {
                 self.caret_back(act);
+                self.wrote = None; // from here on the app may send it off or tidy it up
                 for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } }
                 if keys.iter().any(|(k, _)| matches!(k.as_str(), "tab" | "return" | "enter" | "escape" | "esc")) { self.writing = None; }
                 self.all = self.writing.is_some() && keys.last().is_some_and(|(k, m)| k == "a" && *m == Mods { ctrl: true, ..Mods::default() });
