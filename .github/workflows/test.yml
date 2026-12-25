@@ -56,10 +56,11 @@ jobs:
     defaults: { run: { working-directory: cross, shell: bash } }
     strategy:
       fail-fast: false
-      matrix: { args: ["edge --seed 0", "edge --seed 1000 --covered", "edge --seed 2000 --front", "wpf --seed 0", "wpf --seed 1000 --front", "winforms --seed 0"] }
+      # Pages that stay the same, to compare, and new ones in every run; the seed of a page is said with whatever is found on it.
+      matrix: { app: [edge, wpf, winforms], how: ["--seed 0", "--seed ${GITHUB_RUN_NUMBER}300 --covered", "--seed ${GITHUB_RUN_NUMBER}600 --front"] }
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: cross, shared-key: windows }
       - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
-      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" timeout 500 python tests/winfuzz.py win_app.exe ${{ matrix.args }} --pages 500 --seconds 150 -v 2>&1
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} ${{ matrix.how }} --pages 500 --seconds 240 -v 2>&1

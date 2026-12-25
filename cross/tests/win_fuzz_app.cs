@@ -14,7 +14,7 @@ abstract class Host {
     protected Host(string port) { at = "http://127.0.0.1:" + port; }
     protected abstract void Draw(); protected abstract void Later(int ms, Action go); protected abstract void Banner(string text); public abstract void Run();
     protected void Start() {
-        var t = new Thread(() => { var w = new WebClient { Encoding = Encoding.UTF8, Proxy = null }; while (true) { try { string next = null; lock (post) if (post.Count > 0) next = post.Dequeue(); if (next != null) w.UploadString(at + "/log", next); else { var s = w.DownloadString(at + "/spec"); Later(0, () => Take(s)); Thread.Sleep(60); } } catch (WebException) { Thread.Sleep(100); } } }) { IsBackground = true };
+        var t = new Thread(() => { var w = new WebClient { Encoding = Encoding.UTF8, Proxy = null }; while (true) { try { string next = null; lock (post) if (post.Count > 0) next = post.Peek(); if (next != null) { w.UploadString(at + "/log", next); lock (post) post.Dequeue(); } else { var s = w.DownloadString(at + "/spec"); Later(0, () => Take(s)); Thread.Sleep(60); } } catch (WebException) { Thread.Sleep(100); } } }) { IsBackground = true };
         t.Start(); Tick();
     }
     void Tick() {
@@ -34,12 +34,14 @@ abstract class Host {
         }
         Redraw(); Send();
     }
-    protected void Redraw() { drawing = true; try { Draw(); } finally { drawing = false; } }
+    int drawn;
+    protected void Redraw() { drawn++; drawing = true; try { Draw(); } finally { drawing = false; } }
     void Send() { var s = json.Serialize(new Dictionary<string, object> { { "n", ++n }, { "seed", seed }, { "state", state.ToDictionary(k => k.Key.ToString(), k => k.Value) }, { "open", open.ToDictionary(k => k.ToString(), k => true) } }); lock (post) post.Enqueue(s); }
-    /* The app hears of it now, or in a while; `all`: this kind of control is drawn anew by a page that does so. */
+    /* The app hears of it now, or in a while; `all`: this kind of control is drawn anew by a page that does so. If everything was drawn
+       meanwhile, from what the app knew then, it is drawn once more: an app that goes on showing what it no longer holds is wrong by itself. */
     protected void Commit(Control c, Func<object, object> v, bool all = true, bool part = false) {
-        if (drawing) return; int page = seed;
-        Action go = () => { if (page != seed) return; state[c.id] = v(state[c.id]); Send(); if (all && mood == "redraw") Later(0, () => { if (page == seed) Redraw(); }); else if (part) Later(0, () => { if (page == seed) Redraw(); }); };
+        if (drawing || !controls.Contains(c)) return; /* a box of the page before may be left only now */ int page = seed, was = drawn;
+        Action go = () => { if (page != seed) return; state[c.id] = v(state[c.id]); Send(); if (all && mood == "redraw") Later(0, () => { if (page == seed) Redraw(); }); else if (part || drawn != was) Later(0, () => { if (page == seed) Redraw(); }); };
         if (mood == "slow") InOrder(c.id, go); else go();
     }
     /* Slow, but in order: an app that lets an old answer overtake a new one is wrong by itself. */
@@ -68,7 +70,7 @@ class Wpf : Host {
     }
     C.TextBox Box(Control c, bool lines) {
         var t = new C.TextBox { Text = Text(c), AcceptsReturn = lines }; if (lines) t.Height = 50;
-        if (c.on == "input" || c.kind == "late") t.TextChanged += (s, e) => { var v = Plain(t.Text); Commit(c, x => v, false); }; else t.LostFocus += (s, e) => { var v = Plain(t.Text); if (v != Text(c)) Commit(c, x => v); };
+        if (c.on == "input" || c.kind == "late") t.TextChanged += (s, e) => { var v = Plain(t.Text); Commit(c, x => v, false); }; else { var had = Plain(t.Text); t.LostFocus += (s, e) => { var v = Plain(t.Text); if (v != had) { had = v; Commit(c, x => v); } }; }
         return t;
     }
     protected override void Draw() {
@@ -123,7 +125,7 @@ class Forms : Host {
     F.Control Label(Control c, F.Control box) { box.Width = 220; if (c.style == 3) { box.AccessibleName = c.name; return Row(box); } return Row(new F.Label { Text = c.style == 1 ? c.name + ":" : c.name, UseMnemonic = false, AutoSize = true }, box); }
     F.TextBox Box(Control c, bool lines) {
         var t = new F.TextBox { Multiline = lines, Text = Text(c).Replace("\n", "\r\n") }; if (lines) t.Height = 50;
-        if (c.on == "input" || c.kind == "late") t.TextChanged += (s, e) => { var v = Plain(t.Text); Commit(c, x => v, false); }; else t.Validated += (s, e) => { var v = Plain(t.Text); if (v != Text(c)) Commit(c, x => v); };
+        if (c.on == "input" || c.kind == "late") t.TextChanged += (s, e) => { var v = Plain(t.Text); Commit(c, x => v, false); }; else { var had = Plain(t.Text); t.Validated += (s, e) => { var v = Plain(t.Text); if (v != had) { had = v; Commit(c, x => v); } }; }
         return t;
     }
     protected override void Draw() {
@@ -165,4 +167,4 @@ class Forms : Host {
     }
 }
 
-static class Program { [STAThread] static void Main(string[] a) { ServicePointManager.DefaultConnectionLimit = 4; (a[0] == "wpf" ? (Host)new Wpf(a[1]) : new Forms(a[1])).Run(); } }
+static class Program { [STAThread] static void Main(string[] a) { AppDomain.CurrentDomain.UnhandledException += (s, e) => System.IO.File.WriteAllText(Environment.GetEnvironmentVariable("CU_USER_LOG") + ".crash", e.ExceptionObject.ToString()); F.Application.SetUnhandledExceptionMode(F.UnhandledExceptionMode.ThrowException); ServicePointManager.DefaultConnectionLimit = 4; (a[0] == "wpf" ? (Host)new Wpf(a[1]) : new Forms(a[1])).Run(); } }

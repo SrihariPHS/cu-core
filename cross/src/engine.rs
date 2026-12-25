@@ -21,8 +21,12 @@ pub struct Reply { pub text: String, pub jpeg: Option<Vec<u8>> }
 impl From<String> for Reply { fn from(text: String) -> Self { Reply { text, jpeg: None } } }
 
 struct Memory<E> { screen: Option<Screen<E>>, ids: Ids<E>, window: Option<u64>, shot: Option<Shot>,
-    /// The drop-down that was clicked last and what it offers, until something else is done.
+    /// The drop-down that was clicked last and what it offers (nothing: it says so only while it is open), until something else is done.
     list: Option<(E, Vec<String>)> }
+/// What a step that failed leaves behind. Final: it was refused, or did something; it is never repeated. Unfound: there was nothing
+/// there to press yet. Undone: nothing came of it, and trying again does no harm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Miss { Final, Unfound, Undone }
 /// How the pixels of the last picture map to the screen: its window, its size and the screen's pixels in one of its own.
 #[derive(Clone, Copy)]
 struct Shot { window: u64, w: f64, h: f64, scale: f64 }
@@ -30,7 +34,11 @@ impl<E> Default for Memory<E> { fn default() -> Self { Memory { screen: None, id
 
 pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
     /// The box this act wrote into last and has not left since, and if it is to be left when the act ends.
-    filled: Option<(P::El, bool)> }
+    filled: Option<(P::El, bool)>,
+    /// The menu, or whatever else opens, that the step before opened.
+    opened: Option<P::El>,
+    /// The box that has the caret since a step put it there: the keys that follow are meant for it, also if it is drawn anew.
+    writing: Option<P::El> }
 
 /// The state of one running act.
 struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64>,
@@ -38,13 +46,14 @@ struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<S
     modals: Vec<u64>, question: Option<Vec<u64>>,
     /// What was on the screen when the act began.
     start: HashSet<String>,
+    miss: Miss,
 }
 
 fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) }
 fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
 
 impl<P: Platform> Engine<P> {
-    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None } }
+    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, writing: None } }
 
     pub fn call(&mut self, tool: &str, a: &Value) -> Res<Reply> {
         match tool {
@@ -276,7 +285,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.filled = None; let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None } }
+    fn begin(&mut self, app: AppInfo) -> Act { (self.filled, self.opened, self.writing) = (None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -333,6 +342,18 @@ impl<P: Platform> Engine<P> {
         true
     }
 
+    /// The box that was clicked to write in, which has the caret. If the app has drawn it anew since, it is given the caret again.
+    fn caret_back(&mut self, act: &mut Act) -> Option<P::El> {
+        let old = self.writing.clone()?;
+        if self.p.alive(&old) { return Some(old); }
+        let e = self.now(act, &old)?;
+        let w = self.enter(act).ok()?;
+        self.p.focus(&w, &e);
+        if self.filled.as_ref().is_some_and(|f| f.0 == old) { self.filled = Some((e.clone(), self.filled.take()?.1)); }
+        self.writing = Some(e.clone());
+        Some(e)
+    }
+
     /// The element itself, or what took its place if the app has made that part of its screen anew. None if it is gone.
     fn now(&mut self, act: &mut Act, e: &P::El) -> Option<P::El> {
         if self.p.alive(e) { return Some(e.clone()); }
@@ -382,7 +403,7 @@ impl<P: Platform> Engine<P> {
                 let screen = self.reread(act, None)?;
                 let are = screen.entries.iter().filter(alike).count();
                 return screen.entries.iter().find(|n| n.id == id).or_else(|| if were <= 1 && are == 1 { screen.entries.iter().find(alike) } else { None })
-                    .and_then(|n| n.target.clone()).ok_or_else(|| format!("{id} ({}) is gone from the screen", e.text));
+                    .and_then(|n| n.target.clone()).ok_or_else(|| { act.miss = Miss::Unfound; format!("{id} ({}) is gone from the screen", e.text) });
             }
         }
         e.target.ok_or_else(|| format!("{id} is not something to act on"))
@@ -410,6 +431,7 @@ impl<P: Platform> Engine<P> {
         if let Some(found) = out { return found; }
         // Scrolled out of view, or drawn without an accessibility element.
         let screen = self.reread(act, Some(name))?;
+        if let Some(e) = cell(name, &screen.entries) { self.p.scroll_into_view(&e); return Ok(Target::El(e)); }
         match find(name, &screen.entries, need, true) {
             Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone().unwrap()); }
             Match::Many(all) => return Err(format!("\"{name}\" fits {} things, use the id of the one you mean: {}", all.len(), choices(&all, &screen.entries))),
@@ -419,12 +441,39 @@ impl<P: Platform> Engine<P> {
         if need != Need::Any { if let Match::One(hit) = find(name, &screen.entries, Need::Any, false) { return Ok(hit.target.clone().unwrap()); } }
         let w = self.window(&act.app.clone())?.0;
         if let Some(e) = self.p.far_row(&w, name) { return Ok(Target::El(e)); }
+        if let Some(e) = self.far_cell(act, name)? { return Ok(Target::El(e)); }
         if need == Need::Any {
             if let Ok(spots) = self.spots(&act.app.clone()) {
                 if let Match::One(hit) = find(name, &spots, need, true) { act.notes.push(format!("\"{name}\" found by reading the picture")); return Ok(hit.target.clone().unwrap()); }
             }
         }
+        act.miss = Miss::Unfound;
         Err(format!("nothing labelled \"{name}\" on screen{}. {}", if need == Need::Any { "" } else { " that takes a value" }, nearby(name, &screen.entries, need)))
+    }
+
+    /// "Water, February" in a row that its table makes only when it comes into view: the table is moved along until it does.
+    fn far_cell(&mut self, act: &mut Act, name: &str) -> Res<Option<P::El>> {
+        let Some((_, column)) = name.rsplit_once(", ").map(|(r, c)| (r, c.to_lowercase())) else { return Ok(None) };
+        let screen = self.reread(act, None)?;
+        // The first row in view of a table that has such a column and goes on, and how far one view of it reaches.
+        let goes_on = |s: &Screen<P::El>| s.entries.iter().enumerate().find_map(|(i, e)| {
+            let (seen, all) = e.text.strip_prefix("# rows ")?.split_once(" of ")?;
+            let (a, b) = seen.split_once('-')?;
+            let (a, b, all): (f64, f64, f64) = (a.parse().ok()?, b.parse().ok()?, all.split(' ').next()?.parse().ok()?);
+            let row = s.entries[i..].iter().find(|x| x.role == "Row").filter(|x| x.places.iter().any(|p| p.to_lowercase().ends_with(&format!(", {column}"))))?;
+            if let Some(Target::El(x)) = &row.target { Some((x.clone(), (b - a).max(1.0) / (all - (b - a)).max(1.0))) } else { None }
+        });
+        let Some((_, step)) = goes_on(&screen) else { return Ok(None) };
+        let (mut at, until) = (0.0, act.end.min(Instant::now() + Duration::from_secs(8)));
+        while Instant::now() < until && !stopped() {
+            let Some((row, _)) = goes_on(&self.reread(act, None)?) else { return Ok(None) };
+            if !self.p.scroll_to(&row, f64::min(at, 1.0)) { return Ok(None); }
+            self.p.quiet(&act.app, 200);
+            if let Some(e) = cell(name, &self.reread(act, None)?.entries) { self.p.scroll_into_view(&e); return Ok(Some(e)); }
+            if at >= 1.0 { break; }
+            at += step;
+        }
+        Ok(None)
     }
 
     /// One look at the screen for it. None if it is not there (yet).
@@ -480,13 +529,14 @@ impl<P: Platform> Engine<P> {
             at = s.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center());
             at.is_some()
         });
+        if at.is_none() { act.miss = Miss::Unfound; }
         at.ok_or("element has no place on screen".into())
     }
 
     fn enter(&mut self, act: &mut Act) -> Res<Window<P::El>> {
         if !act.inside {
             let left = act.end.saturating_duration_since(Instant::now()).as_millis() as u64;
-            if !self.p.enter(&act.app, left.max(100)) { return Err(if stopped() { "stopped".into() } else { "another agent kept this app busy; try again".into() }); }
+            if !self.p.enter(&act.app, left.max(100)) { act.miss = Miss::Final; return Err(if stopped() { "stopped".into() } else { "another agent kept this app busy; try again".into() }); }
             act.inside = true;
             self.look_around(act)?;
         } else { self.follow(act)?; }
@@ -523,12 +573,13 @@ impl<P: Platform> Engine<P> {
             // Save, Next, OK... are often enabled a moment after the field before them is filled in.
             if !right && entry.as_ref().is_some_and(|x| !x.enabled) {
                 let app = act.app.clone();
-                if !self.until(&app, 400, |s| s.reread(act, None).is_ok() && s.entry(act, e).is_none_or(|x| x.enabled)) { return Err("it is disabled (greyed out)".into()); }
+                if !self.until(&app, 400, |s| s.reread(act, None).is_ok() && s.entry(act, e).is_none_or(|x| x.enabled)) { act.miss = Miss::Final; return Err("it is disabled (greyed out)".into()); }
             }
             if right { if plain && self.p.show_menu(e) { return Ok(()); } }
             else if count == 1 && plain {
                 if let Some(entry) = &entry {
                     if entry.is_text() || entry.role == "Stepper" {
+                        self.writing = Some(e.clone());
                         let w = self.enter(act)?;
                         if self.p.focus(&w, e) { return Ok(()); }
                         self.press_mouse(act, t, false, 1, mods)?;
@@ -539,7 +590,9 @@ impl<P: Platform> Engine<P> {
                     }
                     if entry.role == "Row" && self.p.select(e) { return Ok(()); }
                 }
-                if self.p.press(e)? || self.p.select(e) { return Ok(()); }
+                // An error says that it was not pressed.
+                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") { Miss::Final } else { Miss::Undone })?;
+                if pressed || self.p.select(e) { return Ok(()); }
             }
         }
         self.press_mouse(act, t, right, count, mods)
@@ -547,7 +600,10 @@ impl<P: Platform> Engine<P> {
 
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
         let at = self.point(act, t)?;
-        self.mouse(act, at, Mouse::Click { right, count }, mods)
+        let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
+        // Something else was there: a page may have moved in that very moment.
+        if r.is_err() { act.miss = Miss::Undone; }
+        r
     }
 
     fn value_of(&self, app: &AppInfo, e: &P::El) -> Option<String> { self.apps.get(&app.pid)?.screen.as_ref()?.entries.iter().find(|x| matches!(&x.target, Some(Target::El(t)) if t == e)).map(|x| x.value.clone()) }
@@ -555,6 +611,48 @@ impl<P: Platform> Engine<P> {
     fn entry(&self, act: &Act, e: &P::El) -> Option<Entry<P::El>> {
         let m = self.apps.get(&act.app.pid)?;
         m.screen.iter().flat_map(|s| s.entries.iter()).chain(m.ids.known.values()).find(|x| matches!(&x.target, Some(Target::El(t)) if t == e)).cloned()
+    }
+
+    /// One rule for every step. One that names a state ("Country is Japan") and not a deed can be done again without harm: before it is
+    /// called a failure, it is done again from the start, with everything looked up anew, once the app has come to rest. A press is a
+    /// deed, and only repeated if nothing was pressed yet.
+    fn carry_out(&mut self, act: &mut Act, step: &Step) -> Res<()> {
+        let waits = matches!(step, Step::Wait(_) | Step::WaitFor(..) | Step::Expect(..));
+        let opened = if waits { None } else { self.opened.take() };
+        let list = self.apps.get(&act.app.pid).and_then(|m| m.list.clone());
+        if !waits && !matches!(step, Step::Key(..) | Step::Type(_, None)) { self.writing = None; }
+        let begun = Instant::now();
+        for turn in 0.. {
+            let said = act.notes.len();
+            act.miss = Miss::Final;
+            let Err(why) = self.run(act, step) else { return Ok(()) };
+            if waits || act.miss == Miss::Final || turn == 2 || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
+            // An item of a menu that the step before opened: the menu may have closed again.
+            let again = turn == 0 && matches!(step, Step::Click { on: Ref::Name(_), .. }) && opened.as_ref().is_some_and(|e| self.open_again(act, e));
+            if !again && act.miss == Miss::Unfound && !self.coming_up(act) { return Err(why); }
+            act.notes.truncate(said);
+            if let (Some(l), Some(m)) = (&list, self.apps.get_mut(&act.app.pid)) { m.list = Some(l.clone()); }
+            self.p.quiet(&act.app, 600);
+            act.stale = true;
+        }
+        unreachable!("the third turn is the last")
+    }
+
+    fn open_again(&mut self, act: &mut Act, e: &P::El) -> bool {
+        if self.reread(act, None).is_err() { return false; }
+        let Some(e) = self.now(act, e) else { return false };
+        let closed = match self.entry(act, &e).map(|x| x.open()) { None | Some(Some(true)) => false, Some(Some(false)) => true, Some(None) => self.p.windows(&act.app).is_ok_and(|all| !all.iter().any(|w| w.popup)) };
+        closed && (self.p.expand(&e, true) || self.p.press(&e) == Ok(true))
+    }
+
+    /// Is the app still busy with what it shows, or is there nothing on its page yet?
+    fn coming_up(&mut self, act: &mut Act) -> bool {
+        if self.p.busy(&act.app) { return true; }
+        let mut look = |s: &mut Self| s.reread(act, None).ok().map(|x| (x.busy || x.entries.iter().position(|e| e.role == "WebArea").is_some_and(|i| !x.entries[i + 1..].iter().any(|e| e.is_control())), x.entries.iter().filter(|e| e.is_control()).map(|e| e.id.clone()).collect::<Vec<_>>()));
+        let was = look(self);
+        sleep(250);
+        let now = look(self);
+        now.as_ref().is_none_or(|n| n.0) || was != now
     }
 
     fn run(&mut self, act: &mut Act, step: &Step) -> Res<()> {
@@ -577,14 +675,16 @@ impl<P: Platform> Engine<P> {
             _ => { self.enter(act)?; if act.stale { self.p.quiet(&act.app, 300); } }
         }
         // What a drop-down offers can be clicked next. Keys go to the list itself, so then it has to be unfolded.
-        if let Some((e, names)) = self.apps.get_mut(&act.app.pid).and_then(|m| m.list.take()) {
+        if let Some((mut e, mut names)) = self.apps.get_mut(&act.app.pid).and_then(|m| m.list.take()) {
+            let known = !names.is_empty();
+            if let (false, Step::Click { on: Ref::Name(_), right: false, count: 1, .. }) = (known, step) { self.becomes(act, &mut e, 800, |s, e| { names = s.p.offers(e); !names.is_empty() }); }
             match step {
                 Step::Click { on: Ref::Name(n), right: false, count: 1, mods, .. } if *mods == Mods::default() => if let Some(name) = names.iter().find(|x| x.to_lowercase() == n.to_lowercase()) {
                     let r = self.set(act, &e, &Value::from(name.as_str()));
                     act.stale = true;
                     return r;
                 },
-                Step::Key(..) | Step::Type(_, None) => { if let Some(e) = self.now(act, &e) { self.press_mouse(act, &Target::El(e), false, 1, Mods::default())?; self.p.quiet(&act.app, 300); } }
+                Step::Key(..) | Step::Type(_, None) if known => { if let Some(e) = self.now(act, &e) { self.press_mouse(act, &Target::El(e), false, 1, Mods::default())?; self.p.quiet(&act.app, 300); } }
                 _ => {}
             }
         }
@@ -608,9 +708,13 @@ impl<P: Platform> Engine<P> {
                 let mut t = self.aim(act, on, Need::Any)?;
                 if let (Target::El(e), false, 1, true) = (&t, right, count, *mods == Mods::default()) {
                     // In the background a list is not unfolded over the user's windows: what it offers is known without.
-                    if self.role(act, e) == "PopUpButton" {
+                    let entry = self.entry(act, e);
+                    let role = entry.as_ref().map_or("", |x| x.role);
+                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); }
+                    if role == "PopUpButton" {
                         let names = self.p.offers(e);
-                        if !names.is_empty() {
+                        if names.is_empty() { if let Some(m) = self.apps.get_mut(&act.app.pid) { m.list = Some((e.clone(), names)); } }
+                        else {
                             act.notes.push(format!("it offers: {}. Click one of these, or use set", clip(&names.join(", "), 600)));
                             if let Some(m) = self.apps.get_mut(&act.app.pid) { m.list = Some((e.clone(), names)); }
                             return Ok(());
@@ -623,7 +727,14 @@ impl<P: Platform> Engine<P> {
                         act.stale = true;
                         if let Target::El(e) = &t { t = match self.now(act, e) { Some(e) => Target::El(e), None => self.resolve(act, on, Need::Any)? }; }
                     }
-                    self.click(act, &t, *right, *count, *mods)?;
+                    act.miss = Miss::Final;
+                    let mut r = self.click(act, &t, *right, *count, *mods);
+                    // Pressed twice of three times is not to be begun again: only the one that did not come about is.
+                    if i > 0 && r.is_err() {
+                        if act.miss == Miss::Undone { self.p.quiet(&act.app, 300); t = self.resolve(act, on, Need::Any)?; r = self.click(act, &t, *right, *count, *mods); }
+                        act.miss = Miss::Final;
+                    }
+                    r?;
                 }
             }
             Step::Hover(on) => { let t = self.resolve(act, on, Need::Any)?; let at = self.point(act, &t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
@@ -649,9 +760,14 @@ impl<P: Platform> Engine<P> {
                     self.confirm_moved(act, &t)?;
                     if let Target::El(e) = t { at = Some(e); }
                 }
+                if into.is_none() { at = self.caret_back(act); }
                 self.type_in(act, s, at, into.is_some())?;
             }
-            Step::Key(keys, times) => for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } },
+            Step::Key(keys, times) => {
+                self.caret_back(act);
+                for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } }
+                if keys.iter().any(|(k, _)| matches!(k.as_str(), "tab" | "return" | "enter" | "escape" | "esc")) { self.writing = None; }
+            }
             Step::Replace { on, find, with, all } => {
                 let e = match self.holder(act, on, find)? { Some(e) => e, None => self.element(act, on, Need::Value)? };
                 self.before_writing(act);
@@ -757,6 +873,7 @@ impl<P: Platform> Engine<P> {
         if at.is_some_and(|p| p.x >= there.x && p.x <= there.x + there.w && p.y >= there.y && p.y <= there.y + there.h) { return Ok(()); }
         let app = act.app.clone();
         if self.until(&app, 400, |s| s.reread(act, None).is_ok_and(|now| held(&now).is_none_or(|now| now.0 != was))) { return Ok(()); }
+        act.miss = Miss::Undone;
         Err(format!("this did not take the caret, which is still in \"{}\"; nothing was typed", clip(&name, 40)))
     }
 
@@ -767,14 +884,18 @@ impl<P: Platform> Engine<P> {
         if self.p.insert_text(&w, s) { if let Some(e) = at { self.filled = Some((e, leave)); } return Ok(()); }
         let caret = |screen: Screen<P::El>| screen.entries.into_iter().find(|e| e.focused && e.is_text()).and_then(|e| if let Some(Target::El(x)) = e.target { Some(x) } else { None });
         let Some(mut e) = (match at { Some(e) => Some(e), None => self.reread(act, None).ok().and_then(caret) }) else { return self.with_input(act, |x, w| x.p.type_text(w, s)) };
-        let was = self.p.text(&e);
-        self.with_input(act, |x, w| x.p.type_text(w, s))?;
-        // A line end can send the text off, and the box is empty again or gone.
-        if s.is_empty() || s.contains('\n') && self.role(act, &e) != "TextArea" { return Ok(()); }
-        self.filled = Some((e.clone(), leave));
+        let (was, first) = (self.p.text(&e), e.clone());
         let mut now = was.clone();
-        let begun = Instant::now();
-        if self.becomes(act, &mut e, 1000, |x, e| { now = x.p.text(e); (now != was || begun.elapsed() > Duration::from_millis(100) && same(&now, s)) && (took(&now, s, &was) || same(&now, s) || hidden(&now)) }) { return Ok(()); }
+        for turn in 0..2 {
+            self.with_input(act, |x, w| x.p.type_text(w, s))?;
+            // A line end can send the text off, and the box is empty again or gone.
+            if s.is_empty() || s.contains('\n') && self.role(act, &e) != "TextArea" { return Ok(()); }
+            self.filled = Some((e.clone(), leave));
+            let begun = Instant::now();
+            if self.becomes(act, &mut e, 1000, |x, e| { now = x.p.text(e); (now != was || begun.elapsed() > Duration::from_millis(100) && same(&now, s)) && (took(&now, s, &was) || same(&now, s) || hidden(&now)) }) { return Ok(()); }
+            // Drawn anew under the first letter, and none of them reached what stands there now.
+            if turn > 0 || now != was || e == first || !self.p.focus(&w, &e) { break; }
+        }
         // A box may write things its own way, or send them off and be empty again.
         if now != was { act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60))); return Ok(()); }
         // Nor does every editor say what is in it.
@@ -818,18 +939,22 @@ impl<P: Platform> Engine<P> {
         Ok(())
     }
 
-    /// Wait up to `ms` for something, and longer while the app is so busy that it cannot have got to it.
+    /// Wait up to `ms` for something. Time in which the app was so busy that it did not answer is no time it had for it.
     fn until(&mut self, app: &AppInfo, ms: u64, mut f: impl FnMut(&mut Self) -> bool) -> bool {
-        let (end, last) = (Instant::now() + Duration::from_millis(ms), Instant::now() + Duration::from_millis(ms + 4000));
+        let (mut end, last) = (Instant::now() + Duration::from_millis(ms), Instant::now() + Duration::from_millis(ms + 4000));
         loop {
+            let asked = Instant::now();
             if f(self) { return true; }
-            if stopped() || Instant::now() >= last || Instant::now() >= end && !self.p.busy(app) { return false; }
+            if asked.elapsed() > Duration::from_millis(400) { end += asked.elapsed(); }
+            if stopped() || Instant::now() >= last { return false; }
+            if Instant::now() >= end { if !self.p.busy(app) { return false; } end = Instant::now() + Duration::from_millis(ms.min(300)); }
             sleep(12);
         }
     }
 
     fn set(&mut self, act: &mut Act, e: &P::El, v: &Value) -> Res<()> {
         // If the page draws itself anew just then, what took the place of this is meant.
+        act.miss = Miss::Undone;
         let mut e = self.now(act, e).ok_or("it is gone from the screen")?;
         let role = self.role(act, &e);
         let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
@@ -863,7 +988,7 @@ impl<P: Platform> Engine<P> {
             }
         }
         if let (true, Some(now)) = (toggle, self.p.checked(&e)) {
-            let on = on_or_off(&s).ok_or_else(|| format!("this is on or off: give true or false, not \"{}\"", clip(&s, 40)))?;
+            let Some(on) = on_or_off(&s) else { act.miss = Miss::Final; return Err(format!("this is on or off: give true or false, not \"{}\"", clip(&s, 40))) };
             if now == on { return Ok(()); }
             if !self.p.press(&e)? { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
             return if self.becomes(act, &mut e, 2000, |x, e| x.p.checked(e) == Some(on)) { Ok(()) } else { Err(format!("pressed, but it is still {}", if on { "off" } else { "on" })) };
@@ -875,18 +1000,22 @@ impl<P: Platform> Engine<P> {
             "Row" | "Cell" => {
                 let w = self.enter(act)?;
                 if let Some(done) = self.p.rename(&w, &e, &s) { act.notes.push(format!("the file is now \"{}\"", done?)); return Ok(()); }
-                if self.p.set_text(&e, &s) && self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == s) { return Ok(()); }
+                // What it shows counts, not what it answers: it may be drawn anew before it has.
+                let told = self.p.set_text(&e, &s);
+                if self.becomes(act, &mut e, if told { 1000 } else { 300 }, |x, e| x.p.text(e) == s) { return Ok(()); }
                 // Selecting everything here would select the whole list, and the text would go to its search.
                 return Err("this item does not take a value: double_click it, or select it and press f2, then type".into());
             }
             _ if is_text(role) => {}
             // Clicking anything else would press it.
-            _ => return if self.p.set_text(&e, &s) && self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == s) { Ok(()) } else {
+            _ => return if { let told = self.p.set_text(&e, &s); self.becomes(act, &mut e, if told { 1000 } else { 300 }, |x, e| x.p.text(e) == s) } { Ok(()) } else {
                 let there = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).map(|x| nearby("", &x.entries, Need::Value)).unwrap_or_default();
+                if !role.is_empty() { act.miss = Miss::Final; }
                 Err(format!("{} cannot be given a value: click it, or name the field you mean. {there}", if role.is_empty() { "this" } else { role }))
             },
         }
         self.write(act, &mut e, &s)?;
+        self.writing = Some(e.clone());
         self.filled = Some((e, true));
         Ok(())
     }
@@ -940,6 +1069,11 @@ impl<P: Platform> Engine<P> {
     fn choose(&mut self, act: &mut Act, e: &mut P::El, s: &str) -> Res<()> {
         let w = self.enter(act)?;
         let old = self.p.text(e);
+        // What is chosen already is not pressed again: a list may take it back. If it is open, it is closed.
+        if self.role(act, e) == "PopUpButton" && old.trim().to_lowercase() == s.to_lowercase() {
+            if self.reread(act, None).is_ok() && self.entry(act, e).and_then(|x| x.open()) == Some(true) { self.p.expand(e, false); }
+            return Ok(());
+        }
         // Picked is not taken: a list can mark the option and leave the control, and the page behind it, as they were.
         let want = s.to_lowercase();
         let exact = self.p.offers(e).iter().any(|n| n.trim().to_lowercase() == want);
@@ -957,9 +1091,11 @@ impl<P: Platform> Engine<P> {
     }
 
     fn set_number(&mut self, act: &mut Act, e: &mut P::El, s: &str, slider: bool) -> Res<()> {
+        act.miss = Miss::Final;
         let want: f64 = s.trim_matches([' ', '%']).parse().ok().filter(|n: &f64| n.is_finite()).ok_or("needs a number")?;
+        act.miss = Miss::Undone;
         let known = self.p.number(e);
-        if let Some((_, lo, hi)) = known { if want < lo || want > hi { return Err(format!("range is {lo}..{hi}")); } }
+        if let Some((_, lo, hi)) = known { if want < lo || want > hi { act.miss = Miss::Final; return Err(format!("range is {lo}..{hi}")); } }
         // A slider goes in steps too small to matter; a number is that number.
         let near = known.filter(|_| slider).map_or(1e-6, |(_, lo, hi)| ((hi - lo) * 0.004).max(1e-6));
         if known.is_some() && self.p.set_number(e, want) && self.becomes(act, e, 400, |x, e| x.p.number(e).is_some_and(|n| (n.0 - want).abs() <= near)) { return Ok(()); }
@@ -972,6 +1108,7 @@ impl<P: Platform> Engine<P> {
         // Click the track where the value sits, then correct for the knob's own width.
         let mut aim = want;
         for _ in 0..4 {
+            self.point(act, &Target::El(e.clone()))?; // out of view it has no place to click
             let r = self.p.rect(e).ok_or("it has no place on screen")?;
             let t = ((aim - lo) / (hi - lo)).clamp(0.0, 1.0);
             let at = if r.h > r.w { Point { x: r.x + r.w / 2.0, y: r.y + r.h * (1.0 - t) } } else { Point { x: r.x + r.w * t, y: r.y + r.h / 2.0 } };
@@ -990,7 +1127,9 @@ impl<P: Platform> Engine<P> {
 
     /// Each part of a date takes its own keys.
     fn set_date(&mut self, act: &mut Act, e: &mut P::El, s: &str) -> Res<()> {
+        act.miss = Miss::Final;
         let when = dates::parse(s).ok_or_else(|| format!("cannot read \"{}\" as a date or time: write 2027-03-14, 14:30 or 2027-03-14 14:30", clip(s, 40)))?;
+        act.miss = Miss::Undone;
         let wanted = |parts: &[Part<P::El>]| -> Vec<(usize, dates::Kind, String, u32)> {
             let kinds = dates::kinds(parts);
             let twelve = kinds.contains(&Some(dates::Kind::Half));
@@ -1137,7 +1276,7 @@ impl<P: Platform> Engine<P> {
         let (mut done, mut out, mut failed) = (vec![], String::new(), false);
         for (i, step) in steps.iter().enumerate() {
             let t = Instant::now();
-            let r = self.run(act, step);
+            let r = self.carry_out(act, step);
             let said = self.describe(act, step);
             if trace { eprintln!("{:.0} ms  {said}", t.elapsed().as_secs_f64() * 1000.0); }
             if let Err(e) = r {

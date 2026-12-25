@@ -3,6 +3,7 @@
 use crate::dates::When;
 use crate::platform::*;
 use crate::tidy::{head, number, tidy};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -86,11 +87,13 @@ pub struct Windows {
     turn: Option<Turn>, guard: Guard,
     /// Text boxes drawn by their app have no focus of their own while in the background: this is where we type, per app.
     focus: HashMap<u32, El>,
+    /// When something was last done to a page, which may answer by drawing itself anew.
+    stirred: Cell<Option<Instant>>,
     /// The window an act with `foreground` brought up. While it is in front, real input is used.
     front: Option<isize>,
     /// Browsers build their tree when first asked.
     woken: HashSet<u32>,
-    work: Work, awake: Awake,
+    work: RefCell<Work>, awake: Awake,
 }
 
 fn e<T>(r: windows::core::Result<T>, what: &str) -> Res<T> { r.map_err(|x| format!("{what}: {}", x.message())) }
@@ -499,7 +502,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), front: None, woken: HashSet::new(), work: Work::default(), awake: Awake::new() })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), stirred: Cell::new(None), front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
         }
     }
 
@@ -516,8 +519,7 @@ impl Windows {
         let field = self.element(h)?;
         self.focus(w, &field);
         self.set_text(&field, text);
-        let end = Instant::now() + Duration::from_millis(400);
-        while said(h) != text { if Instant::now() > end { return Some(Err(format!("typed, but it reads \"{}\"", said(h)))); } std::thread::sleep(Duration::from_millis(10)); }
+        if !self.wait(h, 400, &|| said(h) == text) { return Some(Err(format!("typed, but it reads \"{}\"", said(h)))); }
         Some(Ok(()))
     }
 
@@ -526,7 +528,7 @@ impl Windows {
     fn choose_on_page(&mut self, w: &Window<El>, el: &El, x: &IUIAutomationElement, q: &str) -> Res<bool> {
         let Some(value) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return Ok(false) };
         let reads = || unsafe { value.CurrentValue() }.map(|v| v.to_string().trim().to_lowercase()).unwrap_or_default();
-        let wait = |ms: u64, ok: &dyn Fn() -> bool| { let end = Instant::now() + Duration::from_millis(ms); loop { if ok() { return true; } if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(15)); } };
+        let wait = |ms: u64, ok: &dyn Fn() -> bool| self.wait(window_of(w.key), ms, ok);
         // Pressed once more, the option that is chosen would be taken back.
         if reads() == q { return Ok(true); }
         self.keyboard(window_of(w.key), el);
@@ -546,7 +548,7 @@ impl Windows {
         if done || !self.keyboard(window_of(w.key), el) { return Ok(done); }
         // One by one, as with the arrow keys.
         if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
-        Ok(wait(600, &took))
+        Ok(self.wait(window_of(w.key), 600, &took))
     }
 
     fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
@@ -660,6 +662,19 @@ impl Windows {
         // Each table and list counts its own rows.
         if matches!(role, "Table" | "List") || n.children.iter().any(|c| c.role == "Row" && c.row == 0) { number(&mut n.children, &mut k); }
         if role == "Table" && n.total_rows == 0 { n.total_rows = rows.max(k); }
+        // Windows Forms makes its rows anew each time somebody asks: they are known by their list and by what they are called.
+        if own != 0 && kind_of.to_lowercase().contains("windowsforms10") && matches!(role, "Table" | "List") && kind != UIA_TreeControlTypeId {
+            let mut names: HashMap<String, i32> = HashMap::new();
+            for r in n.children.iter_mut().filter(|r| r.role == "Row") {
+                let name = r.children.first().map_or(&r.label, |c| &c.label).clone();
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                name.hash(&mut h);
+                let nth = names.entry(name).and_modify(|k| *k += 1).or_default();
+                r.el.id = n.el.id.iter().copied().chain([h.finish() as i32, *nth]).collect();
+                let id = r.el.id.clone();
+                for (i, c) in r.children.iter_mut().enumerate().filter(|(_, c)| c.role == "Cell") { c.el.id = id.iter().copied().chain([i as i32]).collect(); }
+            }
+        }
         if n.role == "Text" && crate::screen::holds_control(&n.children) { n.role = "Group"; n.label.clear(); }
         tidy(&mut n);
         Some(n)
@@ -797,9 +812,46 @@ impl Windows {
         let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
         if has() && mine() { return true; }
         if !self.take_keys(top, x) { return false; }
-        let end = Instant::now() + Duration::from_millis(400);
-        while !(has() && mine()) { if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(5)); }
-        true
+        self.wait(top, 400, &|| has() && mine())
+    }
+
+    /// Wait up to `ms` for something. Time in which the app did not answer is no time it had for it.
+    fn wait(&self, h: HWND, ms: u64, ok: &dyn Fn() -> bool) -> bool {
+        let (mut end, last) = (Instant::now() + Duration::from_millis(ms), Instant::now() + Duration::from_millis(ms + 3000));
+        loop {
+            if ok() { return true; }
+            if Instant::now() >= last || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return false; }
+            if Instant::now() >= end { if !self.held_up(h) { return ok(); } end = Instant::now() + Duration::from_millis(ms.min(200)); }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// It does not look at what it is sent, or is hard at work.
+    fn held_up(&self, h: HWND) -> bool {
+        let (pid, mut work) = (app_pid(h), self.work.borrow_mut());
+        if work.never_rests(pid) { return false; }
+        if !answers(h) { return true; }
+        work.look(pid);
+        std::thread::sleep(Duration::from_millis(20));
+        work.look(pid).into_iter().any(|u| u > 0.5)
+    }
+
+    /// False if the page does not have it any more. True also if that cannot be found out.
+    fn still_there(&self, el: &El) -> bool {
+        let (Some(x), Some(top)) = (&el.e, self.holder(el).map(|h| unsafe { GetAncestor(h, GA_ROOT) })) else { return true };
+        let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
+        // What opens may close when it loses the caret.
+        if !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s != ExpandCollapseState_LeafNode)) { return true; }
+        if yes(unsafe { x.CurrentHasKeyboardFocus() }) {
+            let mut up = x.clone();
+            loop {
+                let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return false };
+                up = p;
+                if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break; }
+            }
+            if !self.take_keys(top, &up) || !self.wait(top, 400, &|| !yes(unsafe { x.CurrentHasKeyboardFocus() })) { return true; }
+        }
+        // If it is there after all that time, it only does not want the caret.
+        self.keyboard(top, el) || unsafe { x.CurrentControlType() }.is_ok()
     }
 
     /// Its window would come to the front with it, if it could. UI Automation's own SetFocus brings it there even so.
@@ -813,6 +865,8 @@ impl Windows {
     /// Give a control the keyboard within its own window, which stays where it is.
     fn give_keys(&self, top: HWND, h: HWND) -> bool {
         if gui(top).hwndFocus == h { return true; }
+        // One that hangs would hold us up for as long.
+        if send(h, WM_NULL, 0, 0).is_none() { return false; }
         unsafe {
             let (me, there) = (GetCurrentThreadId(), thread(h).0);
             let joined = me != there && AttachThreadInput(me, there, true).as_bool();
@@ -1112,7 +1166,9 @@ impl Platform for Windows {
         Ok(Tree { root, busy: false, partial })
     }
 
-    fn alive(&mut self, el: &El) -> bool { match &el.e { None => el.plain().is_some_and(|h| unsafe { IsWindow(Some(h)).as_bool() }), Some(x) => el.home().is_none_or(|h| unsafe { IsWindow(Some(h)).as_bool() }) && unsafe { x.CurrentControlType().is_ok() } } }
+    fn alive(&mut self, el: &El) -> bool { match &el.e { None => el.plain().is_some_and(|h| unsafe { IsWindow(Some(h)).as_bool() }), Some(x) => el.home().is_none_or(|h| unsafe { IsWindow(Some(h)).as_bool() }) && unsafe { x.CurrentControlType().is_ok() }
+        // What WPF has taken off the window goes on answering, but has no place any more. Nor has a row that is only out of view.
+        && (matches!(x_kind(el), UIA_DataItemControlTypeId | UIA_ListItemControlTypeId) || el.framework() != "WPF" || unsafe { x.CurrentBoundingRectangle() }.is_ok_and(|r| r.right > r.left)) } }
 
     fn rect(&mut self, el: &El) -> Option<Rect> {
         let Some(x) = &el.e else { return el.plain().map(frame) };
@@ -1134,8 +1190,17 @@ impl Platform for Windows {
             // In WPF a press is more than a changed mark: only a key or the mouse makes the app do what it does when it is pressed.
             if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
                 if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
-                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?; return Ok(true); }
+                let was = mark(el);
+                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?;
+                    // The next press could overtake the key.
+                    if was != Some(true) || x_kind(el) != UIA_RadioButtonControlTypeId { self.wait(top, 500, &|| mark(el) != was); }
+                    return Ok(true); }
                 return Err("it did not take the keyboard while its window is behind, so it could not be pressed: use foreground".into());
+            }
+            // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
+            // itself can give something the caret, so what gets it is there.
+            if on_page(el) && matches!(x_kind(el), UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId) {
+                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) && !self.still_there(el) { return Err("the page has just put another in its place; nothing was pressed".into()); }
             }
             // The list of a drop-down closes at once if the page does not have the keyboard.
             if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { self.keyboard(top, el); } }
@@ -1206,15 +1271,13 @@ impl Platform for Windows {
         // A box with a window of its own is left for the next thing that takes the keyboard.
         if let Some(h) = el.hwnd().filter(|h| *h != top && edits(*h)) {
             if gui(top).hwndFocus != h { return false; }
-            // What the box is a part of gives the keyboard back to it.
-            let mut n = h;
-            for _ in 0..60 {
-                let Ok(next) = (unsafe { GetNextDlgTabItem(top, Some(n), false) }) else { return false };
-                if next == h || next == n { return false; }
-                n = next;
-                if !unsafe { IsChild(n, h) }.as_bool() && { self.give_keys(top, n); gui(top).hwndFocus != h } { return true; }
-            }
-            return false;
+            // The next that takes the keyboard, after it if there is one. (GetNextDlgTabItem never returns from some windows.) What the
+            // box is a part of gives the keyboard back to it, and a radio button that gets it is chosen by that.
+            let all = each_window(Some(top));
+            let at = all.iter().position(|x| *x == h).map_or(0, |i| i + 1);
+            let able = |x: &HWND| *x != h && style(*x).0 & (WS_TABSTOP.0 | WS_VISIBLE.0 | WS_DISABLED.0) == WS_TABSTOP.0 | WS_VISIBLE.0 && unsafe { IsWindowVisible(*x).as_bool() && IsWindowEnabled(*x).as_bool() && !IsChild(*x, h).as_bool() }
+                && !(class(*x).to_lowercase().contains("button") && matches!(style(*x).0 & 0xf, 4 | 9));
+            return all[at..].iter().chain(&all[..at]).filter(|x| able(x)).take(8).any(|n| { self.give_keys(top, *n); gui(top).hwndFocus != h });
         }
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let Some(x) = el.e.clone().filter(|x| has(x)) else { return false };
@@ -1232,10 +1295,9 @@ impl Platform for Windows {
             all.ok().and_then(|a| (0..unsafe { a.Length() }.unwrap_or(0)).filter_map(|i| unsafe { a.GetElement(i) }.ok()).find(|o| able(o) && !unsafe { self.uia.CompareElements(o, &x) }.is_ok_and(|b| b.as_bool())))
         };
         let Some(up) = next else { return false };
+        self.stirred.set(Some(Instant::now()));
         if !self.take_keys(top, &up) { return false; }
-        let end = Instant::now() + Duration::from_millis(400);
-        while has(&x) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
-        !has(&x)
+        self.wait(top, 400, &|| !has(&x))
     }
 
     fn far_row(&mut self, w: &Window<El>, name: &str) -> Option<El> {
@@ -1283,6 +1345,7 @@ impl Platform for Windows {
             if !el.pattern::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId).is_some_and(|p| p.ScrollIntoView().is_ok()) { return false; }
         }
         // Wait until it has arrived.
+        if let (Some(h), Some(x)) = (self.holder(el), &el.e) { self.wait(h, 400, &|| !unsafe { x.CurrentIsOffscreen() }.is_ok_and(|b| b.as_bool())); }
         let mut was = self.rect(el);
         for _ in 0..30 { std::thread::sleep(Duration::from_millis(15)); let now = self.rect(el); if now == was && now.is_some() { break; } was = now; }
         true
@@ -1320,6 +1383,7 @@ impl Platform for Windows {
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
         if on_page(el) && el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) { return false; }
+        self.stirred.set(Some(Instant::now()));
         let done = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() });
         // A table of WPF hands a changed row on to its app when it is done with the row, which it is told by pressing it.
         if done && el.framework() == "WPF" && el.pattern::<IUIAutomationGridItemPattern>(UIA_GridItemPatternId).is_some() {
@@ -1367,13 +1431,7 @@ impl Platform for Windows {
         send(h, EM_SETSEL, a, b as isize).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some()
     }
 
-    fn checked(&mut self, el: &El) -> Option<bool> {
-        if let Some(h) = el.plain() { return send(h, BM_GETCHECK, 0, 0).map(|v| v == 1); }
-        unsafe {
-            if let Some(s) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId).and_then(|p| p.CurrentToggleState().ok()) { return Some(s == ToggleState_On); }
-            el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentIsSelected().ok()).map(|b| b.as_bool())
-        }
-    }
+    fn checked(&mut self, el: &El) -> Option<bool> { if let Some(h) = el.plain() { return send(h, BM_GETCHECK, 0, 0).map(|v| v == 1); } mark(el) }
 
     fn number(&mut self, el: &El) -> Option<(f64, f64, f64)> {
         if let Some(h) = el.trackbar() { return track(h); }
@@ -1430,7 +1488,7 @@ impl Platform for Windows {
     fn offers(&mut self, el: &El) -> Vec<String> {
         let names = match el.hwnd().filter(|h| class(*h).to_lowercase().contains("combobox")) {
             Some(h) => combo_items(h),
-            None => el.e.as_ref().filter(|_| on_page(el)).map(|x| self.options(x)).unwrap_or_default().into_iter().map(|o| o.1).collect(),
+            None => el.e.as_ref().map(|x| self.options(x)).unwrap_or_default().into_iter().map(|o| o.1).collect(),
         };
         names.into_iter().filter(|n| !n.is_empty()).collect()
     }
@@ -1604,28 +1662,24 @@ impl Platform for Windows {
     /// Until it has rested for a moment. Longer than `ms` only while it is hard at work, or does not look at what it is sent.
     fn quiet(&mut self, app: &AppInfo, ms: u64) {
         let start = Instant::now();
-        let patience = Duration::from_millis(ms + if self.work.never_rests(app.pid) { 0 } else { 3000 });
+        let patience = Duration::from_millis(ms + if self.work.borrow().never_rests(app.pid) { 0 } else { 3000 });
         let window = tops().into_iter().find(|t| t.pid == app.pid).map(|t| t.h);
         let (mut calm, mut hard) = (0, 0);
-        self.work.look(app.pid);
+        self.work.borrow_mut().look(app.pid);
         loop {
             std::thread::sleep(Duration::from_millis(5));
-            let most = self.work.look(app.pid).into_iter().fold(0.0, f64::max);
+            let most = self.work.borrow_mut().look(app.pid).into_iter().fold(0.0, f64::max);
             if most < 0.03 { calm += 1 } else { calm = 0 }
             hard = if most > 0.5 { 4 } else { (hard - 1).max(0) };
             let now = start.elapsed();
             if calm < 3 && now < Duration::from_millis(ms) { continue; }
             if hard == 0 && window.is_none_or(answers) || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return; }
-            if now >= patience { self.work.tireless.insert(app.pid, Instant::now()); return; }
+            if now >= patience { self.work.borrow_mut().tireless.insert(app.pid, Instant::now()); return; }
         }
     }
 
     fn busy(&mut self, app: &AppInfo) -> bool {
-        if self.work.never_rests(app.pid) { return false; }
-        if tops().into_iter().find(|t| t.pid == app.pid).is_some_and(|t| !answers(t.h)) { return true; }
-        self.work.look(app.pid);
-        std::thread::sleep(Duration::from_millis(20));
-        self.work.look(app.pid).into_iter().any(|u| u > 0.5)
+        tops().into_iter().find(|t| t.pid == app.pid).is_some_and(|t| self.held_up(t.h))
     }
 
     fn enter(&mut self, app: &AppInfo, ms: u64) -> bool {
@@ -1761,6 +1815,10 @@ fn recognize(p: &Picture) -> windows::core::Result<Vec<(String, Rect)>> {
     Ok(out)
 }
 
+fn mark(el: &El) -> Option<bool> { unsafe {
+    if let Some(s) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId).and_then(|p| p.CurrentToggleState().ok()) { return Some(s == ToggleState_On); }
+    el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentIsSelected().ok()).map(|b| b.as_bool())
+} }
 fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
 fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x.CurrentControlType() }.ok()).unwrap_or_default() }
 

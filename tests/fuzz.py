@@ -98,7 +98,7 @@ def person():
         except (ValueError, OSError): time.sleep(0.02)
     return 0, ""
 
-spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
+spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True; http.server.ThreadingHTTPServer.request_queue_size = 128  # a page says a lot at once: with 5, Windows turns some of it away
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
 a = Agent(); a.tool("apps")  # before the browser: Chromium on Linux looks once, as it starts, whether anybody wants to read it
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -110,11 +110,13 @@ if sys.platform == "darwin":  # the user is in Finder, and it is looked at every
     mac = Front(); mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
+    if browser and app == str(browser.pid) and browser.poll() is not None: print("the app has ended"); done["no page"] += 1; break
     spec = page(seed); r = random.Random(seed * 7919)
     if not until(lambda: known(), 25): print("the page did not come up", seed, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]) if o.v and not done["no page"] else ""); done["no page"] += 1; continue
     a.act(app, {"wait_for": f"Page {seed}", "timeout": 10})
     if o.user and not front: a.act(o.user, {"focus": True}); time.sleep(1); front = person()
     for turn in range(o.acts):
+        if browser and app == str(browser.pid) and browser.poll() is not None: break
         now = {c["id"]: c["value"] for c in spec["controls"]}; steps, whose, want = [], [], dict(now)
         for c in r.sample(spec["controls"], min(len(spec["controls"]), r.randint(1, 4))):
             s, w, way = move(r, c, want[c["id"]]); steps += s; whose += [(c, way)] * len(s); want[c["id"]] = w
