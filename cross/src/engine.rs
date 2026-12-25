@@ -566,7 +566,7 @@ impl<P: Platform> Engine<P> {
             Step::WaitFor(t, gone, s) => {
                 if self.wait_for(act, t, *gone, 0.0).is_ok() { return Ok(()); }
                 // It may be the answer to what was written, once the box is left.
-                if self.filled.as_ref().is_some_and(|f| f.1) && *s > 1.0 { if self.wait_for(act, t, *gone, 0.7).is_ok() { return Ok(()); } self.leave_box(act, true); }
+                if !gone && self.filled.as_ref().is_some_and(|f| f.1) && *s > 1.0 { if self.wait_for(act, t, *gone, 0.7).is_ok() { return Ok(()); } self.leave_box(act, true); }
                 self.exit(act);
                 return self.wait_for(act, t, *gone, *s);
             }
