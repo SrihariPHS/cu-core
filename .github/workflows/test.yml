@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        args: ["edge --seed 0", "edge --seed 1000 --covered", "wpf --seed 0", "winforms --seed 0"]
+        args: ["edge --seed 0", "edge --seed 1000 --covered", "edge --seed 2000 --front", "wpf --seed 0", "winforms --seed 0", "wpf --seed 1000 --front"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

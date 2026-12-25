@@ -1,5 +1,6 @@
 //! Windows: elements come from UI Automation, asked for in one call per window. Clicks and keys are posted to the
 //! window they are meant for, so the user's mouse, keyboard and front window are not involved.
+use crate::dates::When;
 use crate::platform::*;
 use crate::tidy::{head, number, tidy};
 use std::collections::{HashMap, HashSet};
@@ -15,9 +16,14 @@ use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersio
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Console::SetConsoleOutputCP;
+use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTDATE};
+use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::{VARENUM, VARIANT, VARIANT_0_0_0, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::WindowsProgramming::QueryProcessCycleTime;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL, TBM_GETRANGEMAX, TBM_GETRANGEMIN, TBM_SETPOS};
@@ -60,6 +66,10 @@ unsafe fn numbers(a: *mut SAFEARRAY) -> Vec<i32> {
 pub fn prepare() { unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); let _ = SetConsoleOutputCP(65001); } }
 
 const TBM_GETPOS: u32 = WM_USER;
+const DTM_GETSYSTEMTIME: u32 = 0x1001;
+const DTM_SETSYSTEMTIME: u32 = 0x1002;
+const TCM_GETCURSEL: u32 = 0x130b;
+const TCM_SETCURFOCUS: u32 = 0x1330;
 const ANSWER: u32 = 500; // milliseconds a window gets to answer a message
 
 pub struct Windows {
@@ -75,6 +85,9 @@ pub struct Windows {
     front: Option<isize>,
     /// Browsers build their tree when first asked.
     woken: HashSet<u32>,
+    work: Work, awake: Awake,
+    /// No program can put itself in front now, so a control may be given the keyboard.
+    locked: bool,
 }
 
 fn e<T>(r: windows::core::Result<T>, what: &str) -> Res<T> { r.map_err(|x| format!("{what}: {}", x.message())) }
@@ -128,7 +141,10 @@ fn tops() -> Vec<Top> {
 }
 
 struct Process(HANDLE);
-impl Process { fn open(pid: u32) -> Option<Process> { unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(Process) } } }
+impl Process {
+    fn open(pid: u32) -> Option<Process> { unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(Process) } }
+    fn cycles(&self) -> u64 { unsafe { let mut n = 0u64; let _ = QueryProcessCycleTime(self.0, &mut n); n } }
+}
 impl Drop for Process { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } } }
 
 fn program(pid: u32) -> String {
@@ -179,14 +195,58 @@ fn send(h: HWND, m: u32, w: usize, l: isize) -> Option<isize> {
 fn track(h: HWND) -> Option<(f64, f64, f64)> { let n = |m| send(h, m, 0, 0).map(|v| v as f64); Some((n(TBM_GETPOS)?, n(TBM_GETRANGEMIN)?, n(TBM_GETRANGEMAX)?)).filter(|v| v.2 > v.1) }
 fn post(h: HWND, m: u32, w: usize, l: isize) -> Res<()> { e(unsafe { PostMessageW(Some(h), m, WPARAM(w), LPARAM(l)) }, "the window does not take input (it may run as administrator)") }
 
+/// How hard an app works, from the processor time its processes use: a browser has one for every page.
+#[derive(Default)]
+struct Work { of: u32, all: Vec<Process>, found: Option<Instant>, was: Vec<u64>, at: Option<(Instant, u64)>, tireless: HashMap<u32, Instant> }
+impl Work {
+    /// What each of them used since the last look, as a share of one processor.
+    fn look(&mut self, pid: u32) -> Vec<f64> {
+        if self.of != pid || self.found.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.all = family(pid).into_iter().filter_map(Process::open).collect();
+            (self.of, self.found, self.at) = (pid, Some(Instant::now()), None);
+            self.was = self.all.iter().map(|p| p.cycles()).collect();
+        }
+        let now: Vec<u64> = self.all.iter().map(|p| p.cycles()).collect();
+        let clock = clock();
+        let gone = self.at.map_or(0, |t| clock.wrapping_sub(t.1)) as f64;
+        let used = now.iter().zip(&self.was).map(|(n, w)| if gone > 0.0 { n.saturating_sub(*w) as f64 / gone } else { 0.0 }).collect();
+        (self.was, self.at) = (now, Some((Instant::now(), clock)));
+        used
+    }
+    /// A game or a page full of moving things never rests: waiting for that is no use, so for a while nobody does.
+    fn never_rests(&self, pid: u32) -> bool { self.tireless.get(&pid).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) }
+}
+/// What processor time is counted in: a steady rate, whatever speed the processor runs at.
+#[cfg(target_arch = "x86_64")]
+fn clock() -> u64 { unsafe { std::arch::x86_64::_rdtsc() } }
+#[cfg(not(target_arch = "x86_64"))]
+fn clock() -> u64 { static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new(); START.get_or_init(Instant::now).elapsed().as_nanos() as u64 * 3 }
+
+/// This process and those it started.
+fn family(pid: u32) -> Vec<u32> {
+    let mut all = vec![pid];
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut p = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut pairs = vec![];
+        let mut more = Process32FirstW(list, &mut p).is_ok();
+        while more { pairs.push((p.th32ParentProcessID, p.th32ProcessID)); more = Process32NextW(list, &mut p).is_ok(); }
+        let _ = CloseHandle(list);
+        let mut i = 0;
+        while i < all.len() && all.len() < 200 { let of = all[i]; all.extend(pairs.iter().filter(|(up, p)| *up == of && *p != of && *p != pid).map(|x| x.1)); i += 1; }
+    }
+    all
+}
+/// Does the app look at what it is sent? One that is held up uses no processor time either.
+fn answers(h: HWND) -> bool { unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 25, None).0 != 0 } }
+
 /// An app that has nothing to do uses no processor time. That holds for every toolkit, and needs nothing from the app.
 fn settle(pid: u32, ms: u64) {
     let Some(p) = Process::open(pid) else { return };
-    let cycles = || unsafe { let mut n = 0u64; let _ = QueryProcessCycleTime(p.0, &mut n); n };
-    let (end, mut was, mut calm) = (Instant::now() + Duration::from_millis(ms), cycles(), 0);
+    let (end, mut was, mut calm) = (Instant::now() + Duration::from_millis(ms), p.cycles(), 0);
     while calm < 3 && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(5));
-        let now = cycles();
+        let now = p.cycles();
         if now.wrapping_sub(was) < 300_000 { calm += 1 } else { calm = 0 }
         was = now;
     }
@@ -261,6 +321,35 @@ impl Guard {
     fn stand_down(&self) { self.0 .0.lock().unwrap().until = None; }
 }
 impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
+
+// ---- keeping covered pages alive
+
+/// A browser puts the page of a window that is covered completely to sleep: it is not drawn, its clocks stand still and it is not
+/// described. It does not while the taskbar shows its small pictures of windows, and hears of those from the system. So a window
+/// that is never shown, of the same kind as those pictures, is announced while an agent is at work, and taken back when it is not.
+struct Awake(Arc<Mutex<Option<Instant>>>, isize);
+impl Awake {
+    fn new() -> Awake {
+        unsafe extern "system" fn plain(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT { DefWindowProcW(h, m, a, b) }
+        let h = unsafe {
+            let name = wide("TaskListThumbnailWnd");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: PCWSTR(name.as_ptr()), ..Default::default() });
+            CreateWindowExW(WINDOW_EX_STYLE(0), PCWSTR(name.as_ptr()), None, WS_POPUP, 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap_or_default().0 as isize
+        };
+        let last: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let theirs = Arc::downgrade(&last);
+        std::thread::spawn(move || while let Some(last) = theirs.upgrade() {
+            { let mut t = last.lock().unwrap(); if t.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) { *t = None; Awake::say(h, EVENT_OBJECT_HIDE); } }
+            drop(last);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        Awake(last, h)
+    }
+    fn say(h: isize, what: u32) { unsafe { NotifyWinEvent(what, HWND(h as *mut _), OBJID_WINDOW.0, 0) } }
+    /// True if pages may have been asleep until now.
+    fn call(&self) -> bool { Awake::say(self.1, EVENT_OBJECT_SHOW); self.0.lock().unwrap().replace(Instant::now()).is_none() }
+}
+impl Drop for Awake { fn drop(&mut self) { if self.0.lock().unwrap().take().is_some() { Awake::say(self.1, EVENT_OBJECT_HIDE); } } }
 
 /// The app whose window the real mouse would touch at this place, if it is not `ours`.
 fn covered(ours: HWND, at: Point) -> Option<String> {
@@ -373,7 +462,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), front: None, woken: HashSet::new() })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), front: None, woken: HashSet::new(), work: Work::default(), awake: Awake::new(), locked: false })
         }
     }
 
@@ -438,6 +527,15 @@ impl Windows {
         if n.label.is_empty() && !top { n.label = s.text(UIA_HelpTextPropertyId); }
         n.enabled = s.yes(UIA_IsEnabledPropertyId);
         let own = s.int(UIA_NativeWindowHandlePropertyId) as isize;
+        let kind_of = s.text(UIA_ClassNamePropertyId);
+        if own != 0 && kind_of.to_lowercase().contains("sysdatetimepick32") || kind_of == "DatePicker" {
+            n.role = "DateField";
+            n.focused = s.yes(UIA_HasKeyboardFocusPropertyId) || own != 0 && own == focus.0 as isize;
+            n.value = crate::dates::said(&self.date_parts(&n.el));
+            // It is called what it shows if nobody gave it a name.
+            if own != 0 && n.label == said(HWND(own as *mut _)) { n.label.clear(); }
+            return Some(n);
+        }
         n.focused = !top && !matches!(role, "Group" | "List" | "Table") && (s.yes(UIA_HasKeyboardFocusPropertyId) || (own != 0 && own == focus.0 as isize) || typed == Some(&n.el));
         if s.yes(UIA_IsSelectionItemPatternAvailablePropertyId) {
             let on = s.yes(UIA_SelectionItemIsSelectedPropertyId);
@@ -616,6 +714,19 @@ impl Windows {
         }
     }
 
+    /// The same for what is drawn by its app or on a page: it takes the keyboard within a window that stays behind.
+    fn keyboard(&self, top: HWND, el: &El) -> bool {
+        let Some(x) = &el.e else { return false };
+        let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
+        let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
+        if has() && mine() { return true; }
+        // Its window would come to the front with it, if it could.
+        if !self.locked && self.front != Some(top.0 as isize) || unsafe { x.SetFocus() }.is_err() { return false; }
+        let end = Instant::now() + Duration::from_millis(400);
+        while !(has() && mine()) { if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(5)); }
+        true
+    }
+
     /// Give a control the keyboard within its own window, which stays where it is.
     fn give_keys(&self, top: HWND, h: HWND) -> bool {
         if gui(top).hwndFocus == h { return true; }
@@ -636,6 +747,53 @@ impl Windows {
         let boxes: Vec<HWND> = each_window(Some(top)).into_iter().filter(|h| edits(*h) && style(*h).0 & ES_READONLY as u32 == 0 && unsafe { IsWindowVisible(*h).as_bool() && IsWindowEnabled(*h).as_bool() }).collect();
         match boxes.len() { 0 => true, 1 => self.give_keys(top, boxes[0]), _ => false }
     }
+
+    /// The window an element is drawn in.
+    fn holder(&self, el: &El) -> Option<HWND> {
+        let mut x = el.e.clone()?;
+        for _ in 0..60 { if let Some(h) = unsafe { x.CurrentNativeWindowHandle() }.ok().filter(|h| !h.is_invalid()) { return Some(h); } x = unsafe { self.step.walk.GetParentElement(&x) }.ok()?; }
+        None
+    }
+
+    /// A standard list or row of tabs marks what is chosen through UI Automation, and does not tell its window. So it is asked in a
+    /// way that does. None if this is not in one.
+    fn choose_in_standard(&self, el: &El) -> Option<bool> {
+        if el.hwnd().is_some() { return None; }
+        let h = self.holder(el)?;
+        let (kind, s) = (class(h).to_lowercase(), style(h).0);
+        let (list, tabs) = (kind.contains("listbox") && !kind.contains("combolbox"), kind.contains("systabcontrol32"));
+        if !list && !tabs { return None; }
+        let x = el.e.as_ref()?;
+        let kind = unsafe { x.CurrentControlType() }.ok()?;
+        let (mut i, mut next) = (0, unsafe { self.step.walk.GetFirstChildElement(&self.uia.ElementFromHandle(h).ok()?) });
+        loop {
+            let c = next.ok()?;
+            if unsafe { self.uia.CompareElements(&c, x) }.is_ok_and(|b| b.as_bool()) { break; }
+            if unsafe { c.CurrentControlType() }.is_ok_and(|k| k == kind) { i += 1; }
+            next = unsafe { self.step.walk.GetNextSiblingElement(&c) };
+        }
+        if tabs { return Some(send(h, TCM_GETCURSEL, 0, 0)? == i || { send(h, TCM_SETCURFOCUS, i as usize, 0); send(h, TCM_GETCURSEL, 0, 0)? == i }); }
+        if s & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL) as u32 != 0 { send(h, LB_SETSEL, 0, -1)?; send(h, LB_SETSEL, 1, i)?; } else { send(h, LB_SETCURSEL, i as usize, 0)?; }
+        let id = unsafe { GetDlgCtrlID(h) } as usize & 0xffff;
+        Some(unsafe { GetParent(h) }.is_ok_and(|p| post(p, WM_COMMAND, id | (LBN_SELCHANGE as usize) << 16, h.0 as isize).is_ok()))
+    }
+
+    /// The parts of a date box, if this is one.
+    fn date_parts(&self, el: &El) -> Vec<Part<El>> {
+        let parts = |all: &[(&str, u32)]| all.iter().map(|(n, v)| Part { el: el.clone(), name: n.to_string(), text: v.to_string(), range: None }).collect::<Vec<_>>();
+        if let Some(h) = el.hwnd() {
+            if !date_picker(h) { return vec![]; }
+            let Some(t) = picked_date(h) else { return vec![] };
+            let clock = [("Hour", t.wHour as u32), ("Minute", t.wMinute as u32), ("Second", t.wSecond as u32)];
+            // Its style says if it shows a time.
+            return if style(h).0 & 0xc == 8 { parts(&clock) } else { parts(&[("Year", t.wYear as u32), ("Month", t.wMonth as u32), ("Day", t.wDay as u32)]) };
+        }
+        let Some(x) = &el.e else { return vec![] };
+        let of = |t: UIA_CONTROLTYPE_ID| unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)).and_then(|c| x.FindFirst(TreeScope_Descendants, &c)) }.ok();
+        let shown = of(UIA_EditControlTypeId).map(|b| self.said_in(&El::of(b))).unwrap_or_default();
+        local_date(&shown).map(|(y, m, d)| parts(&[("Year", y), ("Month", m), ("Day", d)])).unwrap_or_default()
+    }
+    fn said_in(&self, el: &El) -> String { el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| unsafe { p.CurrentValue() }.ok()).map(|v| v.to_string()).unwrap_or_default() }
 
     /// Everything that can be picked under an element.
     fn options(&self, from: &IUIAutomationElement) -> Vec<(El, String)> {
@@ -686,6 +844,44 @@ fn plain_controls(parent: HWND, focus: HWND) -> Vec<Node<El>> {
 
 /// All text, or the first `most` characters.
 fn whole(t: &IUIAutomationTextPattern, most: i32) -> Option<String> { unsafe { Some(t.DocumentRange().ok()?.GetText(most).ok()?.to_string()) } }
+/// A piece of another process's memory, for messages that point to what they say.
+struct Lent { p: HANDLE, at: *mut core::ffi::c_void }
+impl Lent {
+    fn new(h: HWND) -> Option<Lent> { unsafe {
+        let p = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, thread(h).1).ok()?;
+        let at = VirtualAllocEx(p, None, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if at.is_null() { let _ = CloseHandle(p); return None; }
+        Some(Lent { p, at })
+    } }
+}
+impl Drop for Lent { fn drop(&mut self) { unsafe { let _ = VirtualFreeEx(self.p, self.at, 0, MEM_RELEASE); let _ = CloseHandle(self.p); } } }
+
+fn date_picker(h: HWND) -> bool { class(h).to_lowercase().contains("sysdatetimepick32") }
+/// What a standard date box holds. None if it is switched off, or does not say.
+fn picked_date(h: HWND) -> Option<SYSTEMTIME> { unsafe {
+    let m = Lent::new(h)?;
+    if send(h, DTM_GETSYSTEMTIME, 0, m.at as isize)? != 0 { return None; }
+    let mut t = SYSTEMTIME::default();
+    ReadProcessMemory(m.p, m.at, &mut t as *mut _ as *mut _, std::mem::size_of::<SYSTEMTIME>(), None).ok()?;
+    Some(t)
+} }
+fn pick_date(h: HWND, t: &SYSTEMTIME) -> bool { unsafe {
+    let Some(m) = Lent::new(h) else { return false };
+    WriteProcessMemory(m.p, m.at, t as *const _ as *const _, std::mem::size_of::<SYSTEMTIME>(), None).is_ok() && send(h, DTM_SETSYSTEMTIME, 0, m.at as isize).is_some_and(|r| r != 0)
+} }
+
+/// A date written the way this computer writes them: 5/4/2026 is in May where the month comes first.
+fn local_date(text: &str) -> Option<(u32, u32, u32)> {
+    let mut b = [0u16; 80];
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTDATE, Some(&mut b)) }.max(1) as usize - 1;
+    let mut order: Vec<char> = String::from_utf16_lossy(&b[..n]).chars().filter(|c| matches!(c, 'y' | 'M' | 'd')).collect();
+    order.dedup();
+    let parts: Vec<u32> = text.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).take(3).filter_map(|p| p.parse().ok()).collect();
+    if parts.len() < 3 || order.len() != 3 { return None; }
+    let get = |c: char| order.iter().position(|o| *o == c).map(|i| parts[i]);
+    Some((get('y')?, get('M')?, get('d')?)).filter(|d| (1..=12).contains(&d.1) && (1..=31).contains(&d.2))
+}
+
 /// A standard text box: takes text messages.
 fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
 
@@ -745,6 +941,8 @@ impl Platform for Windows {
     fn tree(&mut self, window: &Window<El>, options: &ReadOptions) -> Res<Tree<El>> {
         let h = window_of(window.key);
         let bare = |partial| Tree { root: Node::new(window.el.clone(), "Window"), busy: false, partial };
+        let browser = class(h).starts_with("Chrome_WidgetWin") || class(h).starts_with("Mozilla");
+        let slept = browser && self.awake.call();
         let Ok(top) = (unsafe { self.uia.ElementFromHandle(h) }) else { let mut t = bare(false); t.root.children = plain_controls(h, gui(h).hwndFocus); return Ok(t) };
         let pid = app_pid(h);
         let read = |x: &Self| -> Option<(Node<El>, bool)> {
@@ -756,14 +954,13 @@ impl Platform for Windows {
         };
         let Some((mut root, mut partial)) = read(self) else { return Ok(bare(true)) };
         // Browsers and Electron apps start describing their pages when they are asked for the first time.
-        if class(h).starts_with("Chrome_WidgetWin") || class(h).starts_with("Mozilla") {
-            if self.woken.insert(pid) {
-                let size = |n: &Node<El>| { fn count(n: &Node<El>) -> usize { 1 + n.children.iter().map(count).sum::<usize>() } count(n) };
-                let mut was = size(&root);
-                for _ in 0..15 {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if let Some((n, p)) = read(self) { let now = size(&n); (root, partial) = (n, p); if now == was && now > 12 { break; } was = now; }
-                }
+        if browser && (self.woken.insert(pid) || slept) {
+            fn count(n: &Node<El>) -> usize { 1 + n.children.iter().map(count).sum::<usize>() }
+            fn page(n: &Node<El>) -> bool { n.role == "WebArea" && !n.children.is_empty() || n.children.iter().any(page) }
+            let mut was = count(&root);
+            for _ in 0..15 {
+                std::thread::sleep(Duration::from_millis(100));
+                if let Some((n, p)) = read(self) { let now = count(&n); (root, partial) = (n, p); if now == was && page(&root) { break; } was = now; }
             }
         }
         if root.children.is_empty() { root.children = plain_controls(h, gui(h).hwndFocus); }
@@ -788,6 +985,12 @@ impl Platform for Windows {
                 // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
                 if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
                 return post(h, BM_CLICK, 0, 0).map(|_| true);
+            }
+            if let Some(done) = self.choose_in_standard(el) { return Ok(done); }
+            // In WPF a press is more than a changed mark: only a key or the mouse makes the app do what it does when it is pressed.
+            if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
+                if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
+                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?; return Ok(true); }
             }
             if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return Ok(true), Some(false) => return Err("it is disabled".into()), None => {} } }
             if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return Ok(true); } }
@@ -841,9 +1044,33 @@ impl Platform for Windows {
                 return self.give_keys(top, h);
             }
         }
+        if self.keyboard(top, el) { self.focus.remove(&app_pid(top)); return true; }
         if matches!(&*el.framework(), "XAML" | "WPF") && el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).is_some() { self.focus.insert(app_pid(top), el.clone()); return true; }
         self.focus.remove(&app_pid(top));
         false
+    }
+
+    fn leave_box(&mut self, w: &Window<El>, el: &El) -> bool {
+        let top = window_of(w.key);
+        // A box with a window of its own is left for the next thing that takes the keyboard.
+        if let Some(h) = el.hwnd().filter(|h| *h != top && edits(*h)) {
+            let next = unsafe { GetNextDlgTabItem(top, Some(h), false) }.ok().filter(|n| *n != h);
+            return gui(top).hwndFocus == h && next.is_some_and(|n| self.give_keys(top, n));
+        }
+        let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
+        let Some(x) = el.e.clone().filter(|x| has(x)) else { return false };
+        // Drawn by the app: the page takes the keyboard, or the window.
+        let mut up = x.clone();
+        loop {
+            let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return false };
+            up = p;
+            let kind = unsafe { up.CurrentControlType() }.unwrap_or_default();
+            if kind == UIA_DocumentControlTypeId || kind == UIA_WindowControlTypeId { break; }
+        }
+        if !(self.locked || self.real(w)) || unsafe { up.SetFocus() }.is_err() { return false; }
+        let end = Instant::now() + Duration::from_millis(400);
+        while has(&x) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
+        !has(&x)
     }
 
     fn far_row(&mut self, w: &Window<El>, name: &str) -> Option<El> {
@@ -876,7 +1103,12 @@ impl Platform for Windows {
         false
     }
 
-    fn select(&mut self, el: &El) -> bool { el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select().is_ok() && p.CurrentIsSelected().is_ok_and(|b| b.as_bool()) }) }
+    fn select(&mut self, el: &El) -> bool {
+        if let Some(done) = self.choose_in_standard(el) { return done; }
+        let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) else { return false };
+        // On a page this is a press, and the page may take its time to show it, or draw itself anew.
+        unsafe { p.Select().is_ok() && (on_page(el) || p.CurrentIsSelected().is_ok_and(|b| b.as_bool())) }
+    }
 
     fn scroll_into_view(&mut self, el: &El) -> bool {
         unsafe {
@@ -1017,6 +1249,37 @@ impl Platform for Windows {
         }
     }
 
+    fn date(&mut self, el: &El) -> Vec<Part<El>> { self.date_parts(el) }
+
+    fn put_date(&mut self, w: &Window<El>, el: &El, when: &When) -> Option<bool> {
+        if let Some(h) = el.hwnd().filter(|h| date_picker(*h)) {
+            let old = picked_date(h).unwrap_or_else(|| unsafe { GetLocalTime() });
+            let (d, t) = (when.date, when.time);
+            let want = SYSTEMTIME { wYear: d.map_or(old.wYear, |d| d.0 as u16), wMonth: d.map_or(old.wMonth, |d| d.1 as u16), wDay: d.map_or(old.wDay, |d| d.2 as u16), wHour: t.map_or(old.wHour, |t| t.0 as u16), wMinute: t.map_or(old.wMinute, |t| t.1 as u16), wSecond: t.map_or(old.wSecond, |t| t.2 as u16), ..old };
+            let same = |a: &SYSTEMTIME| (a.wYear, a.wMonth, a.wDay, a.wHour, a.wMinute, a.wSecond) == (want.wYear, want.wMonth, want.wDay, want.wHour, want.wMinute, want.wSecond);
+            if same(&old) { return Some(true); }
+            // It tells its window only of what the keyboard does to it, so the last step to the date is a key: there and back. In
+            // the days of a month that is not always the way back, but it is in another part of the date.
+            self.give_keys(window_of(w.key), h);
+            for _ in 0..4 {
+                for (there, back) in [("up", "down"), ("down", "up")] {
+                    if !pick_date(h, &want) { return Some(false); }
+                    if self.key(w, there, Mods::default()).is_err() || self.key(w, back, Mods::default()).is_err() { return Some(false); }
+                    send(h, WM_NULL, 0, 0);
+                    if picked_date(h).is_some_and(|t| same(&t)) { return Some(true); }
+                }
+                let _ = self.key(w, "right", Mods::default());
+            }
+            return Some(false);
+        }
+        if on_page(el) { return None; }
+        // Drawn by the app: it reads the unmistakable form.
+        let (y, m, d) = when.date?;
+        let value = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId)?;
+        self.keyboard(window_of(w.key), el);
+        Some(unsafe { value.SetValue(&BSTR::from(format!("{y:04}-{m:02}-{d:02}"))) }.is_ok())
+    }
+
     fn scroll_to(&mut self, el: &El, fraction: f64) -> bool {
         unsafe {
             // The thing itself, or the nearest thing around it that scrolls, or the first one in it.
@@ -1151,7 +1414,32 @@ impl Platform for Windows {
 
     fn read_picture(&mut self, p: &Picture) -> Res<Vec<(String, Rect)>> { e(recognize(p), "reading text from the picture failed (is a language with text recognition installed?)") }
 
-    fn quiet(&mut self, app: &AppInfo, ms: u64) { settle(app.pid, ms); }
+    /// Until it has rested for a moment. Longer than `ms` only while it is hard at work, or does not look at what it is sent.
+    fn quiet(&mut self, app: &AppInfo, ms: u64) {
+        let start = Instant::now();
+        let patience = Duration::from_millis(ms + if self.work.never_rests(app.pid) { 0 } else { 3000 });
+        let window = tops().into_iter().find(|t| t.pid == app.pid).map(|t| t.h);
+        let (mut calm, mut hard) = (0, 0);
+        self.work.look(app.pid);
+        loop {
+            std::thread::sleep(Duration::from_millis(5));
+            let most = self.work.look(app.pid).into_iter().fold(0.0, f64::max);
+            if most < 0.03 { calm += 1 } else { calm = 0 }
+            hard = if most > 0.5 { 4 } else { (hard - 1).max(0) };
+            let now = start.elapsed();
+            if calm < 3 && now < Duration::from_millis(ms) { continue; }
+            if hard == 0 && window.is_none_or(answers) || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return; }
+            if now >= patience { self.work.tireless.insert(app.pid, Instant::now()); return; }
+        }
+    }
+
+    fn busy(&mut self, app: &AppInfo) -> bool {
+        if self.work.never_rests(app.pid) { return false; }
+        if tops().into_iter().find(|t| t.pid == app.pid).is_some_and(|t| !answers(t.h)) { return true; }
+        self.work.look(app.pid);
+        std::thread::sleep(Duration::from_millis(20));
+        self.work.look(app.pid).into_iter().any(|u| u > 0.5)
+    }
 
     fn enter(&mut self, app: &AppInfo, ms: u64) -> bool {
         let Some(turn) = Turn::take(&app.pid.to_string(), ms) else { return false };
@@ -1159,12 +1447,14 @@ impl Platform for Windows {
         self.guard.arm(app.pid, "", Duration::from_secs(30));
         // While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or
         // presses Alt.
-        let locked = unsafe { LockSetForegroundWindow(LSFW_LOCK) };
-        if std::env::var_os("CU_TRACE").is_some() { eprintln!("front locked: {}", locked.is_ok()); }
+        let lock = || unsafe { LockSetForegroundWindow(LSFW_LOCK) }.is_ok();
+        // Only who made the last input may, so make one that does nothing.
+        self.locked = lock() || { unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) }; lock() };
+        if !self.locked && std::env::var_os("CU_TRACE").is_some() { eprintln!("the front could not be locked"); }
         true
     }
     /// A busy app can open the window that was asked for, and put it in front, well after the act is over.
-    fn leave(&mut self) { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
+    fn leave(&mut self) { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; self.locked = false; self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
 }
 
 // ---- keys
@@ -1289,6 +1579,9 @@ fn recognize(p: &Picture) -> windows::core::Result<Vec<(String, Rect)>> {
     }
     Ok(out)
 }
+
+fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
+fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x.CurrentControlType() }.ok()).unwrap_or_default() }
 
 /// What a click on it does, as the element says itself.
 fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
