@@ -14,8 +14,13 @@ func lastChange(_ pid: pid_t) -> CFTimeInterval {
     return changedAt[pid] ?? 0
 }
 
+/// Goes with every notification. An object that is never let go, not just the number: for a panel that another process draws
+/// (Save, Open), macOS takes hold of whatever is given to it here, and a number crashes it.
+private final class Watched: NSObject { let pid: pid_t; init(_ pid: pid_t) { self.pid = pid } }
+
 let onChange: AXObserverCallback = { _, _, _, refcon in
-    let pid = pid_t(Int(bitPattern: refcon))
+    guard let refcon else { return }
+    let pid = Unmanaged<Watched>.fromOpaque(refcon).takeUnretainedValue().pid
     changeLock.lock(); changedAt[pid] = CACurrentMediaTime(); changeLock.unlock()
 }
 
@@ -29,7 +34,7 @@ func watch(_ pid: pid_t) -> Bool {
     var observer: AXObserver?
     guard AXObserverCreate(pid, onChange, &observer) == .success, let observer else { return false }
     let app = AXUIElementCreateApplication(pid)
-    let refcon = UnsafeMutableRawPointer(bitPattern: Int(pid))
+    let refcon = Unmanaged.passRetained(Watched(pid)).toOpaque()
     var any = false
     for n in [kAXValueChangedNotification, kAXUIElementDestroyedNotification, kAXCreatedNotification,
               kAXFocusedUIElementChangedNotification, kAXTitleChangedNotification, kAXSelectedChildrenChangedNotification,
