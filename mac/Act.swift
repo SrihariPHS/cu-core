@@ -387,6 +387,7 @@ final class Act {
     }
 
     private var setting = false  // a label is being looked up to be given a value
+    private var fromPopup = false   // and that was a drop-down or a menu
     private var afterPress = false  // the step before pressed something, which can bring up more
     private var folding = false  // and that value is on or off, so it may be something that opens and closes
 
@@ -416,15 +417,18 @@ final class Act {
             if let one = cell(name, in: entries) { return one }
             // While the step before is still at work, what is called so in part may be there before what is called so in full.
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
+            // {click:"Size"}, {click:"No"}: the menu that has it may be on its way, and "Notes" was there all along.
+            let early = afterPress && (setting || fromPopup) && CACurrentMediaTime() - began < 1.2
             switch Act.match(name, in: entries, setting: setting, whole: !quiet, folds: folding) {
             case .one(let hit):
                 let inPart = hit.label.lowercased() != name.lowercased() && Act.part(name.lowercased(), of: hit.label.lowercased()) != .none
                 // {click:"Add Pearl"}, {set:"Pearl"}: the box "Pearl of mine" was there all along, and the one that is meant may take its time.
-                if inPart, setting, afterPress, let id = hit.id, start[id] != nil, CACurrentMediaTime() - began < 1.2 { break }
+                if inPart, early, let id = hit.id, start[id] != nil { break }
                 if inPart, setting || Act.part(name.lowercased(), of: hit.label.lowercased()) == .piece { notes.append("nothing here is called \"\(name)\"; took \"\(clip(hit.label, 60))\"") }
                 return hit.target!
             case .many(let all):
                 if let one = oneSpot(all) { return one }
+                if early, all.allSatisfy({ $0.label.lowercased() != name.lowercased() }) { break }
                 throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all), .several)
             case .none: break
             }
@@ -816,6 +820,7 @@ final class Act {
     /// deed, and only repeated if nothing was there to press yet.
     func carryOut(_ step: Step) throws {
         let popup = mem.popup, began = CACurrentMediaTime()
+        fromPopup = popup != nil
         if !step.isWait { mem.popup = nil }
         for turn in 0... {
             let said = notes.count
@@ -1923,6 +1928,12 @@ final class Act {
             if insertText(with, into: e), !isWeb(e) || with == find || settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }
             if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
+        }
+        // A page can take a piece late, after it was typed as well, and the system can put a capital where a sentence starts.
+        if isWeb(e) {
+            let want = NSMutableString(string: whole)
+            for r in (all ? found.reversed() : [found[0]]) { want.replaceCharacters(in: r, with: with) }
+            if !settledFor(0.4, { attrString(e, kAXValueAttribute) == want as String }), roleOf(e) == "TextField" || roleOf(e) == "TextArea" { try put(e, want as String) }
         }
         guard with == find || settledFor(0.5, { attrString(e, kAXValueAttribute) != whole as String }) else { throw CUError("the app did not take it: the text is as before") }
         if all { notes.append("replaced \"\(clip(find, 40))\" in \(found.count) place\(found.count == 1 ? "" : "s")") }
