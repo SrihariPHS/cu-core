@@ -46,6 +46,7 @@ final class Snapshot {
     var unanswered = false     // the app did not answer, or not in time: what is missing here can still be on screen
     var busy = false           // a spinner, or a page still loading
     var hasWebContent = false
+    var hasPage = false          // a page, though it may be empty
     var short = false            // a search ran out of time before it had seen every row
     var loading = false        // a page still loading
     var cut = false            // more things side by side than are read
@@ -368,9 +369,38 @@ struct ReadOptions {
     var budget = 2.0          // seconds
 }
 
+/// Chromium says nothing about a page that was out of sight when its accessibility was switched on, until its window is shown
+/// again. To raise, move or resize the window does not count, but an app that is hidden and comes back is taken for shown, wherever
+/// its windows are. Only while Stage Manager has all of them parked: anywhere else the user could see them go and come.
+private func wakePage(_ pid: pid_t) {
+    let app = appElement(pid), windows = appWindows(pid).filter { $0.bounds.height > 40 }, turn = appTurn(pid), session = Session.current
+    guard !isFront(pid), !windows.isEmpty, windows.allSatisfy(\.parked), !attrBool(app, kAXHiddenAttribute), turn.take(session, within: 0) else { return }
+    defer { turn.give(session) }
+    _ = setAttr(app, kAXHiddenAttribute, kCFBooleanTrue)
+    Thread.sleep(forTimeInterval: 0.05)  // done in one go it does not notice
+    // Whatever it said to the first, it must not stay hidden.
+    let stop = CACurrentMediaTime() + 3
+    repeat { _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse); if !attrBool(app, kAXHiddenAttribute) { return }; Thread.sleep(forTimeInterval: 0.05) } while CACurrentMediaTime() < stop
+}
+
+let unseenPage = "# window note: the page in this window cannot be read yet: the browser has not shown it since it was asked to describe its pages. act with foreground:true and steps [{\"wait\":500}] shows it once and gives the front back"
+
 /// Read the app's UI. The first look at a Chromium or Electron app also switches its accessibility on and waits
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
+    let snap = pageSnapshot(pid, options)
+    guard !snap.hasPage, !snap.unanswered, isChromium(pid), sharedLock.withLock({ webSwitch[pid] != nil }), !isFront(pid), mayHavePage(snap) else { return snap }
+    snap.entries.append(Entry(id: nil, text: unseenPage))
+    return snap
+}
+
+/// A question or a panel has no page, neither has an app without a window, and what lies under a sheet is not read.
+private func mayHavePage(_ snap: Snapshot) -> Bool {
+    guard snap.elementCount > 0, !snap.entries.contains(where: { $0.text.hasPrefix("# sheet") }), let w = snap.focusedWindow else { return false }
+    return ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? "") && !attrBool(w, kAXModalAttribute)
+}
+
+private func pageSnapshot(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     var snap = readOnce(pid, options)
     // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
     if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
@@ -379,8 +409,7 @@ func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot 
     let due = sharedLock.withLock {
         guard let last = webSwitch[pid] else { webSwitch[pid] = WebSwitch(at: now); return true }
         if snap.hasWebContent { webSwitch[pid]!.shown = window; webSwitch[pid]!.times = 1; return false }
-        // A question or a panel has no page, neither has an app without a window, and what lies under a sheet is not read.
-        guard snap.elementCount > 0, !snap.entries.contains(where: { $0.text.hasPrefix("# sheet") }), let w = snap.focusedWindow, ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? ""), !attrBool(w, kAXModalAttribute) else { return false }
+        guard mayHavePage(snap) else { return false }
         guard now - last.at > (last.shown == window ? 3 : min(60, 5 * pow(4, Double(last.times - 1)))) else { return false }
         webSwitch[pid]!.at = now; webSwitch[pid]!.times += 1; return true
     }
@@ -388,7 +417,11 @@ func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot 
     for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {  // reports an error but works
         AXUIElementSetAttributeValue(appElement(pid), name as CFString, kCFBooleanTrue)
     }
-    while !snap.hasWebContent && CACurrentMediaTime() < now + 4 { Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options) }
+    var woken = false
+    while !snap.hasWebContent && CACurrentMediaTime() < now + 4 {
+        Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options)
+        if !woken, !snap.hasPage, !snap.unanswered, CACurrentMediaTime() > now + 0.3 { woken = true; wakePage(pid) }
+    }
     if snap.hasWebContent { let shown = snap.focusedWindow.map(ElementKey.init); sharedLock.withLock { webSwitch[pid]?.shown = shown; webSwitch[pid]?.times = 1 } }
     return snap
 }
@@ -464,7 +497,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.loading { snap.loading = true }
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
-        if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
+        if role == "WebArea" { snap.hasPage = true; if !node.children.isEmpty { snap.hasWebContent = true } }
 
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
