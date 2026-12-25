@@ -538,7 +538,9 @@ impl Windows {
         n.enabled = s.yes(UIA_IsEnabledPropertyId);
         let own = s.int(UIA_NativeWindowHandlePropertyId) as isize;
         let kind_of = s.text(UIA_ClassNamePropertyId);
-        if own != 0 && kind_of.to_lowercase().contains("sysdatetimepick32") || kind_of == "DatePicker" {
+        // A box on a page that is no text, and has number boxes in it.
+        let page_date = web && kind == UIA_EditControlTypeId && !s.yes(UIA_IsTextPatternAvailablePropertyId) && s.children().iter().any(|c| c.kind() == UIA_SpinnerControlTypeId);
+        if page_date || own != 0 && kind_of.to_lowercase().contains("sysdatetimepick32") || kind_of == "DatePicker" {
             n.role = "DateField";
             n.focused = s.yes(UIA_HasKeyboardFocusPropertyId) || own != 0 && own == focus.0 as isize;
             n.value = crate::dates::said(&self.date_parts(&n.el));
@@ -826,6 +828,15 @@ impl Windows {
             return if style(h).0 & 0xc == 8 { parts(&clock) } else { parts(&[("Year", t.wYear as u32), ("Month", t.wMonth as u32), ("Day", t.wDay as u32)]) };
         }
         let Some(x) = &el.e else { return vec![] };
+        // On a page each part is a small number box of its own.
+        if on_page(el) {
+            let Ok(found) = (unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_SpinnerControlTypeId.0)).and_then(|c| x.FindAll(TreeScope_Descendants, &c)) }) else { return vec![] };
+            return (0..unsafe { found.Length() }.unwrap_or(0)).filter_map(|i| unsafe { found.GetElement(i) }.ok()).map(|x| {
+                let (el, name) = (El::of(x.clone()), unsafe { x.CurrentName() }.map(|n| n.to_string()).unwrap_or_default());
+                let range = el.pattern::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId).and_then(|p| unsafe { Some((p.CurrentMinimum().ok()?, p.CurrentMaximum().ok()?)) }).filter(|r| r.1 > r.0);
+                Part { text: self.said_in(&el), el, name, range }
+            }).collect();
+        }
         let of = |t: UIA_CONTROLTYPE_ID| unsafe { self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(t.0)).and_then(|c| x.FindFirst(TreeScope_Descendants, &c)) }.ok();
         let shown = of(UIA_EditControlTypeId).map(|b| self.said_in(&El::of(b))).unwrap_or_default();
         local_date(&shown).map(|(y, m, d)| parts(&[("Year", y), ("Month", m), ("Day", d)])).unwrap_or_default()
@@ -1203,6 +1214,9 @@ impl Platform for Windows {
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
             return send(h, EM_SETSEL, 0, -1).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
         }
+        // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
+        // several lines, so those are written in with keys.
+        if on_page(el) && el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) { return false; }
         el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() })
     }
 
