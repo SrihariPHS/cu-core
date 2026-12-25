@@ -915,7 +915,8 @@ impl<P: Platform> Engine<P> {
                 let w = self.enter(act)?;
                 if !self.p.focus(&w, &e) && is_text(self.role(act, &e)) { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
                 let now = self.p.text(&e);
-                if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
+                if !self.p.alive(&e) { self.wrote = Some((e.clone(), Value::from(want), whole)); }
+                else if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
                 self.filled = Some((e, true));
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
@@ -1156,15 +1157,18 @@ impl<P: Platform> Engine<P> {
     fn write(&mut self, act: &mut Act, e: &mut P::El, s: &str) -> Res<()> {
         if self.p.set_text(e, s) && self.becomes(act, e, 300, |x, e| x.p.text(e) == s) {
             // The next key belongs in this field.
-            let w = self.enter(act)?;
-            for _ in 0..3 {
-                // The page may have taken note of it at once, and drawn the box anew.
+            let (w, begun) = (self.enter(act)?, Instant::now());
+            loop {
+                // The page may have taken note of it at once, and drawn the box anew. Or it knew nothing of it yet when it did, and the new
+                // one says what the old one said before.
                 let Some(now) = self.now(act, e) else { return Ok(()) };
+                let anew = now != *e;
                 *e = now;
-                if self.p.focus(&w, e) { return Ok(()); }
-                if self.p.alive(e) { return self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()); }
+                if anew && self.p.text(e) != s && self.p.alive(e) && !self.p.set_text(e, s) { continue; }
+                let focused = self.p.focus(&w, e);
+                if self.p.alive(e) { return if focused { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) }; }
+                if out_of_time(act, begun) { return Err("the app keeps drawing this box anew, and what was written into it was lost".into()); }
             }
-            return Ok(());
         }
         // The app ignores set values: select everything and type over it. Once more if the box was made anew under the keys.
         let (mut said, app) = (String::new(), act.app.clone());
