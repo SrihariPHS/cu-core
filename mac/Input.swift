@@ -252,8 +252,10 @@ func typingPause(within limit: Double, sure: Double) -> Bool {
 }
 
 /// Work behind leaves a person's typing alone, with one exception: an open menu takes the whole keyboard, whoever
-/// opened it, and what they type meanwhile goes to its app. So open one only in a pause.
-func beforeMenu() throws {
+/// opened it. UserKeys sends what they type meanwhile where it belongs. Where it cannot, because they are in this very app or
+/// somebody asks for a password, open a menu only in a pause.
+func beforeMenu(_ pid: pid_t) throws {
+    if !isFront(pid), userKeys.guarding { return }
     if !typingPause(within: 8, sure: 3) { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
 }
 

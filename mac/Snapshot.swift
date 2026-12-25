@@ -20,8 +20,10 @@ struct Entry {
     var text: String           // the printed line without its id
     var role = ""
     var label = ""
+    var also = ""              // what stands before it, for a box that is only called by its hint
     var target: Target?
     var cells: [AXUIElement] = []  // rows only: e12c2 is column 2 of row e12
+    var columns: [String] = []     // rows only: what its columns are called
     var enabled = true
     var value = ""             // as the app gives it, whole
     var focused = false, selected = false
@@ -78,7 +80,7 @@ let actionable: Set<String> = [
 let toggles: Set<String> = ["CheckBox", "RadioButton", "Switch", "Toggle"]
 /// Controls that are meaningless without a name: when they have none, the text just before them is it.
 let holdsValue: Set<String> = ["PopUpButton", "ComboBox", "TextField", "TextArea", "SearchField"]
-let wantsCaption: Set<String> = ["PopUpButton", "MenuButton", "TextField", "TextArea", "SearchField", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell"]
+let wantsCaption: Set<String> = ["PopUpButton", "MenuButton", "TextField", "TextArea", "SearchField", "ComboBox", "Slider", "Incrementor", "Stepper", "DateField", "TimeField", "ColorWell", "Switch", "Toggle"]
 let subroleNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement", "CloseButton": "close window",
                     "MinimizeButton": "minimize window", "ZoomButton": "zoom window", "FullScreenButton": "full screen"]
 
@@ -113,6 +115,13 @@ func text(_ value: AnyObject?) -> String {
     case let n as NSNumber: return n.stringValue
     default: return ""
     }
+}
+
+/// A date the way it can be set: only the parts of it that are there. `parts` are the bits of NSDatePicker's elements.
+func day(_ date: Date, parts: Int) -> String {
+    let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.calendar = Calendar(identifier: .gregorian)
+    f.dateFormat = [parts & 0xE0 == 0xE0 ? "yyyy-MM-dd" : parts & 0xC0 != 0 ? "yyyy-MM" : "", parts & 0x02 != 0 ? "HH:mm:ss" : parts & 0x0C != 0 ? "HH:mm" : ""].filter { !$0.isEmpty }.joined(separator: " ")
+    return f.string(from: date)
 }
 
 func clip(_ s: String, _ n: Int = 160) -> String {
@@ -444,21 +453,25 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             note("# a dialog is open on the page\(name.isEmpty ? "" : ": \"\(clip(name, 60))\""). Answer or close it before using what is behind it")
         }
 
-        let shownRole = role == "StaticText" ? "Text" : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
+        // The arrows beside a date belong to it and say nothing: half of one.
+        if role == "Incrementor", let last = snap.entries.last, ["DateField", "TimeField"].contains(last.role), case .element(let d)? = last.target, roleOf(d) == "DateTimeArea" { return }
+        let parts = role == "DateTimeArea" ? (attr(element, "AXDateTimeComponents") as? NSNumber)?.intValue ?? 0xE0 : 0
+        let shownRole = role == "StaticText" ? "Text" : role == "DateTimeArea" ? (parts & 0xE0 == 0 ? "TimeField" : "DateField") : (["Switch", "SearchField", "Toggle"].contains(subrole) ? subrole : role)
         var label = [text(node[.title]), text(node[.description]), text(node[.placeholder])].first { !$0.isEmpty } ?? ""
-        var value = text(node[.value])
+        var value = (node[.value] as? Date).map { day($0, parts: parts == 0 ? 0xE0 : parts) } ?? text(node[.value])
         // Said twice is noise, but a box called "Colour" that holds "Colour" is not empty. (Some give their placeholder as value.)
         if value == label, !(holdsValue.contains(shownRole) && [text(node[.title]), text(node[.description])].contains(label)) { value = "" }
         if role == "StaticText" && label.isEmpty { label = value; value = "" }
         if role == "Heading" { value = "" }  // its level
         if layoutRoles.contains(role) && label == windowTitle || role == "StaticText" && label == windowTitle { label = "" }
         let isActionable = actionable.contains(shownRole)
+        var also = ""
         if isActionable && role != "Cell" && role != "Row" {
             if label.isEmpty, let t = node.titleElement { label = attrString(t, kAXValueAttribute) ?? attrString(t, kAXTitleAttribute) ?? "" }
             if label.isEmpty { label = subroleNames[subrole] ?? "" }
             if wantsCaption.contains(shownRole), row == nil, let last = snap.entries.last, last.role == "Text", last.id != nil, last.label.count <= 40 {
                 let caption = last.label.trimmingCharacters(in: CharacterSet(charactersIn: ": "))
-                if label.isEmpty { label = caption }
+                if label.isEmpty { label = caption } else if label == text(node[.placeholder]) { also = caption }
                 if label.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == caption { snap.entries.removeLast() }  // now the control's own name
             }
             if label.isEmpty { label = text(node[.help]) }
@@ -501,7 +514,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if node.submenu { key += " (submenu)" }
             let enabled = (node[.enabled] as? Bool) != false
             if !enabled { key += " (disabled)" }
-            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, target: .element(element), enabled: enabled, value: text(node[.value]),
+            snap.entries.append(Entry(id: "", text: key, role: shownRole, label: label, also: also, target: .element(element), enabled: enabled, value: text(node[.value]),
                                       focused: isFocused, selected: (node[.selected] as? Bool) == true, place: options.frames ? frame(element) : nil))
             lastLabel = label.isEmpty ? value : label
         }
@@ -520,7 +533,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
-                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), place: options.frames ? frame(r.element) : nil))
+                snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), columns: table.columns, place: options.frames ? frame(r.element) : nil))
                 let collected = RowText()
                 let written = snap.entries.count
                 for (c, cell) in r.children.enumerated() {
