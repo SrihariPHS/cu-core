@@ -1130,7 +1130,8 @@ impl Linux {
                     loop { set(self, to); at = middle(self); if at.is_some() || to >= end { break; } to += size * 0.7; }
                 }
                 let now = if at.is_some() { self.ask(bar.get(VALUE, "CurrentValue")).and_then(|v| v.num()).unwrap_or(now) } else { now };
-                if let Some(at) = at.filter(|at| *at < 0.0 || *at > size) { set(self, (now + at - size / 2.0).clamp(0.0, end)); }
+                // Its middle right on the edge is not in view either: a click there is for what is behind the window.
+                if let Some(at) = at.filter(|at| *at < 4.0 || *at > size - 4.0) { set(self, (now + at - size / 2.0).clamp(0.0, end)); }
             }
         }
         // GTK 4 gives what was made just now a place before it has found one: the real one comes with the next picture it draws.
