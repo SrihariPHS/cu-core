@@ -150,7 +150,18 @@ func perform(_ element: AXUIElement, _ action: String) -> Bool {
 }
 
 func appElement(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }
-func focusedElement(_ pid: pid_t) -> AXUIElement? { attrElement(appElement(pid), kAXFocusedUIElementAttribute) }
+func focusedElement(_ pid: pid_t) -> AXUIElement? {
+    let app = appElement(pid)
+    if let e = attrElement(app, kAXFocusedUIElementAttribute) { return e }
+    // An app that is not in front often says nothing about a page it shows. The box on the page knows whether the caret is in it.
+    guard let e = caretLock.withLock({ carets[pid] }), attrBool(e, kAXFocusedAttribute) else { return nil }
+    let there = topWindow(attrElement(e, kAXWindowAttribute)), here = topWindow(attrElement(app, kAXFocusedWindowAttribute))
+    return here == nil || same(there, here) ? e : nil
+}
+private let caretLock = NSLock()
+private nonisolated(unsafe) var carets: [pid_t: AXUIElement] = [:]
+/// The box that was given the caret last, or was seen to have it.
+func caretWent(to e: AXUIElement, _ pid: pid_t) { caretLock.withLock { carets[pid] = e } }
 
 /// What a person would call the element.
 func nameOf(_ e: AXUIElement) -> String {

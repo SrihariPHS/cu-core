@@ -421,7 +421,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         snap.entries = [Entry(id: nil, text: "(the app is not answering)")]
         return snap
     }
-    let focused = attrElement(app, kAXFocusedUIElementAttribute)
+    let focused = focusedElement(pid)
     var lastLabel = "", windowTitle = ""
     var chosenBefore: [Int] = []  // lines marked in the columns further left of a file browser
 

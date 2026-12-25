@@ -44,8 +44,10 @@ final class Act {
     private var nothingOpens = false  // what this step names is there already, if at all: the step before opened nothing
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private var placesBefore: Set<ElementKey>?  // the windows and sheets there were before the last step that did something
+    private let gone = "it is not on screen any more. A list, menu or calendar closes when an act ends: open it and choose in the same act"
     private var pressedLast: String?
-    private var offered = Set<String>()  // what was on screen when it was filled, by kind and name
+    private var filledWith: String?
+    private var offered = Set<String>()  // what was on screen when it was filled, by kind and name, and by id
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
     private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
@@ -69,7 +71,9 @@ final class Act {
         // Our own step switched to another window: follow it. Changes made by others are ignored.
         let now = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
         if turn != nil, mayOpen, let now, !sameWindow(now, focusedBefore), !isOverlay(now) { options.followFocus = true; focusedBefore = now }
-        return snapshot(pid, options)
+        let seen = snapshot(pid, options)
+        if let e = seen.entries.first(where: { $0.focused && textRoles.contains($0.role) }), case .element(let box)? = e.target { caretWent(to: box, pid) }
+        return seen
     }
 
     /// A window that appears while our steps run, even during a wait, is where we work next (cmd+n, an Open panel).
@@ -280,7 +284,7 @@ final class Act {
     }
     /// To set "Tulip" is never meant for the button "Add Tulip", unless it is one that opens and closes.
     private static func takesValue(_ e: Entry, folds: Bool) -> Bool {
-        if valueRoles.contains(e.role) || ["Row", "Cell", "RadioButton", "MenuButton", "Text", "StaticText"].contains(e.role) { return true }
+        if valueRoles.contains(e.role) || ["Row", "Cell", "RadioButton", "MenuButton", "Text", "StaticText", "WebArea"].contains(e.role) { return true }
         if folds, case .element(let x)? = e.target { return attr(x, kAXExpandedAttribute) != nil || attr(x, kAXDisclosingAttribute) != nil }
         return false
     }
@@ -507,7 +511,7 @@ final class Act {
                 }
                 return other == nil
             }
-            guard let f, f.width > 0, f.height > 0 else { throw CUError("it is not on screen any more. A list, menu or calendar closes when an act ends: open it and choose in the same act") }
+            guard let f, f.width > 0, f.height > 0 else { throw CUError(gone) }
             if !sure { throw CUError(other.map { "\"\(clip(nameOf($0), 40))\" lies over the place to click; nothing was pressed" } ?? "it keeps moving; nothing was pressed") }
             let p = CGPoint(x: f.midX, y: f.midY)
             if guarded { for b in try at(p) where !isIn(b, e) && !isIn(e, b) && (pointer || !apart(b, e)) { try askAbout(b) } }
@@ -846,7 +850,7 @@ final class Act {
             if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e), !["", nameOf(e)].contains(text(attr(e, kAXValueAttribute))) {  // one that shows no choice is a button with a menu
                 var names: [String] = []
                 // One that was still open is closed by a click: open it again.
-                func open() -> Bool { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } }
+                func open() -> Bool { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } && listIsOpen(e) }
                 if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(t, right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
                 if open() { mem.list = (e, names) }
             }
@@ -895,6 +899,8 @@ final class Act {
             try set(e, value)
         case .type(let s, let into):
             if let into {
+                setting = true  // the box "Cedar", which may only be on its way, not the button "Add Cedar"
+                defer { setting = false }
                 let t = try resolve(into), was = focusedElement(pid)
                 try askBeforePressing(t, into)
                 if case .element(let e) = t { workIn(e) }
@@ -984,6 +990,7 @@ final class Act {
     /// whichever field had the caret before.
     private func focusField(_ e: AXUIElement) throws {
         unsure = false
+        defer { caretWent(to: e, pid) }
         if same(focusedElement(pid), e) { return }
         _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue)
         if holdsFocus(e) { return }
@@ -999,11 +1006,16 @@ final class Act {
     /// Many pages and apps take note of a box only when it is left, which a person does by pressing somewhere else. Until then it
     /// shows the new text and nothing has been saved. The caret goes back afterwards: a Return may be next.
     private func leaveBox() {
-        guard let box = filled else { return }
+        guard var box = filled else { return }
         filled = nil
+        // The app drew it anew a moment after it was written into, as it was before.
+        if !attached(box), case let now = successor(box), !same(now, box) {
+            if let filledWith, attrString(now, kAXValueAttribute) != filledWith { try? put(now, filledWith); filled = nil }
+            box = now
+        }
         guard hasCaret(box) else { return }
         if isWeb(box) { guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return } }
-        else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.15) { !same(focusedElement(pid), box) } }) else { return } }
+        else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.7) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
         _ = settledFor(0.3) { !hasCaret(box) }
         stale = true
@@ -1022,16 +1034,17 @@ final class Act {
         return Array((near(["TextField"]) + near(["TextArea", "Table", "Outline", "List"])).prefix(4))
     }
     private func fills(_ e: AXUIElement) {
-        guard ["TextField", "TextArea", "ComboBox"].contains(roleOf(e)) else { return }
-        if isWeb(e) { return note(e) }
+        let web = isWeb(e)
+        guard ["TextField", "TextArea", "ComboBox"].contains(roleOf(e)) || web && roleOf(e) == "Incrementor" else { return }
+        if web { return note(e) }
         // Not a document, nor what stands in a toolbar or a panel for files: those are done when Return is pressed.
         guard attrString(e, kAXSubroleAttribute) != "AXSearchField", attrString(e, kAXFilenameAttribute) == nil, foreignOwner(e, pid) == nil, !inToolbarOrPanel(e) else { return }
         if roleOf(e) == "TextArea", let f = frame(e), let w = topWindow(attrElement(e, kAXWindowAttribute)).flatMap(frame), f.width * f.height > w.width * w.height / 2 { return }
         note(e)
     }
     private func note(_ e: AXUIElement) {
-        filled = e
-        offered = Set((stale ? read() : current()).entries.map { $0.role + $0.label })
+        filled = e; filledWith = attrString(e, kAXValueAttribute)
+        offered = Set((stale ? read() : current()).entries.flatMap { [$0.role + $0.label, $0.id ?? ""] })
     }
     private func inToolbarOrPanel(_ e: AXUIElement) -> Bool {
         var node = attrElement(e, kAXParentAttribute)
@@ -1070,6 +1083,13 @@ final class Act {
     }
 
     private func click(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
+        do { try clickOnce(target, right: right, count: count, mods: mods) } catch {
+            // Drawn anew between looking and pressing: once more with what stands there now.
+            guard "\(error)" == gone, case .element(let e) = target, !attached(e), case let now = successor(e), !same(now, e) else { throw error }
+            try clickOnce(.element(now), right: right, count: count, mods: mods)
+        }
+    }
+    private func clickOnce(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
         guard case .element(var e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
         // Not for what turned up since, such as a town offered for what was written: it would go away.
         if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil { leaveBox(); e = successor(e) }
@@ -1375,6 +1395,7 @@ final class Act {
                     notes.append("the field now reads \"\(clip(now, 60))\"")
                 }
             }
+            if !attached(e), case let now = successor(e), !same(now, e), attrString(now, kAXValueAttribute) != s { return try put(now, value) }
             fills(e)
             // A search field searches when confirmed, as if Return was pressed.
             if subrole == "AXSearchField" || role == "SearchField" { _ = perform(e, "AXConfirm") }
@@ -1522,7 +1543,8 @@ final class Act {
         syncEvents()
         typeKeys(said.hasSuffix("%") ? String(said.dropLast()) : said, pid)
         syncEvents()
-        guard settledFor(1, { now() == want }) else { throw CUError("the field did not take it: it reads \"\(text(attr(e, kAXValueAttribute)))\"") }
+        guard settledFor(2.5, { now() == want }) else { throw CUError("the field did not take it: it reads \"\(text(attr(e, kAXValueAttribute)))\"") }
+        fills(e)
     }
 
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
@@ -1636,6 +1658,8 @@ final class Act {
         for _ in 0..<60 { guard let n = node else { break }; let r = roleOf(n); if r == "WebArea" { return true }; if r == "Window" { break }; node = attrElement(n, kAXParentAttribute) }
         return false
     }
+    /// Chromium shows the chosen one of the options under a list that is closed.
+    private func listIsOpen(_ e: AXUIElement) -> Bool { attr(e, kAXExpandedAttribute) == nil || attrBool(e, kAXExpandedAttribute) || openMenu(of: e) != nil }
     private func webOptions(_ e: AXUIElement) -> [AXUIElement] {
         func under(_ e: AXUIElement, _ depth: Int) -> [AXUIElement] { attrList(e, kAXChildrenAttribute).flatMap { roleOf($0) == "MenuItem" ? [$0] : depth > 0 ? under($0, depth - 1) : [] } }
         let own = under(e, 3)
@@ -1674,10 +1698,11 @@ final class Act {
 
     /// The value can change with the list still open, and then the next click on it would close it.
     private func closeList(_ e: AXUIElement) throws {
-        if settledFor(0.25, { self.webOptions(e).isEmpty }) { return }
+        let shut = { !self.listIsOpen(e) || self.webOptions(e).isEmpty }
+        if settledFor(0.25, shut) { return }
         try pressKey("escape", pid, keys: true)
         syncEvents()
-        _ = settledFor(0.4) { self.webOptions(e).isEmpty }
+        _ = settledFor(0.4, shut)
     }
 
     private func dateParts(_ e: AXUIElement, _ depth: Int = 4) -> [AXUIElement] {
@@ -1930,7 +1955,7 @@ final class Act {
         syncEvents()
         waitQuiet(pid, atMost: 0.4)
         var snap = read()
-        if filled != nil, !snap.entries.contains(where: { e in ["MenuItem", "Row", "ListItem", "Button", "Link"].contains(e.role) && !e.label.isEmpty && !offered.contains(e.role + e.label) }) {
+        if filled != nil, !snap.entries.contains(where: { e in ["MenuItem", "Row", "ListItem", "Button", "Link"].contains(e.role) && !e.label.isEmpty && !offered.contains(e.role + e.label) && !offered.contains(e.id ?? "") }) {
             leaveBox()
             waitQuiet(pid, atMost: 0.3)
             snap = read()
