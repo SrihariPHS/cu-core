@@ -75,6 +75,13 @@ try:
     check(front() == "Finder", "Finder stayed in front", front())
     o = tool("act", app=str(page.pid), foreground=True, steps=[{"drag": "Red card", "to": "Tray"}]); check(not o[1] and log().get("tray") and "Red card" in o[0], f"carried in front, with the real pointer ({o[2]:.0f} ms)", (o, log()))
     check(front() == "Finder", "and Finder is back in front", front())
+    # A page longer than can be read whole.
+    act({"click": "Make it long"}, {"wait": 500})
+    o = act({"click": "Use item 3950"}, {"wait_for": "was used"}); check(not o[1] and log().get("used") == "u3950", f"a button far down a long page ({o[2]:.0f} ms)", (o, log().get("used")))
+    o = act({"set": "Hint far down", "value": "one"}, {"set": "Caption far down", "value": "two"}); d = log(); check((d.get("far"), d.get("far2")) == ("one", "two") and '"two"' in o[0], f"boxes known by a hint and by the words before them ({o[2]:.0f} ms)", (o, d.get("far"), d.get("far2")))
+    o = act({"click": "Drop it"}); check(o[1] and "fits" in o[0] and log().get("used") == "u3950", "one name for many buttons is asked about, in view or not", o)
+    o = act({"wait_gone": "Use item 200", "timeout": 1}); check(o[1] and "is still" in o[0], "out of view is not gone", o)
+    o = tool("state", app=str(page.pid), find="Item 1250"); check("Use item 1250" in o[0], f"find looks through all of it ({o[2]:.0f} ms)", o)
     # Another program (a window manager, another agent's tool) switches the page's accessibility off again.
     if switch_off(page.pid):
         time.sleep(4); o = tool("state", app=str(page.pid)); check("Order form" in o[0], f"the page is found again after another program hid it ({o[2]:.0f} ms)", o[0][:300])

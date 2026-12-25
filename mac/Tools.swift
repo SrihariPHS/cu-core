@@ -23,6 +23,7 @@ func state(_ args: [String: Any]) throws -> Reply {
     if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
     let find = (args["find"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
+    if !find.isEmpty { options.words = wordsFor(find) }
     var snap = snapshot(pid, options)
     _ = watch(pid)
     // An app that is only just starting has no window yet.
@@ -63,7 +64,7 @@ func state(_ args: [String: Any]) throws -> Reply {
     }
     var more = snap.partial ? "\n(app answered slowly: list may be partial; a dialog or busy app can cause this)" : ""
     if lines.count > maxLines {
-        more = "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
+        more += "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
         lines = Array(lines.prefix(maxLines))
     }
     let head = "\(app.localizedName ?? "?") pid=\(pid)\(isFront(pid) ? " front" : "")"
@@ -207,7 +208,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         } else if !says {
             // The steps may well have worked and ended where they began (the same sum again), so show what is there.
             let there = after.entries.filter { $0.role == "Text" || $0.focused }.prefix(8).map(\.line)
-            out += (change.isEmpty ? "(looks the same as before" + (drew == false ? ", the picture too" : "") : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
+            out += (change.isEmpty ? "(looks the same as before" + (drew == false ? ", the picture too" : "") + (after.long ? ", as far as it is in view on this long page" : "") : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
         }
     }
     var shot: Picture?

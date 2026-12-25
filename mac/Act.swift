@@ -55,6 +55,7 @@ final class Act {
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
     private var question: (command: String, there: Set<ElementKey>, focus: AXUIElement?)?
     private(set) var notes: [String] = []
+    private var used: [AXUIElement] = []  // what the steps named: on a long page it is read too, in view or not
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
     init(_ app: NSRunningApplication, before: Snapshot? = nil) {
@@ -72,6 +73,7 @@ final class Act {
         // Our own step switched to another window: follow it. Changes made by others are ignored.
         let now = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
         if turn != nil, mayOpen, let now, !sameWindow(now, focusedBefore), !isOverlay(now) { options.followFocus = true; focusedBefore = now }
+        options.also += used.suffix(12)
         let seen = snapshot(pid, options)
         if let e = seen.entries.first(where: { $0.focused && textRoles.contains($0.role) }), case .element(let box)? = e.target { caretWent(to: box, pid) }
         return seen
@@ -247,7 +249,7 @@ final class Act {
         guard !attached(e) else { return e }
         guard let id = mem.idOf[ElementKey(e)], let was = mem.targets[id] else { return e }
         let alike = { (s: Snapshot?) in (s?.entries ?? []).filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
-        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read())
+        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read(ReadOptions(words: wordsFor(was.label))))
         let next = now.count == 1 && before.count < 2 && !was.label.isEmpty ? now[0] : now.count == before.count && at != nil ? now[at!] : nil
         if case .element(let x)? = next?.target { return x }
         return e
@@ -343,6 +345,11 @@ final class Act {
     }
 
     func resolve(_ ref: Ref) throws -> Target {
+        let target = try find(ref)
+        if case .element(let e) = target, !used.contains(where: { same($0, e) }) { used.append(e) }
+        return target
+    }
+    private func find(_ ref: Ref) throws -> Target {
         switch ref {
         case .point(let p):
             // The last picture was of the whole screen: its pixels are places on the screen.
@@ -377,7 +384,7 @@ final class Act {
                 // The app rebuilt this part of its UI: find the element that took its place. One of several with that name
                 // may be the wrong one, also when it is the only one left.
                 func alike(_ s: Snapshot?) -> [Entry] { (s?.entries ?? []).filter { $0.id != nil && $0.role == entry.role && $0.label == entry.label } }
-                let were = alike(mem.latest).count, now = read().entries, are = alike(mem.latest)
+                let were = alike(mem.latest).count, now = read(ReadOptions(words: wordsFor(entry.label))).entries, are = alike(mem.latest)
                 if let again = now.first(where: { $0.id == String(parts[0]) }), let t = again.target { return t }
                 if !entry.label.isEmpty, were <= 1, are.count == 1, let t = are[0].target { return t }
                 throw CUError("\(id) (\(entry.text)) is gone from the screen", .unfound)
@@ -402,7 +409,7 @@ final class Act {
 
     private func resolveLabel(_ name: String) throws -> Target {
         if stale { followNewWindow() }
-        if let snap = mem.latest, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
+        if let snap = mem.latest, !snap.long, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
            // Plain text is seldom what is meant: look again first, something better may have come since.
            case .one(let hit) = Act.match(name, in: snap.entries, setting: setting, whole: true), !["Text", "StaticText"].contains(hit.role), let t = hit.target {
             if case .element(let e) = t { if stillValid(e, snap) { return t } } else { return t }
@@ -413,7 +420,7 @@ final class Act {
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
-            let entries = read().entries
+            let entries = read(ReadOptions(words: wordsFor(name))).entries
             if let one = cell(name, in: entries) { return one }
             // While the step before is still at work, what is called so in part may be there before what is called so in full.
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
@@ -633,8 +640,8 @@ final class Act {
 
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
     private func seen() throws -> [Entry] {
-        let snap = read()
-        guard !snap.unanswered else { throw CUError("the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again") }
+        let snap = read(ReadOptions(controls: true))
+        guard !snap.unanswered, !snap.partial else { throw CUError(snap.unanswered ? "the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again" : "this window has more in it than is read, so what this would press cannot be told; nothing was pressed. Click the button itself") }
         return snap.entries
     }
 
@@ -1941,7 +1948,7 @@ final class Act {
     /// The field to edit: the one named, or the one that has the text when the text itself was given as the name.
     private func holder(of find: String, _ ref: Ref) throws -> AXUIElement {
         guard case .name(let name) = ref, name == find || find.contains(name) || name.contains(find), memory(pid).targets[name] == nil else { return try element(ref) }
-        let fields = read().entries.compactMap { e -> AXUIElement? in
+        let fields = read(ReadOptions(words: wordsFor(find))).entries.compactMap { e -> AXUIElement? in
             guard ["TextArea", "TextField", "SearchField", "ComboBox"].contains(e.role), case .element(let x)? = e.target else { return nil }
             return attrString(x, kAXValueAttribute)?.contains(find) == true ? x : nil
         }
@@ -2053,8 +2060,9 @@ final class Act {
         }
         let stop = min(deadline, CACurrentMediaTime() + timeout)
         var was = "", found = false, several: [Entry] = []
+        let known = mem.targets[name]?.element.map { [$0] } ?? []
         repeat {
-            let entries = read().entries
+            let entries = read(ReadOptions(words: known.isEmpty ? wordsFor(name) : [], also: known)).entries
             several = []
             var entry = entries.first { $0.id == name }
             if entry == nil { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
@@ -2092,10 +2100,10 @@ final class Act {
         // What has been seen as a button or a line of text is not waited for in every row of a list beside it.
         let elsewhere = gone && mem.targets.values.contains { $0.role != "Row" && !$0.text.contains("[r") && $0.says(q) }
         repeat {
-            let snap = read(), hits = snap.entries.filter(hit)
+            let snap = read(ReadOptions(words: known == nil ? wordsFor(q) : [], also: known?.element.map { [$0] } ?? [])), hits = snap.entries.filter(hit)
             // Out of view is not gone.
             if gone, hits.isEmpty, known == nil {
-                if snap.cut { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
+                if snap.cut || snap.partial && !snap.unanswered { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
                 let rest = goesOn && !elsewhere ? far(q, 2.5) : (false, true)
                 if !rest.0, !rest.1 { notes.append("\"\(clip(wanted, 60))\" is not in view, but not every row of the long list was looked at for it; the same again goes on from there") }
                 if rest.0 { waitedInVain = true; throw CUError("\"\(clip(wanted, 60))\" is still there, further down a list and out of view") }
