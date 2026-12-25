@@ -1,13 +1,13 @@
 //! Window managers give the keyboard to new windows, and to an app's older window when its dialog closes. When an
 //! agent's step causes that, the keyboard would be taken from under the user's fingers. While armed, this puts it back
 //! within a couple of milliseconds, unless the user did it: a click, or a key with Alt, Ctrl or Super.
-use crate::x11::X;
+use crate::x11::{Pair, X};
 use std::collections::HashSet;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool }
+struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, old: Vec<Pair> }
 impl State { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 pub struct Guard { shared: Arc<(Mutex<State>, Condvar)>, x: Option<X>, thread: Option<std::thread::JoinHandle<()>> }
@@ -45,6 +45,10 @@ impl Guard {
         self.arm(0, Duration::from_secs(6));
         self.shared.0.lock().unwrap().others = Some(Instant::now() + Duration::from_millis(400));
     }
+    /// The act is over and this pointer of ours not needed: it can go, unless the next act comes first and takes it back.
+    pub fn give(&self, pair: Option<Pair>, old: &mut Vec<Pair>) { let mut s = self.shared.0.lock().unwrap(); s.free = pair; s.old.append(old); }
+    /// False if it is gone.
+    pub fn take_back(&self) -> bool { self.shared.0.lock().unwrap().free.take().is_some() }
     /// The agent was asked to change the front window itself.
     pub fn stand_down(&self) {
         let mut s = self.shared.0.lock().unwrap();
@@ -92,7 +96,11 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
     loop {
         {
             let mut s = shared.0.lock().unwrap();
-            while !s.armed() && !s.quit { if std::mem::take(&mut s.away) { x.call_manager_back(); } s = shared.1.wait(s).unwrap(); }
+            while !s.armed() && !s.quit {
+                if std::mem::take(&mut s.away) { x.call_manager_back(); }
+                x.old().append(&mut s.old);
+                s = if x.part(&mut s.free) { shared.1.wait(s).unwrap() } else { x.user_acted(); shared.1.wait_timeout(s, Duration::from_millis(5)).unwrap().0 };
+            }
             if s.quit { if s.away { x.call_manager_back(); } return; }
             if x.user_acted() { acted = Some(Instant::now()); }
             let by_user = acted.is_some_and(|t| t.elapsed() <= Duration::from_millis(400));
@@ -108,6 +116,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             }
             if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; }
             else if !s.away && busy && !by_user && s.user > 1 && !x.user_holds() && !lent() { s.away = x.send_manager_away(); there = x.manager_at(); }
+            if !busy && !s.away { x.old().append(&mut s.old); x.part(&mut s.free); }
             let now = x.keyboard_at();
             let had = s.user > 1 && x.shown(s.user);
             if now != s.user && nobodys(x, now) {
