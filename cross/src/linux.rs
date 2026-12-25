@@ -386,7 +386,12 @@ impl Platform for Linux {
         let Some(i) = wanted.iter().find_map(|w| names.iter().position(|n| n == w || n.ends_with(&format!(".{w}")))) else { return Ok(false) };
         match self.bus.call(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)]), ANSWER) {
             Ok(V::B(false)) => Ok(false),
-            Ok(_) | Err(Fail::Timeout) => Ok(true),
+            Ok(_) | Err(Fail::Timeout) => {
+                // GTK 4 holds the button down for a quarter of a second, tells the app only then, and does not hear another press before.
+                // Without our keyboard: a dialog that closes with it in it takes the user's along for a moment.
+                if matches!(v[0].int(), 43 | 62) && self.gtk(e, "4") { self.end_input(); std::thread::sleep(Duration::from_millis(270)); }
+                Ok(true)
+            }
             Err(Fail::Gone(_)) => Ok(true), // it closed because of the press
             Err(Fail::Error(_)) => Ok(false),
         }
