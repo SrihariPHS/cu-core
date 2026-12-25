@@ -767,7 +767,7 @@ impl Windows {
     fn shared(&self, top: HWND) -> bool {
         let user = Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).unwrap_or_else(|| HWND(self.guard.0 .0.lock().unwrap().user as *mut _));
         let family = |h: HWND| unsafe { GetAncestor(h, GA_ROOTOWNER) };
-        !user.is_invalid() && thread(user).0 == thread(top).0 && family(user) != family(top)
+        !user.is_invalid() && thread(user).0 == thread(top).0 && family(user) != family(top) && unsafe { IsWindowVisible(user) }.as_bool()
     }
     /// A box that can be written into without the keyboard. Not one of several lines on a page: see `set_text`.
     fn writable(&self, top: HWND, el: &El) -> bool {
@@ -789,13 +789,13 @@ impl Windows {
         let Some(value) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return false };
         let reads = || unsafe { value.CurrentValue() }.map(|v| v.to_string()).unwrap_or_default();
         let was = reads();
-        // What is in a password box cannot be read, so nothing can be put after it.
-        if !was.is_empty() && el.e.as_ref().is_some_and(|x| unsafe { x.CurrentIsPassword() }.is_ok_and(|b| b.as_bool())) { return false; }
+        // What is in a password box cannot be read, only how long it is: nothing can be put after it.
+        let secret = el.e.as_ref().is_some_and(|x| unsafe { x.CurrentIsPassword() }.is_ok_and(|b| b.as_bool()));
+        if secret && !was.is_empty() { return false; }
         let new = format!("{was}{text}");
         self.stirred.set(Some(Instant::now()));
         if unsafe { value.SetValue(&BSTR::from(new.as_str())) }.is_err() { return false; }
-        if was.is_empty() && el.e.as_ref().is_some_and(|x| unsafe { x.CurrentIsPassword() }.is_ok_and(|b| b.as_bool())) { return true; }
-        if self.wait(top, 400, &|| reads() == new) { return true; }
+        if self.wait(top, 400, &|| if secret { reads().chars().count() == new.chars().count() } else { reads() == new }) { return true; }
         self.why = Some(format!("typed, but the box now reads \"{}\"", reads().chars().take(60).collect::<String>()));
         false
     }
@@ -1701,21 +1701,7 @@ impl Platform for Windows {
     fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> {
         let top = window_of(w.key);
         // What is clicked takes the keyboard.
-        if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) {
-            if std::env::var_os("CU_STYLE").is_none() || !class(top).starts_with("Chrome_WidgetWin") || mods != Mods::default() { return Err(SHARED.into()); }
-            let was = unsafe { GetWindowLongPtrW(top, GWL_EXSTYLE) };
-            unsafe { SetWindowLongPtrW(top, GWL_EXSTYLE, was | WS_EX_NOACTIVATE.0 as isize); }
-            let (h, p) = self.under(top, at);
-            let l = ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
-            let count = if let Mouse::Click { count, .. } = what { count } else { 1 };
-            let _ = post(h, WM_MOUSEMOVE, 0, l);
-            for _ in 0..count { let _ = post(h, WM_LBUTTONDOWN, 1, l); let _ = post(h, WM_LBUTTONUP, 0, l); }
-            std::thread::sleep(Duration::from_millis(100));
-            caught_up(h, 1000);
-            unsafe { SetWindowLongPtrW(top, GWL_EXSTYLE, was); }
-            eprintln!("STYLE clicked {} times in {}", count, class(h));
-            return Ok(());
-        }
+        if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
         if self.real(w) {
             // The real mouse touches whatever lies on top there.
@@ -1770,7 +1756,7 @@ impl Platform for Windows {
         mods.shift |= shift;
         let top = window_of(w.key);
         if self.shared(top) { return Err(SHARED.into()); }
-        if !self.real(w) { self.regain(top); }
+        self.regain(top);
         if self.real(w) { return with_real_keys(mods, || { strike(vk, extended, true); strike(vk, extended, false); Ok(()) }); }
         if mods.meta { return Err("keys with Windows go to the system, not to an app: use foreground".into()); }
         if let Some(el) = self.focus.get(&app_pid(window_of(w.key))) { if self.edit(el, key, mods) { return Ok(()); } } else { self.someone_listens(window_of(w.key)); }
@@ -2007,7 +1993,7 @@ fn mark(el: &El) -> Option<bool> { unsafe {
     el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentIsSelected().ok()).map(|b| b.as_bool())
 } }
 /// What an act says that cannot be done while the user is in another window of the same app. See `shared`.
-const SHARED: &str = "the user is working in another window of this same app, and all its windows share one keyboard, so this was not done: {set} or {type} into a field works, or use foreground:true, or open the page in a browser profile of its own";
+const SHARED: &str = "the user is working in another window of this same app, and all its windows share one keyboard, so this was not done: {set} or {type} into a field of one line works, or use foreground:true, or open the page in a browser profile of its own";
 fn several_lines(el: &El) -> bool { el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) }
 fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
 fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x.CurrentControlType() }.ok()).unwrap_or_default() }
