@@ -307,7 +307,9 @@ impl<P: Platform> Engine<P> {
         let focused = all.iter().find(|w| w.focused && !w.popup).map(|w| w.key);
         // A new window need not have the focus: we work in the background, and window managers may refuse it.
         let new = all.iter().find(|w| !w.popup && !act.seen.contains(&w.key)).map(|w| w.key);
-        if let Some(key) = new.or(focused.filter(|_| focused != act.focused)) { self.apps.entry(act.app.pid).or_default().window = Some(key); }
+        let own = self.apps.get(&act.app.pid).and_then(|m| m.window);
+        let moved = focused.filter(|key| focused != act.focused && !own.is_some_and(|own| own != *key && self.p.users(*key, own)));
+        if let Some(key) = new.or(moved) { self.apps.entry(act.app.pid).or_default().window = Some(key); }
         act.focused = focused;
         act.seen = all.iter().filter(|w| !w.popup).map(|w| w.key).collect();
         Ok(())
@@ -638,6 +640,8 @@ impl<P: Platform> Engine<P> {
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
         // What the app has still to draw can push it to another place.
         if self.enter(act).is_ok_and(|w| self.p.caught_up(&w)) { act.stale = true; }
+        // The picture takes a while, in which the thing can move: it comes before the place is looked up, not after.
+        if act.look.is_none() { act.look = self.look(&act.app.clone()); }
         let at = self.point(act, t)?;
         let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
         // Something else was there: a page may have moved in that very moment.
