@@ -1,0 +1,36 @@
+# Measuring only, on this branch only: never merged.
+name: probe
+on: { push: { branches: ["probe-3.2.1"] } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: cross, shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross, shared-key: windows }
+      - run: |
+          gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
+          cargo build --release && cp target/release/cu.exe new.exe
+          git checkout -q origin/main -- src Cargo.toml Cargo.lock; touch src/*.rs; cargo build --release && cp target/release/cu.exe base.exe
+          sha1sum *.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: built, path: "cross/*.exe" }
+  run:
+    needs: build
+    defaults: { run: { working-directory: cross, shell: bash } }
+    env: { CU_TRACE: 1 }
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [new, base]
+        how: ["edge --seed 700000 --kind count --mood slow", "edge --seed 153600 --front", "winforms --seed 700000 --kind fold --mood shift", "winforms --seed 700000 --kind number --mood slow", "winforms --seed 149600 --front --mood slow", "edge --seed 710000 --mood slow --covered"]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: built, path: cross }
+      - run: CU="$(cygpath -w "$PWD/${{ matrix.v }}.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.how }} --pages 900 --seconds 100 -v 2>&1
