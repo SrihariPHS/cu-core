@@ -22,15 +22,12 @@ jobs:
       matrix:
         os: [windows-latest]
         what:
-          - CU_FIX= python tests/winfuzz.py win_app.exe winforms --branches --kind fold --mood shift --seed 76000 --pages 900 --seconds 300
-          - CU_FIX=look python tests/winfuzz.py win_app.exe winforms --branches --kind fold --mood shift --seed 76000 --pages 900 --seconds 300
-          - CU_FIX=look,home python tests/winfuzz.py win_app.exe winforms --branches --kind fold --mood shift --seed 76000 --pages 900 --seconds 300
-          - CU_FIX=look,home python tests/winfuzz.py win_app.exe winforms --seed 77000 --pages 500 --seconds 200
+          - CU_FIX=look,home,menu python tests/winfuzz.py win_app.exe wpf --kind menu --seed 72000 --pages 900 --seconds 420 -v
+          - CU_FIX=look,home,menu python tests/winfuzz.py win_app.exe wpf --kind menu --seed 73000 --pages 900 --seconds 420 -v
+          - CU_FIX=look,home,menu python tests/winfuzz.py win_app.exe wpf --seed 78000 --pages 500 --seconds 240
           - MEASURE=1 python tests/winfuzz.py win_app.exe winforms --seed 77000 --pages 3
           - MEASURE=1 python tests/winfuzz.py win_app.exe wpf --seed 77000 --pages 3
-          - python tests/probe.py win_app.exe parts
-          - python tests/probe.py win_app.exe wparts pparts xparts
-          - CU_LATE=1 python tests/probe.py win_app.exe web
+          - python tests/probe.py win_app.exe wparts pparts xparts parts
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:

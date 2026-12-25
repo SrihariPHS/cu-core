@@ -273,8 +273,30 @@ impl X {
     pub fn give_user(&self, w: u32) { let _ = self.c.xinput_xi_set_focus(w, x11rb::CURRENT_TIME, self.user_keyboard); let _ = self.c.sync(); }
 
     fn remove(&self, pointer: u16) {
+        let parked = if crate::engine::fixes("warp") { crate::prof::time("-park", || self.park(pointer)) } else { None };
         let gone = HierarchyChange { len: 3, data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: pointer, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) };
         if let Ok(Err(e)) = self.c.xinput_xi_change_hierarchy(&[gone]).map(|r| r.check()) { eprintln!("could not remove pointer {pointer}: {e:?}"); }
+        // Only now: it would fall on whatever is under the place it was parked on.
+        if let Some(w) = parked { let _ = self.c.destroy_window(w); }
+    }
+
+    /// Take a pointer off whatever it is over, and its keyboard out of whatever it is in, and let that app hear of it: GTK ends with an
+    /// error if a device goes that it still has over one of its windows.
+    fn park(&self, pointer: u16) -> Option<Window> {
+        let info = self.devices();
+        let Some(keyboard) = info.iter().find(|d| d.deviceid == pointer).map(|d| d.attachment) else { return None };
+        let at = self.c.xinput_xi_get_focus(keyboard).ok().and_then(|r| r.reply().ok()).map_or(0, |r| r.focus);
+        let over = self.c.xinput_xi_query_pointer(self.root, pointer).ok().and_then(|r| r.reply().ok()).map_or(0, |r| r.child);
+        let Ok(id) = self.c.generate_id() else { return None };
+        let _ = self.c.create_window(0, id, self.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+        let _ = self.c.configure_window(id, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        let _ = self.c.map_window(id);
+        let _ = self.c.xinput_xi_warp_pointer(x11rb::NONE, id, 0, 0, 0, 0, 0, 0, pointer);
+        let _ = self.c.xinput_xi_set_focus(id, x11rb::CURRENT_TIME, keyboard);
+        let _ = self.c.sync();
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("parked {pointer}: it was over {over}, its keyboard in {at}"); }
+        std::thread::sleep(Duration::from_millis(std::env::var("WAITS").ok().and_then(|w| w.parse().ok()).unwrap_or(30)));
+        Some(id)
     }
 
     fn read_keys(&mut self) -> Res<()> {

@@ -39,6 +39,8 @@ pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
     filled: Option<(P::El, bool)>,
     /// The menu, or whatever else opens, that the step before opened.
     opened: Option<P::El>,
+    /// Experiment: the same with its kind and name, for the step after it: the app may draw it anew, which closes its menu.
+    menu: Option<(P::El, &'static str, String)>, hung: Option<(P::El, &'static str, String)>,
     /// The box that has the caret since a step put it there: the keys that follow are meant for it, also if it is drawn anew.
     writing: Option<P::El>,
     /// All of its text was chosen by the step before, so that the next one writes over it.
@@ -61,7 +63,7 @@ fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.a
 fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
 
 impl<P: Platform> Engine<P> {
-    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, writing: None, all: false, wrote: None } }
+    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, menu: None, hung: None, writing: None, all: false, wrote: None } }
 
     pub fn call(&mut self, tool: &str, a: &Value) -> Res<Reply> {
         match tool {
@@ -448,6 +450,7 @@ impl<P: Platform> Engine<P> {
             // Only a part of a name: something that is called exactly this may still be on its way.
             let part = fresh || begun.elapsed() > Duration::from_millis(900);
             out = x.look_for(act, name, need, part, std::mem::take(&mut settled)).transpose();
+            if out.is_none() { x.hang_again(act); }
             out.is_some()
         });
         if let Some(found) = out { return found; }
@@ -663,6 +666,7 @@ impl<P: Platform> Engine<P> {
     fn carry_out(&mut self, act: &mut Act, step: &Step) -> Res<()> {
         let waits = matches!(step, Step::Wait(_) | Step::WaitFor(..) | Step::Expect(..));
         let opened = if waits { None } else { self.opened.take() };
+        if !waits { self.hung = self.menu.take().filter(|_| fixes("menu")); }
         let list = self.apps.get(&act.app.pid).and_then(|m| m.list.clone());
         if !waits && !matches!(step, Step::Key(..) | Step::Type(_, None)) { self.writing = None; }
         let mut begun = Instant::now();
@@ -686,6 +690,20 @@ impl<P: Platform> Engine<P> {
             act.stale = true;
         }
         unreachable!("the third turn is the last")
+    }
+
+    /// The menu this step chooses from was opened by the step before, and what opened it has been drawn anew since: its menu went with it.
+    /// It is opened again, from what stands there now.
+    fn hang_again(&mut self, act: &mut Act) {
+        let Some((e, role, label)) = self.hung.clone() else { return };
+        if self.p.alive(&e) { return; }
+        let Some(screen) = self.apps.get(&act.app.pid).and_then(|m| m.screen.clone()) else { return };
+        let mut same = screen.entries.iter().filter(|x| x.role == role && x.label == label);
+        let (Some(x), None) = (same.next(), same.next()) else { return };
+        let Some(Target::El(now)) = x.target.clone() else { return };
+        if !self.p.alive(&now) { return; }
+        if x.open() != Some(true) && (self.p.expand(&now, true) || self.p.press(&now) == Ok(true)) { if std::env::var_os("CU_TRACE").is_some() { eprintln!("its menu went with it: opened again"); } }
+        self.hung = Some((now, role, label));
     }
 
     fn open_again(&mut self, act: &mut Act, e: &P::El) -> bool {
@@ -763,7 +781,7 @@ impl<P: Platform> Engine<P> {
                     let entry = self.entry(act, e);
                     let role = entry.as_ref().map_or("", |x| x.role);
                     // One that was open closes now, and what is clicked next may be in it all the same.
-                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open() == Some(true) && x.role != "Row" || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); }
+                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open() == Some(true) && x.role != "Row" || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); self.menu = self.entry(act, e).map(|x| (e.clone(), x.role, x.label)); }
                     if role == "PopUpButton" {
                         let names = self.p.offers(e);
                         if names.is_empty() { if let Some(m) = self.apps.get_mut(&act.app.pid) { m.list = Some((e.clone(), names)); } }

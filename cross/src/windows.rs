@@ -606,7 +606,43 @@ impl Windows {
         let not_offscreen = unsafe { self.uia.CreateAndCondition(&control(), &self.uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false)).unwrap()) }.ok();
         run("only what is on screen", &ask(&PROPERTIES, not_offscreen, false), 5);
         let t0 = Instant::now(); for _ in 0..200 { let _ = unsafe { top.CurrentControlType() }; } println!("MEASURE one small question {:.3} ms", t0.elapsed().as_secs_f64() * 5.0);
-        for p in PROPERTIES { run(&format!("all rows, only {}", p.0), &ask(&[p], Some(control()), false), 3); }
+        if std::env::var_os("CU_EACH").is_some() { for p in PROPERTIES { run(&format!("all rows, only {}", p.0), &ask(&[p], Some(control()), false), 3); } }
+        // Fewer things asked of each.
+        let lean = |web: bool| PROPERTIES.into_iter().filter(|p| ![UIA_IsTogglePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsRangeValuePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId, UIA_ValueIsReadOnlyPropertyId, UIA_RangeValueMinimumPropertyId, UIA_RangeValueMaximumPropertyId, UIA_HelpTextPropertyId].contains(p)
+            && (web || ![UIA_AriaRolePropertyId, UIA_AriaPropertiesPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_FrameworkIdPropertyId, UIA_GridItemColumnPropertyId].contains(p))).collect::<Vec<_>>();
+        for web in [true, false] { let l = lean(web); run(&format!("all rows, {} properties", l.len()), &ask(&l, Some(control()), false), 5); }
+        // Several at once: cut into parts near the top, each read by whoever is free.
+        struct Free<T>(T); unsafe impl<T> Send for Free<T> {} unsafe impl<T> Sync for Free<T> {}
+        let every = ask(&PROPERTIES, Some(control()), false);
+        let near = unsafe { let r = self.uia.CreateCacheRequest().unwrap(); for p in PROPERTIES { let _ = r.AddProperty(p); } r };
+        for threads in [1usize, 2, 4, 8] { let mut ms = vec![]; let mut n = 0; let mut parts = 0;
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                let (mut open, mut whole) = (vec![top.clone()], 0);
+                for _ in 0..8 {
+                    if open.len() >= threads * 3 { break; }
+                    let mut next = vec![];
+                    for e in &open { let kids = unsafe { e.FindAllBuildCache(TreeScope_Children, &control(), &near) }.ok(); let k = kids.as_ref().map_or(0, |a| unsafe { a.Length() }.unwrap_or(0)); if k == 0 { whole += 1; } for i in 0..k { if let Ok(x) = unsafe { kids.as_ref().unwrap().GetElement(i) } { next.push(x); } } }
+                    if next.is_empty() { break; }
+                    whole += open.len(); open = next;
+                }
+                parts = open.len();
+                let (open, every, at, sum) = (Free(open), Free(every.clone()), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(whole));
+                std::thread::scope(|s| { for _ in 0..threads { s.spawn(|| { let (open, every) = (&open, &every); unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } loop { let i = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some(e) = open.0.get(i) else { break }; if let Ok(x) = unsafe { e.BuildUpdatedCache(&every.0) } { sum.fetch_add(count(&x), std::sync::atomic::Ordering::Relaxed); } } }); } });
+                ms.push(t0.elapsed().as_secs_f64() * 1000.0); n = sum.into_inner();
+            }
+            ms.sort_by(|a, b| a.total_cmp(b)); println!("MEASURE in {parts} parts by {threads}: min {:.1} median {:.1} max {:.1}, about {n} elements", ms[0], ms[2], ms[4]);
+        }
+        // The same by window: those with no windows in them whole, the others alone.
+        let wins: Vec<(HWND, bool)> = each_window(Some(t.h)).into_iter().filter(|h| unsafe { IsWindowVisible(*h) }.as_bool()).map(|h| (h, unsafe { GetWindow(h, GW_CHILD) }.is_ok_and(|c| !c.is_invalid()))).collect();
+        for threads in [1usize, 4, 8] { if wins.len() < 3 { break; } let mut ms = vec![]; let mut n = 0;
+            for _ in 0..5 {
+                let t0 = Instant::now(); let (w, u, e, o, at, sum) = (Free(&wins), Free(self.uia.clone()), Free(every.clone()), Free(near.clone()), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+                std::thread::scope(|s| { for _ in 0..threads { s.spawn(|| { let (w, u, e, o) = (&w, &u, &e, &o); unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); } loop { let i = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some((h, kids)) = w.0.get(i) else { break }; if let Ok(x) = unsafe { u.0.ElementFromHandleBuildCache(*h, if *kids { &o.0 } else { &e.0 }) } { sum.fetch_add(if *kids { 1 } else { count(&x) }, std::sync::atomic::Ordering::Relaxed); } } }); } });
+                ms.push(t0.elapsed().as_secs_f64() * 1000.0); n = sum.into_inner();
+            }
+            ms.sort_by(|a, b| a.total_cmp(b)); println!("MEASURE {} windows by {threads}: min {:.1} median {:.1} max {:.1}, {n} elements", wins.len(), ms[0], ms[2], ms[4]);
+        }
         // Window by window, each control on its own.
         let t0 = Instant::now(); let kids = each_window(Some(t.h)); println!("MEASURE {} windows in it, found in {:.2} ms", kids.len(), t0.elapsed().as_secs_f64() * 1000.0);
         let one = unsafe { let r = self.uia.CreateCacheRequest().unwrap(); for p in PROPERTIES { let _ = r.AddProperty(p); } r };
