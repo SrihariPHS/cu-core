@@ -31,6 +31,8 @@ func state(_ args: [String: Any]) throws -> Reply {
     let loading = CACurrentMediaTime() + 4
     snap = loaded(pid, snap, by: loading) { snapshot(pid, options) }
     func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.says(find) } }
+    // The rest of a long page is not in what was read: the browser finds it in one go.
+    if !find.isEmpty, snap.long { options.search = find; snap = snapshot(pid, options) }
     // Words drawn in a picture are found much sooner than the end of a long table, so look there first.
     var spots: [Entry]?
     if !find.isEmpty && hits().isEmpty { spots = try? withTurn(pid) { try ocr(pid) } }

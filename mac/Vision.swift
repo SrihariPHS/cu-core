@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 import Vision
 
 typealias AppWindow = (id: CGWindowID, bounds: CGRect, parked: Bool)
@@ -58,13 +59,21 @@ typealias CreateImageFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unm
 /// In-process capture (~10 ms). Hidden from recent SDKs but still exported; `screencapture` is the fallback.
 let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CreateImageFn.self) }
 
+/// The system can sit on a picture for 30 s and then give none. It gets a second; after that `screencapture` is asked for a while.
+private nonisolated(unsafe) var slowUntil = CFTimeInterval(0)
+private func quickImage(_ windowID: CGWindowID?) -> CGImage? {
+    guard let createImage, sharedLock.withLock({ CACurrentMediaTime() > slowUntil }) else { return nil }
+    final class Box: @unchecked Sendable { var image: CGImage? }
+    let box = Box(), done = DispatchSemaphore(value: 0)
+    // One window without its shadow, or everything on screen.
+    Thread.detachNewThread { box.image = (windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0))?.takeRetainedValue(); done.signal() }
+    guard done.wait(timeout: .now() + 1) == .success else { sharedLock.withLock { slowUntil = CACurrentMediaTime() + 60 }; return nil }
+    return box.image.flatMap { $0.width > 1 ? $0 : nil }
+}
+
 func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
     guard CGPreflightScreenCaptureAccess() else { throw CUError("screen capture needs Screen Recording permission for CuCore (System Settings > Privacy & Security)") }
-    if let createImage {
-        // One window without its shadow, or everything on screen.
-        let image = windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0)
-        if let image = image?.takeRetainedValue(), image.width > 1 { return image }
-    }
+    if let image = quickImage(windowID) { return image }
     let path = NSTemporaryDirectory() + "cu-\(UInt32.random(in: 0...UInt32.max)).png"
     defer { try? FileManager.default.removeItem(atPath: path) }
     // posix_spawn + waitpid: Foundation's Process.waitUntilExit hangs on a GCD thread with no run loop.

@@ -48,6 +48,7 @@ final class Snapshot {
     var hasWebContent = false
     var short = false            // a search ran out of time before it had seen every row
     var loading = false        // a page still loading
+    var long = false           // a page too long to read whole: what is out of view is not in here
     var cut = false            // more things side by side than are read
     var narrowed = false       // read while searching a table: its rows are the hits, not what is in view
     var takenAt: CFTimeInterval = 0
@@ -156,6 +157,7 @@ private final class Node {
     var searched = 0  // rows or items looked through when searching
     var loading = false
     var submenu = false
+    var long = false                // a page of which only what is in view is read
     var more = 0                    // things in it in all, when they are not all read
     var chosen: [AXUIElement] = []  // what a list says is chosen in it
     var table: (columns: [String], total: Int)?
@@ -253,8 +255,8 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
     }
     var hits: [AXUIElement] = [], searched = 0
     if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }), n < items.count + 2 {
-        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { hits = [items[i]]; break } }
-        if first, !hits.isEmpty { return (hits, items.count) }
+        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0) { if exact { hits = [items[i]]; break }; hits.append(items[i]) } }
+        if first, exact { return (hits, items.count) }
     }
     // As in a phone book: a dozen looks instead of one at every row. In a list with another order this finds nothing, or a
     // row that says exactly this all the same.
@@ -321,7 +323,8 @@ struct UncheckedBuffer<T>: @unchecked Sendable { let base: UnsafeMutableBufferPo
 /// Load a whole tree, one level at a time, several elements at once: the app answers queued requests in one go,
 /// which is about 2.5 times faster than asking one by one. False if time ran out first.
 private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInterval) -> Bool {
-    var level = [root], seen = 0, depth = 0
+    var level = [root], seen = 0, depth = 0, pages: [Node] = []
+    defer { for p in pages { trim(p, options) } }
     while !level.isEmpty, depth < 60 {
         if level.count == 1 { level[0].load(options) } else {
             let nodes = level, workers = min(6, nodes.count)
@@ -334,6 +337,7 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
             }
         }
         seen += level.count
+        for page in level where page.role == "WebArea" && isLong(page) { page.long = true; page.children = []; pages.append(page) }
         if CACurrentMediaTime() > deadline || seen > 6000 || Session.current.isCancelled { return false }
         level = level.flatMap(\.children)
         depth += 1
@@ -341,6 +345,29 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
     var again = 60
     regain(root, options, deadline, &again)
     return true
+}
+
+/// Browsers search their pages themselves, for screen readers: in one call, and all of it, however long the page is.
+func ask(_ page: AXUIElement, _ words: String?, inView: Bool, limit: Int) -> [AXUIElement]? {
+    var q: [String: Any] = ["AXDirection": "AXDirectionNext", "AXResultsLimit": limit, "AXSearchKey": ["AXAnyTypeSearchKey"], "AXVisibleOnly": inView, "AXImmediateDescendantsOnly": false]
+    if let words { q["AXSearchText"] = words }
+    var out: CFTypeRef?
+    guard AXUIElementCopyParameterizedAttributeValue(page, "AXUIElementsForSearchPredicate" as CFString, q as CFDictionary, &out) == .success else { return nil }
+    return out as? [AXUIElement]
+}
+private let longPage = 1500
+private func isLong(_ page: Node) -> Bool { !page.children.isEmpty && (ask(page.element, nil, inView: false, limit: longPage)?.count ?? 0) >= longPage }
+
+/// Of a long page: what is in view, and what a search finds anywhere in it. Flat, in the order of the page, but for what has to be
+/// read with its parts.
+private func trim(_ page: Node, _ options: ReadOptions) {
+    var found = ask(page.element, nil, inView: true, limit: 1000) ?? []
+    if let q = options.search { found = (ask(page.element, q, inView: false, limit: 60) ?? []) + found }
+    var seen = Set<ElementKey>(); found = found.filter { seen.insert(ElementKey($0)).inserted }
+    let nodes = found.map(Node.init)
+    DispatchQueue.concurrentPerform(iterations: 6) { w in for i in stride(from: w, to: nodes.count, by: 6) { nodes[i].load(options); nodes[i].children = [] } }
+    // Its words are its name, when it has one.
+    page.children = nodes.filter { !$0.lost && !["Table", "Outline", "Row", "Cell", "List"].contains($0.role) }
 }
 
 /// SwiftUI makes a row that is out of view only for as long as somebody reads it, and lets go of the one before. Read side by side,
@@ -465,6 +492,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
         if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
+        if node.long { snap.long = true; if options.search == nil { note("# a long page: only what is in view is listed (state with find searches all of it)") } }
 
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
