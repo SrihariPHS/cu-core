@@ -1984,10 +1984,25 @@ final class Act {
         }
         return nil
     }
+    /// With the caret right behind a word that begins a sentence, Safari's engine makes its first letter a capital only when nobody has
+    /// typed for half a second, or when the caret leaves: long after it was looked at here. Put in anew without keys, the word stays.
+    /// `length`: how long the text is once every key has arrived. Before that nothing may move, or the rest lands elsewhere.
+    private func keepWord(_ e: AXUIElement, length: Int) {
+        guard isWeb(e), !isChromium(pid), textRoles.contains(roleOf(e)), attrString(e, kAXSubroleAttribute) != "AXSecureTextField",
+              settledFor(0.4, { (textNow(e) as NSString?)?.length == length }), let now = textNow(e) as NSString?,
+              let caret = chosenRange(e), caret.length == 0, caret.location <= now.length else { return }
+        let ahead = now.substring(to: caret.location), word = String(ahead.reversed().prefix { $0.isLetter || $0 == "'" }.reversed())
+        guard let first = word.first, first.isLowercase, ahead.dropLast(word.count).last(where: { $0 == "\n" || !$0.isWhitespace }).map({ ".!?\n".contains($0) }) ?? true else { return }
+        let place = NSRange(location: caret.location - (word as NSString).length, length: (word as NSString).length)
+        guard (try? setSelection(e, place)) != nil else { return }
+        if swap(place, for: word, in: e) { _ = settledFor(0.2) { chosenRange(e) == caret } }
+        if chosenRange(e) != caret { try? setSelection(e, caret) }
+    }
     /// The system makes quotes curly, two dashes one and the first letter a capital while somebody types. What was asked for is put in
     /// the place of that, and of nothing else.
     private func plainly(_ s: String, in typedIn: AXUIElement, after before: String, over chosen: String) {
         let e = successor(typedIn)
+        defer { keepWord(e, length: (before as NSString).length - (chosen as NSString).length + (s as NSString).length) }
         // Chromium does no such thing: there it was the page's own doing.
         guard !isChromium(pid), attached(e), let now = textNow(e) as NSString?, !(now as String).contains(s) else { return }
         // What is new in the box lies between what it began with and what it ended with before.
@@ -2032,6 +2047,17 @@ final class Act {
         guard setAttr(e, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &cf)!) else { throw CUError("text range is not selectable here") }
     }
 
+    /// Safari's engine has a way of its own to put one text in the place of another: the page hears of it, what is around it keeps its
+    /// looks, and nothing is corrected. The place is the selection.
+    private func swap(_ place: NSRange, for s: String, in e: AXUIElement) -> Bool {
+        guard settledFor(0.3, { chosenRange(e) == place }), let marked = attr(e, "AXSelectedTextMarkerRange") else { return false }
+        var page = e
+        while roleOf(page) != "WebArea" { guard let up = attrElement(page, kAXParentAttribute) else { return false }; page = up }
+        let how: [String: Any] = ["AXTextOperationType": "TextOperationReplace", "AXTextOperationMarkerRanges": [marked], "AXTextOperationReplacementString": s, "AXTextOperationSmartReplace": false]
+        var answer: AnyObject?
+        return AXUIElementCopyParameterizedAttributeValue(page, "AXTextOperation" as CFString, how as CFDictionary, &answer) == .success
+    }
+
     private func replaceText(_ e: AXUIElement, find: String, with: String, all: Bool) throws {
         guard let whole = attrString(e, kAXValueAttribute) as NSString? else { throw CUError("element has no text") }
         let found = places(of: find, in: whole)
@@ -2043,6 +2069,7 @@ final class Act {
             try setSelection(e, r)
             // Replacing the selection keeps the surrounding formatting; typing is the fallback.
             let before = attrString(e, kAXValueAttribute)
+            if isWeb(e), !isChromium(pid), swap(r, for: with, in: e), settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) || with == find { continue }
             // A page can say that it took it and leave everything as it was.
             if insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }

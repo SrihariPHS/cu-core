@@ -101,6 +101,10 @@ def web():
         step("a number field", "seats", "7", {"set": "Seats", "value": 7})
         step("a date", "day", "2027-03-14", {"set": "Delivery day", "value": "2027-03-14"}); step("a time", "at", "14:30", {"set": "Delivery time", "value": "14:30"})
         step("replace in a text box", "comments", "blue and blue", {"set": "Comments", "value": "red and red"}, {"replace": "Comments", "find": "red", "with": "blue", "all": True})
+        # The Mac makes the first letter of a sentence a capital when the caret leaves the word, long after it was typed.
+        for what, box, key in (("a box", "Comments", "comments"), ("one line", "Name", "name"), ("formatted text", "Rich note", "rich")):
+            step(f"one word typed into {what}, and left", key, "garden", {"set": box, "value": ""}, {"click": box}, {"type": "garden"}, {"wait": 700}, {"click": "Email"})
+        step("replace in formatted text", "rich", "blue by the red", {"set": "Rich note", "value": "red by the red"}, {"replace": "Rich note", "find": "red", "with": "blue"}, {"wait": 700}, {"click": "Email"})
         step("typed over, with emoji", "name", "Zoë 🎉", {"click": "Name"}, {"key": "cmd+a"}, {"type": "Zoë 🎉"})
         step("one of 700 buttons side by side", "seat", 640, {"click": "Seat 640"})
         # This page saves a box when it is left, and nothing here leaves it.
