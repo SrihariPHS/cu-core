@@ -387,6 +387,7 @@ final class Act {
     }
 
     private var setting = false  // a label is being looked up to be given a value
+    private var afterPress = false  // the step before pressed something, which can bring up more
     private var folding = false  // and that value is on or off, so it may be something that opens and closes
 
     /// "Water, February": the cell of a table by its row and column.
@@ -417,7 +418,10 @@ final class Act {
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
             switch Act.match(name, in: entries, setting: setting, whole: !quiet, folds: folding) {
             case .one(let hit):
-                if hit.label.lowercased() != name.lowercased(), Act.part(name.lowercased(), of: hit.label.lowercased()) == .piece { notes.append("nothing here is called \"\(name)\"; took \"\(clip(hit.label, 60))\"") }
+                let inPart = hit.label.lowercased() != name.lowercased() && Act.part(name.lowercased(), of: hit.label.lowercased()) != .none
+                // {click:"Add Pearl"}, {set:"Pearl"}: the box "Pearl of mine" was there all along, and the one that is meant may take its time.
+                if inPart, setting, afterPress, let id = hit.id, start[id] != nil, CACurrentMediaTime() - began < 1.2 { break }
+                if inPart, setting || Act.part(name.lowercased(), of: hit.label.lowercased()) == .piece { notes.append("nothing here is called \"\(name)\"; took \"\(clip(hit.label, 60))\"") }
                 return hit.target!
             case .many(let all):
                 if let one = oneSpot(all) { return one }
@@ -807,6 +811,9 @@ final class Act {
         nothingOpens = waited
         if case .click(_, _, _, _, let mods) = step, !mods.isDisjoint(with: [.maskCommand, .maskShift]) { nothingOpens = true }  // one more of the list that is there
         waited = step.isWait
+        defer {
+            switch step { case .click, .key, .menu: afterPress = true; case .wait, .waitFor: break; default: afterPress = false }
+        }
         defer { syncEvents(); if step.changesUI { stale = true }; if !step.isWait { acted = true }; if !onText && !step.staysInWindow { mayOpen = true } }
         let opened = opener
         opener = nil
@@ -816,7 +823,7 @@ final class Act {
         case .wait: break
         default: commanded = false
         }
-        if case .click = step {} else if !step.isWait { mem.list = nil }
+        if case .click = step {} else if !step.isWait { mem.list = nil; mem.menu = nil }
         if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
             // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
             var known = mem.targets[name]
@@ -831,6 +838,11 @@ final class Act {
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
             if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
+            if let menu = mem.menu {
+                mem.menu = nil
+                // Another program's menu, or a window that came up, closes the one that a step before opened.
+                if !right, count == 1, mods.isEmpty, let option = option(ref, of: menu.options), attached(menu.of), openMenu(of: menu.of) == nil { calm(); return try choose(menu.of, option) }
+            }
             var t = try resolve(ref), onPage = false
             if case .element(let e) = t { onPage = isWeb(e) }
             defer { if onPage { pressedOnPage = CACurrentMediaTime() } }
@@ -1023,6 +1035,8 @@ final class Act {
         else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.7) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
         _ = settledFor(0.3) { !hasCaret(box) }
+        // SwiftUI looks once a frame where the caret is. If it is back by then, it was never gone.
+        if !isWeb(box) { Thread.sleep(forTimeInterval: 0.04); waitQuiet(pid, atMost: 0.2) }
         stale = true
         let now = successor(box)
         guard attached(now), setAttr(now, kAXFocusedAttribute, kCFBooleanTrue), !isWeb(now) else { return }
@@ -1176,6 +1190,7 @@ final class Act {
                 guard perform(e, kAXPressAction) else { return try press(target) }
                 let shown = { self.openMenu(of: e) != nil || lastChange(self.pid) > start }
                 if !settledFor(0.5, shown), attached(e), perform(e, kAXPressAction) { _ = settledFor(0.5, shown) }
+                if let m = openMenu(of: e) { mem.menu = (e, attrList(m, kAXChildrenAttribute).prefix(60).map(nameOf)) }
                 return
             }
         }
@@ -1642,7 +1657,7 @@ final class Act {
         let q = title.lowercased()
         func wanted() -> Int? { let low = titles.map { $0.lowercased() }; return low.firstIndex(of: q) ?? low.firstIndex { $0.hasPrefix(q) } ?? low.firstIndex { $0.contains(q) } }
         func listed() -> Bool { settledFor(1.2) {
-            for list in [menu().map { attrList($0, kAXChildrenAttribute) } ?? [], attrList(e, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" }] {
+            for list in [menu().map { attrList($0, kAXChildrenAttribute) } ?? [], listIsOpen(e) ? attrList(e, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" } : []] {
                 let names = list.map(nameOf)
                 guard names.contains(where: { !$0.isEmpty }) else { continue }
                 if names != titles { since = CACurrentMediaTime() }

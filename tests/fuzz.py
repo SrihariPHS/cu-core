@@ -105,7 +105,8 @@ if sys.platform == "darwin":  # the user is in Finder, and it is looked at every
     sys.path.insert(0, here); from front import Front
     until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1)
     if o.typing: import tempfile; from front import Typist; typist = Typist(os.path.join(here, "../build/CuFuzz.app/Contents/MacOS/CuFuzz"), os.path.join(tempfile.mkdtemp(prefix="cu-user-"), "log.json"))
-    mac = Front(); mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()
+    mac = Front(); until(lambda: mac.name(mac.now()) == "Finder", 10)  # not a test beside this one, which is just opening its app
+    mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
     spec = page(seed); r = random.Random(seed * 7919)

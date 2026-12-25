@@ -28,8 +28,12 @@ final class Store: ObservableObject {
             state[c.id] = v(state[c.id]); send()
             if redraw, mood == "redraw" { drawing += 1; painted(nil) } else if redraw { painted(c.id) }
         }
-        mood == "slow" ? DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 0.12...0.6), execute: go) : go()
+        guard mood == "slow" else { return go() }
+        // Slow, but in order: an app that lets an old answer overtake a new one is wrong by itself.
+        let at = max(DispatchTime.now() + .random(in: 0.12...0.6), (due[c.id] ?? .now()) + 0.003); due[c.id] = at
+        DispatchQueue.main.asyncAfter(deadline: at, execute: go)
     }
+    var due: [Int: DispatchTime] = [:]
     func later(_ c: Control, _ go: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + c.after / 1000, execute: go) }
     func show(_ c: Control) { later(c) { self.shown.insert(c.id); self.painted(c.id); self.send() } }
 

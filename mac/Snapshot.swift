@@ -64,6 +64,7 @@ final class AppMemory {
     var nextId = 0
     var spinning = false                 // a spinner here goes on and on: no reason to wait for it each time
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
+    var menu: (of: AXUIElement, options: [String])?  // the same for the menu of a button in an app
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
