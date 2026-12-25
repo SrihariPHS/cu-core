@@ -39,6 +39,8 @@ pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
     opened: Option<P::El>,
     /// The box that has the caret since a step put it there: the keys that follow are meant for it, also if it is drawn anew.
     writing: Option<P::El>,
+    /// All of its text was chosen by the step before, so that the next one writes over it.
+    all: bool,
     /// The box that was set last, to what, and what it showed before.
     wrote: Option<(P::El, Value, String)> }
 
@@ -57,7 +59,7 @@ fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.a
 fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
 
 impl<P: Platform> Engine<P> {
-    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, writing: None, wrote: None } }
+    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, writing: None, all: false, wrote: None } }
 
     pub fn call(&mut self, tool: &str, a: &Value) -> Res<Reply> {
         match tool {
@@ -289,7 +291,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -364,7 +366,7 @@ impl<P: Platform> Engine<P> {
         if self.p.alive(&old) { return Some(old); }
         let e = self.now(act, &old)?;
         let w = self.enter(act).ok()?;
-        self.p.focus(&w, &e);
+        if self.p.focus(&w, &e) && self.all { let ctrl = Mods { ctrl: true, ..Mods::default() }; let _ = self.with_input(act, |x, w| x.p.key(w, "a", ctrl)); }
         if self.filled.as_ref().is_some_and(|f| f.0 == old) { self.filled = Some((e.clone(), self.filled.take()?.1)); }
         self.writing = Some(e.clone());
         Some(e)
@@ -604,7 +606,7 @@ impl<P: Platform> Engine<P> {
             else if count == 1 && plain {
                 if let Some(entry) = &entry {
                     if entry.is_text() || entry.role == "Stepper" {
-                        self.writing = Some(e.clone());
+                        (self.writing, self.all) = (Some(e.clone()), false);
                         let w = self.enter(act)?;
                         if self.p.focus(&w, e) { return Ok(()); }
                         self.press_mouse(act, t, false, 1, mods)?;
@@ -803,12 +805,14 @@ impl<P: Platform> Engine<P> {
                     if let Target::El(e) = t { at = Some(e); }
                 }
                 if into.is_none() { at = self.caret_back(act); }
+                self.all = false;
                 self.type_in(act, s, at, into.is_some())?;
             }
             Step::Key(keys, times) => {
                 self.caret_back(act);
                 for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } }
                 if keys.iter().any(|(k, _)| matches!(k.as_str(), "tab" | "return" | "enter" | "escape" | "esc")) { self.writing = None; }
+                self.all = self.writing.is_some() && keys.last().is_some_and(|(k, m)| k == "a" && *m == Mods { ctrl: true, ..Mods::default() });
             }
             Step::Replace { on, find, with, all } => {
                 let e = match self.holder(act, on, find)? { Some(e) => e, None => self.element(act, on, Need::Value)? };
@@ -1152,7 +1156,10 @@ impl<P: Platform> Engine<P> {
         if let Some((_, lo, hi)) = known { if want < lo || want > hi { act.miss = Miss::Final; return Err(format!("range is {lo}..{hi}")); } }
         // A slider goes in steps too small to matter; a number is that number.
         let near = known.filter(|_| slider).map_or(1e-6, |(_, lo, hi)| ((hi - lo) * 0.004).max(1e-6));
-        if known.is_some() && self.p.set_number(e, want) && self.becomes(act, e, 400, |x, e| x.p.number(e).is_some_and(|n| (n.0 - want).abs() <= near)) { return Ok(()); }
+        let there = |x: &mut Self, e: &P::El| x.p.number(e).is_some_and(|n| (n.0 - want).abs() <= near);
+        let told = known.is_some() && self.p.set_number(e, want);
+        // A page may show what it was told only once it has thought about it.
+        if told && (self.becomes(act, e, 400, there) || slider && self.p.number(e).map(|n| n.0) == known.map(|n| n.0) && self.becomes(act, e, 800, there)) { return Ok(()); }
         if !slider {
             let (old, s) = (self.p.text(e), s.trim().trim_end_matches('%'));
             self.write(act, e, s)?;
@@ -1175,6 +1182,7 @@ impl<P: Platform> Engine<P> {
             if (now - want).abs() <= near * 2.0 { return Ok(()); }
             aim += want - now;
         }
+        if told && self.p.set_number(e, want) && self.becomes(act, e, 1200, there) { return Ok(()); }
         let now = self.p.number(e).map_or(lo, |n| n.0);
         if (now - want).abs() > (hi - lo) * 0.05 { return Err(format!("it did not go there: it is at {now}")); }
         act.notes.push(format!("closest reachable value is {now}"));
@@ -1320,8 +1328,8 @@ impl<P: Platform> Engine<P> {
         // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
         // pull the app forward again just after, so look once more.
         // A dialog that is just closing has the front, or nobody has it for a moment, and then the window behind it does.
-        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.windows(&there).is_ok_and(|all| all.iter().any(|w| w.key == now)) };
-        let was_theirs = front == ours || self.p.windows(&there).is_ok_and(|all| all.iter().any(|w| w.key == front));
+        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, &there) };
+        let was_theirs = front == ours || self.p.belongs(front, &there);
         let mut back = true;
         for _ in 0..3 {
             if was_theirs || !still_ours(self) { break; }

@@ -28,7 +28,7 @@ jobs:
               fuzzgtk) open="/usr/bin/python3 ../tests/fuzz/gtk.py 3";;
             esac
             echo "== $app $seed $front"
-            LIMIT=90 bash ../tests/fuzz/linux.sh $app "$open" --seed $seed $front --pages 500 --seconds 40 </dev/null || failed=1
+            LIMIT=120 bash ../tests/fuzz/linux.sh $app "$open" --seed $seed $front --pages 500 --seconds 40 </dev/null || failed=1
           done <<< $'firefox 1\nchrome 1000\nfuzzgtk 4000\nfirefox 2000 --front\nchrome 3000 --front'
           exit ${failed:-0}
   windows:

@@ -293,7 +293,7 @@ impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0);
 
 #[derive(Default)]
 struct Watch { until: Option<Instant>, pid: u32, name: String,
-    /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window, `back` what was there.
+    /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window. `back` is what was there before.
     user: isize, front: isize, back: isize, known: HashSet<isize>, quit: bool }
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
@@ -362,10 +362,13 @@ impl Guard {
         self.0 .1.notify_one();
     }
     /// From now on `key` is in front: for an agent, or given back to the user.
-    fn stand_down(&self, key: isize) {
+    /// Returns the window that the front was taken back from.
+    fn stand_down(&self, key: isize) -> Option<HWND> {
         let mut s = self.0 .0.lock().unwrap();
         s.until = None;
-        (s.front, s.back) = if key == s.back { (0, 0) } else { (key, unsafe { GetForegroundWindow() }.0 as isize) };
+        if key == s.back { return Some(HWND(std::mem::take(&mut s.front) as *mut _)).filter(|h| !h.is_invalid()); }
+        (s.front, s.back) = (key, unsafe { GetForegroundWindow() }.0 as isize);
+        None
     }
 }
 impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
@@ -1722,7 +1725,16 @@ impl Platform for Windows {
 
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(self.hidden_front().unwrap_or_else(|| unsafe { GetForegroundWindow() })).filter(|h| !h.is_invalid()).map(key_of) }
-    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(key as isize); unlock_front(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
+    fn bring_to_front(&mut self, key: u64) -> bool {
+        let from = self.guard.stand_down(key as isize);
+        unlock_front();
+        let ok = to_front(window_of(key));
+        self.front = ok.then_some(key as isize);
+        // An app that is only now done with what it was told in front may put itself there once more.
+        if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); }
+        ok
+    }
+    fn belongs(&mut self, key: u64, app: &AppInfo) -> bool { app_pid(window_of(key)) == app.pid }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool {
         let (p, s) = (at.unwrap_or_default(), size.unwrap_or_default());

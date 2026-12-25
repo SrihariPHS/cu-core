@@ -110,7 +110,7 @@ class Wpf : Host {
         case "late": { var p = new C.StackPanel(); p.Children.Add(Press("Add " + c.name, () => Open(c, c.after))); if (open.Contains(c.id)) p.Children.Add(Named(Box(c, false), c.name)); return p; }
         case "ask": { var p = new C.StackPanel(); p.Children.Add(Press("Remove " + c.name, () => Later(c.after, () => Ask(c)))); p.Children.Add(new C.TextBlock { Text = " " + state[c.id] }); return p; }
         case "menu": {
-            var m = new C.Menu { HorizontalAlignment = W.HorizontalAlignment.Left }; var top = new C.MenuItem { Header = new C.TextBlock { Text = c.name } }; A.SetName(top, c.name); foreach (var o in c.options) { var v = o; var i = new C.MenuItem { Header = o }; i.Click += (s, e) => Commit(c, x => v, true, true); top.Items.Add(i); }
+            var m = new C.Menu { HorizontalAlignment = W.HorizontalAlignment.Left }; W.Input.FocusManager.SetIsFocusScope(m, false); /* or a box left for the menu is never told so, by nobody's Tab */ var top = new C.MenuItem { Header = new C.TextBlock { Text = c.name } }; A.SetName(top, c.name); foreach (var o in c.options) { var v = o; var i = new C.MenuItem { Header = o }; i.Click += (s, e) => Commit(c, x => v, true, true); top.Items.Add(i); }
             m.Items.Add(top); var p = new C.StackPanel { Orientation = C.Orientation.Horizontal }; p.Children.Add(m); p.Children.Add(new C.TextBlock { Text = " now " + state[c.id] }); return p; }
         }
         return new C.TextBlock { Text = c.kind };

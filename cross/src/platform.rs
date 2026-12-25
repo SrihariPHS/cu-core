@@ -132,6 +132,8 @@ pub trait Platform {
     fn turn(&self, name: &str, ms: u64) -> Option<Self::Turn>;
     fn front(&mut self) -> Option<u64>;
     fn bring_to_front(&mut self, key: u64) -> bool;
+    /// Is this window one of that app's, also if it is none to work in?
+    fn belongs(&mut self, key: u64, app: &AppInfo) -> bool { self.windows(app).is_ok_and(|all| all.iter().any(|w| w.key == key)) }
     fn close(&mut self, w: &Window<Self::El>) -> bool;
     fn place(&mut self, w: &Window<Self::El>, at: Option<Point>, size: Option<Point>) -> bool;
 
