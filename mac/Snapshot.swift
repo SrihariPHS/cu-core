@@ -369,6 +369,8 @@ struct ReadOptions {
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
     var snap = readOnce(pid, options)
+    // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
+    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
     if snap.unanswered || !isChromium(pid) { return snap }
     let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
     let due = sharedLock.withLock {

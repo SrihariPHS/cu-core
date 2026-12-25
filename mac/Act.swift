@@ -836,7 +836,7 @@ final class Act {
                 guard count > 1, let button else { try click(t, right: false, count: count, mods: mods); continue }
                 for n in 0..<count { if n > 0 { try askBeforePressing(t, ref); if frame(button) == nil { break } }; try click(t, right: false, count: 1, mods: mods) }
             }
-            if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e) {
+            if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e), !["", nameOf(e)].contains(text(attr(e, kAXValueAttribute))) {  // one that shows no choice is a button with a menu
                 var names: [String] = []
                 // One that was still open is closed by a click: open it again.
                 func open() -> Bool { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } }
@@ -905,7 +905,7 @@ final class Act {
             if into != nil, !s.contains(where: \.isNewline), let old = typedIn, !attached(old), case let now = successor(old), !same(now, old), let reads = attrString(now, kAXValueAttribute), !reads.contains(s) {
                 throw CUError("the app drew this box anew while it was typed into, and it reads \"\(clip(reads, 60))\": look, and type again")
             }
-            if into != nil, s.last?.isNewline != true, let e = focusedElement(pid) { fills(e) }
+            if let into, s.last?.isNewline != true, let e = focusedElement(pid) ?? (try? element(into)) { fills(e) }
         case .key(let combo, let times):
             try confirmCaret()
             noteOpener(combo); inMenu = false
@@ -994,11 +994,11 @@ final class Act {
     private func leaveBox() {
         guard let box = filled else { return }
         filled = nil
-        guard same(focusedElement(pid), box) else { return }
+        guard hasCaret(box) else { return }
         if isWeb(box) { guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return } }
         else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.15) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
-        _ = settledFor(0.3) { !same(focusedElement(pid), box) }
+        _ = settledFor(0.3) { !hasCaret(box) }
         stale = true
         let now = successor(box)
         guard attached(now), setAttr(now, kAXFocusedAttribute, kCFBooleanTrue), !isWeb(now) else { return }
@@ -1006,6 +1006,8 @@ final class Act {
         var end = CFRange(location: ((attrString(now, kAXValueAttribute) ?? "") as NSString).length, length: 0)
         _ = setAttr(now, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &end)!)
     }
+    /// Asked of the box itself too: a page in an app that is not in front often has nothing to say about where the caret is.
+    private func hasCaret(_ box: AXUIElement) -> Bool { same(focusedElement(pid), box) || isWeb(box) && focusedElement(pid) == nil && attrBool(box, kAXFocusedAttribute) }
     /// What else in this window can have the caret: another box, or a list.
     private func elsewhere(_ box: AXUIElement) -> [AXUIElement] {
         let window = attrElement(box, kAXWindowAttribute), all = current().entries
@@ -1196,6 +1198,7 @@ final class Act {
     /// A shortcut can open a field (a new folder's name, a search bar), and Return on a list item opens its name.
     private func noteOpener(_ combo: String) {
         let (flags, key) = parseCombo(combo), at = focusedElement(pid)
+        if flags == .maskCommand, ["a", "c", "x", "v", "z", "s"].contains(key) { return }  // these open no field
         if !flags.isDisjoint(with: [.maskCommand, .maskControl]) { opener = (combo, at, true) }
         else if ["return", "enter", "f2"].contains(key), at.map({ ["Outline", "Table", "List", "Row", "Cell", "Browser", "Group"].contains(roleOf($0)) }) ?? false { opener = (combo, at, false) }
     }
