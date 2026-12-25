@@ -1,7 +1,7 @@
 # Linux and Windows are built and driven on real desktops here. macOS is not: its runners cannot be given the
 # Accessibility and Screen Recording switches, so those tests run on a Mac (see README).
 name: test
-on: { push: { paths-ignore: ["**.md"] }, pull_request: { paths-ignore: ["**.md"] }, workflow_dispatch: {} }
+on: { push: { branches-ignore: ["hunt/**"] }, pull_request: { paths-ignore: ["**.md"] }, workflow_dispatch: {} }
 permissions: { contents: read }
 jobs:
   # A pull request from this repository was already tested when it was pushed, so its own run is only for forks.
