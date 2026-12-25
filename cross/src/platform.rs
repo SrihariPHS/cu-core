@@ -101,6 +101,8 @@ pub trait Platform {
     /// Select part of a text, counted in characters. False if it cannot.
     fn select_text(&mut self, e: &Self::El, start: usize, len: usize) -> bool;
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
+    /// A cell of a table that turns into a box to write in when it is clicked once more.
+    fn opens_to_write(&mut self, _e: &Self::El) -> bool { false }
     /// Open or close a branch of a tree, or anything else that says it can be. False if it did not take it.
     fn expand(&mut self, _e: &Self::El, _open: bool) -> bool { false }
     /// Value, lowest, highest.

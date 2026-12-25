@@ -427,6 +427,7 @@ impl<P: Platform> Engine<P> {
     /// One look at the screen for it. None if it is not there (yet).
     fn look_for(&mut self, act: &mut Act, name: &str, need: Need, part: bool, settled: bool) -> Res<Option<Target<P::El>>> {
         let screen = self.reread(act, None)?;
+        if let Some(e) = cell(name, &screen.entries) { return Ok(Some(Target::El(e))); }
         match find(name, &screen.entries, need, part) {
             Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone()); }
             Match::Many(all) => {
@@ -825,6 +826,19 @@ impl<P: Platform> Engine<P> {
         let role = self.role(act, &e);
         let s = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         let toggle = matches!(role, "CheckBox" | "RadioButton" | "Switch" | "MenuItem");
+        if role.is_empty() && self.p.opens_to_write(&e) {
+            // Twice, but not as a double click, which could open what the row stands for.
+            for _ in 0..2 { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; sleep(450); }
+            self.with_input(act, |x, w| {
+                x.p.key(w, "a", Mods { ctrl: true, ..Mods::default() })?;
+                if s.is_empty() { x.p.key(w, "delete", Mods::default())? } else { x.p.type_text(w, &s)? }
+                // This takes it like Return would. If there was no box after all it only goes one row down.
+                x.p.key(w, "down", Mods::default())
+            })?;
+            if self.becomes(act, &mut e, 1500, |x, e| x.p.text(e) == s) { return Ok(()); }
+            self.with_input(act, |x, w| x.p.key(w, "escape", Mods::default()))?;
+            return Err(format!("this cell did not take it, perhaps it cannot be changed: it reads \"{}\"", clip(&self.p.text(&e), 60)));
+        }
         if let (Some(open), false) = (v.as_bool().or_else(|| on_or_off(&s).filter(|_| !is_text(role) && role != "PopUpButton")), toggle) {
             let is = |x: &mut Self, act: &mut Act, e: &P::El| x.reread(act, None).ok().and_then(|_| x.entry(act, e)).and_then(|n| n.open());
             if let Some(now) = is(self, act, &e) {
@@ -1257,6 +1271,22 @@ fn nearby<E>(name: &str, entries: &[Entry<E>], need: Need) -> String {
     all.sort_by_key(|x| (x.0, x.1));
     if all.is_empty() { return if need == Need::Any { "Nothing here has a name: look at a screenshot".into() } else { "There is nothing here to write in".into() }; }
     format!("{}: {}", if need == Need::Any { "Controls here" } else { "What takes a value here" }, all.iter().take(40).map(|x| format!("{} {}", x.2.id, clip(&x.2.label, 30))).collect::<Vec<_>>().join(", "))
+}
+
+/// "Water, February": the cell of a table by its row and column.
+fn cell<E: Clone>(name: &str, entries: &[Entry<E>]) -> Option<E> {
+    let q = name.to_lowercase();
+    if !q.contains(", ") { return None; }
+    let (mut columns, mut hits) = (vec![], vec![]);
+    for e in entries {
+        if let Some(c) = e.text.strip_prefix("# columns: ") { columns = c.split(" | ").map(|c| c.split_once(' ').map_or("", |c| c.1).to_lowercase()).collect(); }
+        else if e.role == "Row" && e.cells.len() == columns.len() {
+            let row = e.label.to_lowercase();
+            let row = row.split(" | ").next().unwrap_or("");
+            hits.extend(columns.iter().zip(&e.cells).filter(|(c, _)| !c.is_empty() && q == format!("{row}, {c}")).map(|(_, e)| e.clone()));
+        }
+    }
+    (hits.len() == 1).then(|| hits.remove(0))
 }
 
 /// What several things of one name are next to, which is how a person tells them apart.

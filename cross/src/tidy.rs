@@ -14,7 +14,8 @@ pub fn number<E>(nodes: &mut [Node<E>], n: &mut usize) { for c in nodes { if c.r
 /// Drop text that only repeats its parent's name: a button's own label, a link's own words.
 pub fn tidy<E>(n: &mut Node<E>) {
     if matches!(n.role, "Button" | "Link" | "CheckBox" | "RadioButton" | "Switch" | "Tab" | "MenuItem" | "Heading" | "MenuButton" | "PopUpButton" | "Text") {
-        if n.label.is_empty() { n.label = first_text(&n.children).unwrap_or_default(); }
+        // What a drop-down shows is its value, not its name.
+        if n.label.is_empty() { n.label = first_text(&n.children).filter(|t| n.role != "PopUpButton" || *t != n.value).unwrap_or_default(); }
         let (label, value) = (n.label.clone(), n.value.clone());
         prune(&mut n.children, &label, &value);
     }

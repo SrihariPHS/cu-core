@@ -103,6 +103,15 @@ impl Linux {
     /// A browser, or an app made of web pages. It takes text only as keys, and tells about its pages a moment late.
     fn browser(&self, e: &El) -> bool { self.app_of(e).is_some_and(|a| matches!(&*a.toolkit, "Gecko" | "Chromium")) }
     fn gecko(&self, e: &El) -> bool { self.app_of(e).is_some_and(|a| a.toolkit == "Gecko") }
+    /// What an element can do, by name. Asked for all at once GTK 3 leaves the names out and Firefox calls each of them ";;".
+    fn actions(&mut self, e: &El) -> Vec<String> {
+        let all: Vec<String> = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null).list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
+        if all.iter().any(|n| !matches!(n.as_str(), "" | ";;")) { return all; }
+        let n = self.ask(e.get(ACTION, "NActions")).map_or(0, |v| v.int()).clamp(0, 12);
+        self.asks(&(0..n).map(|i| e.call(ACTION, "GetName", vec![Arg::I(i as i32)])).collect::<Vec<_>>()).iter().map(|v| v.str().to_lowercase()).collect()
+    }
+    /// A row of a list in an app that is no browser.
+    fn real_click(&mut self, e: &El) -> bool { self.x.is_some() && !self.browser(e) && self.ask(e.call(ACCESSIBLE, "GetRole", vec![])).is_some_and(|r| matches!(r.int(), 32 | 91)) }
     fn gtk(&self, e: &El, major: &str) -> bool { self.app_of(e).is_some_and(|a| a.toolkit.eq_ignore_ascii_case("gtk") && a.version.starts_with(major)) }
 
     /// Apps on the accessibility bus. What does not change about an app is asked once.
@@ -232,6 +241,8 @@ impl Platform for Linux {
         let start = Instant::now();
         let mut read = Reading { all: vec![], links: vec![], busy: false, partial: false };
         let mut wave = vec![(usize::MAX, window.el.clone())];
+        // GTK 3 says "not showing" of what is further down in a scrolled part. `down` are the elements inside of one.
+        let (three, mut down) = (self.gtk(&window.el, "3"), vec![]);
         // Level by level: every element of a level is asked at the same time.
         while !wave.is_empty() {
             if start.elapsed() > Duration::from_secs(5) || read.all.len() > 12000 { read.partial = true; break; }
@@ -241,7 +252,7 @@ impl Platform for Linux {
                 let top = parent == usize::MAX;
                 let web = !top && read.web(parent);
                 // On a web page things below the fold count too: scrolling to them is automatic.
-                if !top && !(raw.states.has(state::SHOWING) || (web && raw.states.has(state::VISIBLE))) { continue; }
+                if !top && !(raw.states.has(state::SHOWING) || (web || down[parent]) && raw.states.has(state::VISIBLE)) { continue; }
                 // Scroll bars, separators, and the button that is part of a drop-down.
                 if matches!(raw.role, 48 | 50) || (raw.role == 62 && !top && read.all[parent].0.role == 11) { continue; }
                 // Of a closed drop-down only the box to write in, if it has one.
@@ -250,7 +261,10 @@ impl Platform for Linux {
                 let i = read.all.len();
                 let grid = TABLES.contains(&raw.role) && raw.faces.iter().any(|f| f == "Table") && !web;
                 // Closed menus and lists, and grids (read by row below), are not walked.
-                if !(grid || raw.role == 35 && !raw.name.is_empty() && !raw.states.has(state::EXPANDED) || matches!(raw.role, 8 | 45 | 52)) { next.extend(raw.children.iter().map(|c| (i, c.clone()))); }
+                let shut = three && raw.role == 62 && raw.states.has(state::EXPANDABLE) && !raw.states.has(state::EXPANDED) || !top && down[parent] && raw.role == 37 && !raw.states.has(state::SELECTED);
+                // A list of thousands is not read to its end.
+                down.push(three && !shut && (raw.role == 49 || !top && down[parent]) && raw.children.len() < 200);
+                if !(grid || shut || raw.role == 35 && !raw.name.is_empty() && !raw.states.has(state::EXPANDED) || matches!(raw.role, 8 | 45 | 52)) { next.extend(raw.children.iter().map(|c| (i, c.clone()))); }
                 read.links.push(vec![]);
                 if !top { read.links[parent].push(i); }
                 read.all.push((raw, grid, web));
@@ -313,6 +327,8 @@ impl Platform for Linux {
     fn press(&mut self, e: &El) -> Res<bool> {
         self.all_selected = None;
         if e.bus.is_empty() || e.grid.is_some() { return Ok(false); }
+        // Choosing a row is not all a click does: many apps answer to the press, which a list tells them of only after a real one.
+        if self.real_click(e) { return Ok(false); }
         // Menus opened this way would grab the user's keyboard and mouse; opened with our own pointer they grab ours.
         let v = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![])]);
         let opens = matches!(v[0].int(), 33 | 11 | 129) || States::read(&v[1]).has(42);
@@ -321,15 +337,8 @@ impl Platform for Linux {
         // Firefox presses with a click at the element's place, which goes wrong while the page is still scrolling to it.
         if self.gecko(e) { self.scroll_into_view(e); }
         let wanted = ["click", "press", "toggle", "activate", "jump", "select", "check", "uncheck", "open", "expand or contract", "showmenu", "push"];
-        let actions = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null);
-        let mut names: Vec<String> = actions.list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
-        let named = |names: &[String]| wanted.iter().find_map(|w| names.iter().position(|n| n == w || n.ends_with(&format!(".{w}"))));
-        if named(&names).is_none() {
-            // Browsers only name them one at a time; asked for all at once Firefox calls each of them ";;".
-            let n = self.ask(e.get(ACTION, "NActions")).map_or(0, |v| v.int()).clamp(0, 12);
-            names = self.asks(&(0..n).map(|i| e.call(ACTION, "GetName", vec![Arg::I(i as i32)])).collect::<Vec<_>>()).iter().map(|v| v.str().to_lowercase()).collect();
-        }
-        let Some(i) = named(&names) else { return Ok(false) };
+        let names = self.actions(e);
+        let Some(i) = wanted.iter().find_map(|w| names.iter().position(|n| n == w || n.ends_with(&format!(".{w}")))) else { return Ok(false) };
         match self.bus.call(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)]), ANSWER) {
             Ok(V::B(false)) => Ok(false),
             Ok(_) | Err(Fail::Timeout) => Ok(true),
@@ -338,12 +347,15 @@ impl Platform for Linux {
         }
     }
 
+    // Its own action for this would raise the window over the user's.
+    fn opens_to_write(&mut self, e: &El) -> bool { self.actions(e).iter().any(|n| n == "edit") }
+
     fn expand(&mut self, e: &El, _open: bool) -> bool {
         // Firefox offers to, says that it did, and does nothing. On a page a press does it.
         if self.browser(e) { return false; }
         // In a table the cell knows how, not the row.
         let e = El { grid: None, ..e.clone() };
-        let names: Vec<String> = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null).list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
+        let names = self.actions(&e);
         let Some(i) = ["expand or contract", "expand", "toggle", "activate"].iter().find_map(|w| names.iter().position(|n| n == w)) else { return false };
         self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes())
     }
@@ -366,7 +378,13 @@ impl Platform for Linux {
     }
 
     fn leave_box(&mut self, w: &Window<El>, e: &El) -> bool {
-        if !self.browser(e) || !self.states(e).has(state::FOCUSED) { return false; }
+        if !self.browser(e) {
+            // Elsewhere it is enough that the window loses the keyboard: the box is told that it was left.
+            let Some(x) = self.x.as_mut().filter(|_| !e.bus.is_empty()) else { return false };
+            x.unfocus();
+            return true;
+        }
+        if !self.states(e).has(state::FOCUSED) { return false; }
         // The page itself takes the caret, which is nowhere then.
         let Some(page) = self.page_of(e) else { return false };
         if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
@@ -384,7 +402,7 @@ impl Platform for Linux {
             if let Some(V::A(now)) = self.ask(grid.call(TABLE, "GetSelectedRows", vec![])) { for r in now { if r.int() as i32 != row { self.ask(grid.call(TABLE, "RemoveRowSelection", vec![Arg::I(r.int() as i32)])); } } }
             return self.ask(grid.call(TABLE, "AddRowSelection", vec![Arg::I(row)])).is_some_and(|v| v.yes());
         }
-        if !self.states(e).has(state::SELECTABLE) { return false; }
+        if self.real_click(e) || !self.states(e).has(state::SELECTABLE) { return false; }
         let Some(parent) = self.parent(e) else { return false };
         let i = self.index(e);
         if i < 0 || !self.ask(parent.call(SELECTION, "SelectChild", vec![Arg::I(i)])).is_some_and(|v| v.yes()) { return false; }
@@ -395,6 +413,7 @@ impl Platform for Linux {
         if e.bus.is_empty() { return false; }
         // Browsers know what is in view, and would move the page even when nothing is gained.
         let web = self.browser(e);
+        if self.gtk(e, "") { return self.scroll_panes(e); }
         let mut was = self.rect(e);
         if web && self.states(e).has(state::SHOWING) {
             // Chromium says so too of what lies just outside the part of the page that is in view.
@@ -420,7 +439,7 @@ impl Platform for Linux {
         if e.bus.is_empty() { return String::new(); }
         let said = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)])]);
         // A drop-down says what it shows, not everything it has to offer.
-        if said[0].int() == 11 && self.browser(e) && !self.states(e).has(state::EDITABLE) { return self.shown_choice(e); }
+        if said[0].int() == 11 && !self.states(e).has(state::EDITABLE) { return self.shown_choice(e); }
         let t = said[1].str().replace('\u{fffc}', "");
         if !t.is_empty() { return t; }
         // A container: the text of everything in it.
@@ -860,6 +879,7 @@ impl Linux {
         let mut calls = vec![];
         let mut plan = vec![];
         let gecko = self.app_of(&read.all[0].0.el).is_some_and(|a| a.toolkit == "Gecko");
+        let three = self.gtk(&read.all[0].0.el, "3");
         for (r, _, web) in &read.all {
             let kind = role(r, *web);
             let from = calls.len();
@@ -877,6 +897,8 @@ impl Linux {
             if unnamed { calls.push(r.el.call(ACCESSIBLE, "GetRelationSet", vec![])); calls.push(r.el.get(ACCESSIBLE, "Description")); calls.push(r.el.call(ACCESSIBLE, "GetAttributes", vec![])); }
             let picked = field && r.states.has(state::FOCUSED);
             if picked { calls.push(r.el.call(TEXT, "GetSelection", vec![Arg::I(0)])); }
+            // GTK 3 calls a switch, and what opens and folds, a button that stays down. What it can do tells them apart.
+            let kind = if three && r.role == 62 && !r.states.has(state::EXPANDABLE) && self.ask(r.el.call(ACTION, "GetName", vec![Arg::I(0)])).is_some_and(|v| v.str() == "toggle") { "Switch" } else { kind };
             plan.push((kind, from, text, number, unnamed, picked));
         }
         let said = self.asks(&calls);
@@ -892,6 +914,8 @@ impl Linux {
             n.enabled = s.has(state::SENSITIVE) || s.has(state::ENABLED);
             if s.has(state::EXPANDABLE) { n.expanded = Some(s.has(state::EXPANDED)); }
             if matches!(kind, "CheckBox" | "RadioButton" | "Switch") || (matches!(r.role, 8 | 45)) { n.check = Some(if s.has(state::INDETERMINATE) { Check::Mixed } else if s.has(state::CHECKED) || s.has(state::PRESSED) { Check::On } else { Check::Off }); }
+            // A button that stays down, such as Bold.
+            if kind == "Button" && r.role == 62 && !s.has(state::EXPANDABLE) && (s.has(state::CHECKED) || s.has(state::PRESSED)) { n.check = Some(Check::On); }
             if text {
                 let t = said[at].str().replace('\u{fffc}', "");
                 at += 1;
@@ -927,6 +951,38 @@ impl Linux {
         nodes
     }
 
+    /// GTK has no call for scrolling to something, but its scroll bars can be set.
+    fn scroll_panes(&mut self, e: &El) -> bool {
+        let (mut panes, mut up) = (vec![], self.parent(e));
+        while let Some(p) = up.filter(|p| &*p.path != ROOT && panes.len() < 64) { up = self.parent(&p); panes.push(p); }
+        let panes: Vec<Raw> = self.look(&panes).into_iter().filter(|r| r.role == 49).collect();
+        for pane in panes {
+            let Some(view) = self.rect(&pane.el) else { continue };
+            let bars: Vec<El> = self.look(&pane.children).into_iter().filter(|r| r.role == 48 && r.states.has(state::SHOWING)).map(|r| r.el).collect();
+            for bar in bars {
+                let upright = self.rect(&bar).is_some_and(|r| r.h > r.w);
+                let v = self.asks(&[bar.get(VALUE, "CurrentValue"), bar.get(VALUE, "MaximumValue")]);
+                let (Some(now), Some(end)) = (v[0].num(), v[1].num()) else { continue };
+                let (from, size) = if upright { (view.y, view.h) } else { (view.x, view.w) };
+                let middle = |x: &mut Linux| x.rect(e).filter(|_| x.states(e).has(state::SHOWING)).map(|r| if upright { r.center().y } else { r.center().x } - from);
+                let set = |x: &mut Linux, to: f64| {
+                    let was = x.rect(e);
+                    let _ = x.ask(bar.call(PROPERTIES, "Set", vec![Arg::S(VALUE.into()), Arg::S("CurrentValue".into()), Arg::Var(Box::new(Arg::D(to)))]));
+                    for _ in 0..20 { if x.rect(e) != was { break; } std::thread::sleep(Duration::from_millis(5)); }
+                };
+                let mut at = middle(self);
+                // GTK 3 does not say where it is until it shows: go through from the top.
+                if at.is_none() && upright {
+                    let mut to = 0.0;
+                    loop { set(self, to); at = middle(self); if at.is_some() || to >= end { break; } to += size * 0.7; }
+                }
+                let now = if at.is_some() { self.ask(bar.get(VALUE, "CurrentValue")).and_then(|v| v.num()).unwrap_or(now) } else { now };
+                if let Some(at) = at.filter(|at| *at < 0.0 || *at > size) { set(self, (now + at - size / 2.0).clamp(0.0, end)); }
+            }
+        }
+        true
+    }
+
     /// What a closed drop-down shows.
     fn shown_choice(&mut self, e: &El) -> String {
         let one = self.ask(e.call(SELECTION, "GetSelectedChild", vec![Arg::I(0)])).map(|v| El::new(&v)).filter(|e| !e.none());
@@ -934,17 +990,18 @@ impl Linux {
         let t = self.ask(e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)])).map(|v| v.str().replace('\u{fffc}', "")).unwrap_or_default();
         if !t.is_empty() { return t; }
         // GTK 4 names the button inside after the choice, or shows it as a label.
+        let own = self.ask(e.get(ACCESSIBLE, "Name")).map(|v| v.str().to_string()).unwrap_or_default();
         let mut wave = self.children(e);
-        for _ in 0..5 {
+        for _ in 0..7 {
             let raws = self.look(&wave);
             if let Some(r) = raws.iter().find(|r| matches!(r.role, 35 | 32 | 8 | 45) && r.states.has(state::SELECTED) && !r.name.is_empty()) { return r.name.clone(); }
-            if let Some(r) = raws.iter().find(|r| matches!(r.role, 62 | 43) && !r.name.is_empty()) { return r.name.clone(); }
+            if let Some(r) = raws.iter().find(|r| matches!(r.role, 62 | 43) && !r.name.is_empty() && r.name != own) { return r.name.clone(); }
             if let Some(r) = raws.iter().find(|r| r.role == 29 && r.states.has(state::SHOWING) && !r.name.is_empty()) { return r.name.clone(); }
             if let Some(r) = raws.iter().find(|r| r.role == 79 && r.states.has(state::SHOWING)) { return self.text(&r.el); }
             wave = raws.into_iter().filter(|r| r.states.has(state::VISIBLE) || matches!(r.role, 33 | 31 | 98)).flat_map(|r| r.children).collect();
             if wave.is_empty() { break; }
         }
-        self.ask(e.get(ACCESSIBLE, "Name")).map(|v| v.str().into()).unwrap_or_default()
+        own
     }
 
     /// Everything that can be picked under an element, in order.

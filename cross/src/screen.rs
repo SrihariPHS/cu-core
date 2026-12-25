@@ -222,7 +222,7 @@ impl<E: Clone + Eq + Hash> Ids<E> {
         let mut found: HashMap<usize, String> = HashMap::new();
         for i in &pending { if let Some(id) = by_text.get_mut(screen.entries[*i].text.as_str()).and_then(|v| v.pop()) { found.insert(*i, id.to_string()); } }
         // Made anew with something else in it: the only one of its kind and name, before as now.
-        let name = |e: &Entry<E>| if e.is_note() || e.label.is_empty() || e.role == "Row" { None } else { Some((e.role, e.label.clone())) };
+        let name = |e: &Entry<E>| if e.is_note() || e.label.is_empty() { None } else { Some((e.role, e.label.clone())) };
         let tally = |s: &Screen<E>| { let mut n: HashMap<(&str, String), usize> = HashMap::new(); for k in s.entries.iter().filter_map(name) { *n.entry(k).or_default() += 1; } n };
         if let Some(b) = before.filter(|_| found.len() < pending.len()) {
             let (were, are) = (tally(b), tally(screen));
