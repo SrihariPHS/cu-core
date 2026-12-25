@@ -700,7 +700,9 @@ pub fn tidy_after(pid: u32) {
             x.user_acted();
         }
         let name = format!("cu {pid}");
-        for w in x.all() { if x.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.value == name.as_bytes()) { let _ = x.c.kill_client(w); } }
+        // Ours cannot be seen, so nobody's own window of that name is taken for one.
+        let unseen = |w: Window| x.c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.class == WindowClass::INPUT_ONLY && r.override_redirect);
+        for w in x.all() { if x.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.value == name.as_bytes()) && unseen(w) { let _ = x.c.kill_client(w); } }
         let _ = x.c.sync();
     }
 }
