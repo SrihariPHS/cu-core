@@ -368,9 +368,28 @@ struct ReadOptions {
     var budget = 2.0          // seconds
 }
 
+/// Chromium says nothing more about a page that is out of sight (covered, or parked by Stage Manager) until something is asked of it. To
+/// scroll to what is in view already changes nothing, and it tells everything within 30 ms. `e`: what is worked on, else the page seen last.
+private nonisolated(unsafe) var pageSeen: [pid_t: AXUIElement] = [:]
+func nudge(_ pid: pid_t, _ e: AXUIElement? = nil) {
+    guard isChromium(pid), !isFront(pid), let e = e ?? sharedLock.withLock({ pageSeen[pid] }) else { return }
+    _ = AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
+}
+/// Is its window parked, or all of it under another one?
+func outOfSight(_ pid: pid_t) -> Bool {
+    guard !isFront(pid), let own = windowInfo(pid) else { return false }
+    if own.parked { return true }
+    for w in (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? [] {
+        if w[kCGWindowNumber as String] as? CGWindowID == own.id { return false }
+        if w[kCGWindowLayer as String] as? Int == 0, w[kCGWindowAlpha as String] as? Double == 1, let b = w[kCGWindowBounds as String] as? NSDictionary, CGRect(dictionaryRepresentation: b)?.contains(own.bounds) == true { return true }
+    }
+    return true  // not on this screen at all
+}
+
 /// Read the app's UI. The first look at a Chromium or Electron app also switches its accessibility on and waits
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
+    if isChromium(pid), outOfSight(pid) { nudge(pid); Thread.sleep(forTimeInterval: 0.03) }
     var snap = readOnce(pid, options)
     // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
     if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
@@ -464,7 +483,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.loading { snap.loading = true }
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
-        if role == "WebArea", !node.children.isEmpty { snap.hasWebContent = true }
+        if role == "WebArea", !node.children.isEmpty { if !snap.hasWebContent { sharedLock.withLock { pageSeen[pid] = node.element } }; snap.hasWebContent = true }
 
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
