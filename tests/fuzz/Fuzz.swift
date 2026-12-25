@@ -5,7 +5,7 @@ import SwiftUI
 import WebKit
 
 let env = ProcessInfo.processInfo.environment, look = env["CU_FUZZ_LOOK"] ?? "appkit", base = env["CU_FUZZ_URL"] ?? "http://127.0.0.1:8941/"
-struct Control: Identifiable { let id: Int, kind: String, name: String, style: Int, live: Bool, gap: Bool, options: [String], rows: [String], cols: [String], step: Double, max: Double, after: Double }
+struct Control: Identifiable { let page: Int, id: Int, kind: String, name: String, style: Int, live: Bool, gap: Bool, options: [String], rows: [String], cols: [String], step: Double, max: Double, after: Double }
 
 /// What the app knows, and the mood it is in.
 final class Store: ObservableObject {
@@ -20,18 +20,18 @@ final class Store: ObservableObject {
 
     func send() {
         n += 1; var s: [String: Any] = [:]; for (k, v) in state { s[String(k)] = v }
-        var r = URLRequest(url: URL(string: base + "log")!); r.httpMethod = "POST"; r.httpBody = try! JSONSerialization.data(withJSONObject: ["n": n, "seed": seed, "state": s]); web.dataTask(with: r).resume()
+        var r = URLRequest(url: URL(string: base + "log")!); r.httpMethod = "POST"; r.httpBody = try! JSONSerialization.data(withJSONObject: ["n": n, "seed": seed, "state": s, "open": Dictionary(uniqueKeysWithValues: shown.map { (String($0), true) })]); web.dataTask(with: r).resume()
     }
     func commit(_ c: Control, redraw: Bool = true, _ v: @escaping (Any?) -> Any) {
-        let now = seed, go = { [self] in
-            guard seed == now else { return }
+        let go = { [self] in
+            guard seed == c.page else { return }
             state[c.id] = v(state[c.id]); send()
             if redraw, mood == "redraw" { drawing += 1; painted(nil) } else if redraw { painted(c.id) }
         }
         mood == "slow" ? DispatchQueue.main.asyncAfter(deadline: .now() + .random(in: 0.12...0.6), execute: go) : go()
     }
     func later(_ c: Control, _ go: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + c.after / 1000, execute: go) }
-    func show(_ c: Control) { later(c) { self.shown.insert(c.id); self.painted(c.id) } }
+    func show(_ c: Control) { later(c) { self.shown.insert(c.id); self.painted(c.id); self.send() } }
 
     func poll() {
         web.dataTask(with: URL(string: base + "spec")!) { d, _, _ in
@@ -46,7 +46,7 @@ final class Store: ObservableObject {
             if ["check", "toggle", "fold"].contains(k) { v = (v as! NSNumber).boolValue }
             state[id] = v
             func n(_ k: String) -> Double { (c[k] as? NSNumber)?.doubleValue ?? 0 }
-            return Control(id: id, kind: k, name: c["name"] as! String, style: c["style"] as! Int, live: c["on"] as? String == "input", gap: (c["gap"] as! NSNumber).boolValue, options: c["options"] as? [String] ?? [], rows: c["rows"] as? [String] ?? [], cols: c["cols"] as? [String] ?? [], step: n("step"), max: n("max"), after: n("after"))
+            return Control(page: new, id: id, kind: k, name: c["name"] as! String, style: c["style"] as! Int, live: c["on"] as? String == "input", gap: (c["gap"] as! NSNumber).boolValue, options: c["options"] as? [String] ?? [], rows: c["rows"] as? [String] ?? [], cols: c["cols"] as? [String] ?? [], step: n("step"), max: n("max"), after: n("after"))
         }
         drawing += 1; painted(nil); send()
     }
@@ -147,10 +147,10 @@ final class Part: NSObject, NSTextFieldDelegate, NSTextViewDelegate, NSTableView
     }
 }
 final class Classic {
-    let stack = NSStackView(), scroll = NSScrollView(), news = NSTextField(labelWithString: ""), head = NSTextField(labelWithString: ""); var parts: [Part] = []
+    let stack = NSStackView(), scroll = NSScrollView(), news = NSTextField(labelWithString: ""), head = NSTextField(labelWithString: ""), spare = NSTextField(string: ""); var parts: [Part] = []
     init(_ w: NSWindow) {
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12; stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16); stack.translatesAutoresizingMaskIntoConstraints = false
-        let d = Down(); d.translatesAutoresizingMaskIntoConstraints = false; d.addSubview(stack); scroll.documentView = d; scroll.hasVerticalScroller = true; w.contentView = scroll; news.font = .systemFont(ofSize: 24)
+        let d = Down(); d.translatesAutoresizingMaskIntoConstraints = false; d.addSubview(stack); scroll.documentView = d; scroll.hasVerticalScroller = true; w.contentView = scroll; news.font = .systemFont(ofSize: 24); spare.setAccessibilityLabel("Find in help"); spare.widthAnchor.constraint(equalToConstant: 200).isActive = true  // no app has only one box, or that one could never be left
         NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: d.topAnchor), stack.leadingAnchor.constraint(equalTo: d.leadingAnchor), stack.trailingAnchor.constraint(equalTo: d.trailingAnchor), stack.bottomAnchor.constraint(equalTo: d.bottomAnchor), d.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor), d.topAnchor.constraint(equalTo: scroll.contentView.topAnchor)])
     }
     func paint(_ id: Int?) {
@@ -158,7 +158,7 @@ final class Classic {
         if let id { if let p = parts.first(where: { $0.c.id == id }), !["text", "area"].contains(p.c.kind) { p.draw() }; return }
         if parts.first?.c.name != store.controls.first?.name || parts.count != store.controls.count, let s = scroll.window?.attachedSheet { scroll.window?.endSheet(s) }
         head.stringValue = "Page \(store.seed)"; news.isHidden = true; stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        parts = store.controls.map(Part.init); for v in [news, head] + parts.map(\.holder) { stack.addArrangedSubview(v) }
+        parts = store.controls.map(Part.init); for v in [news, head] + parts.map(\.holder) + [spare] { stack.addArrangedSubview(v) }
     }
 }
 
@@ -178,7 +178,9 @@ struct Cell: View { let c: Control, key: String; @State var words: String; @Focu
 }
 struct Modern: View {
     @ObservedObject var s = store
-    func binding<T>(_ c: Control, _ get: @escaping () -> T, _ put: @escaping (T) -> Any = { $0 }) -> Binding<T> { Binding(get: get, set: { v in s.commit(c) { _ in put(v) } }) }
+    @State var spare = ""
+    // The same again is no change: SwiftUI writes a number back when its box gets the caret.
+    func binding<T>(_ c: Control, _ get: @escaping () -> T, _ put: @escaping (T) -> Any = { $0 }) -> Binding<T> { Binding(get: get, set: { v in let new = put(v); if "\(new)" != "\(s.state[c.id] ?? "")" { s.commit(c) { _ in new } } }) }
     @ViewBuilder func one(_ c: Control) -> some View {
         let words = binding(c, { s.text(c) }), on = binding(c, { s.on(c) })
         switch c.kind {
@@ -206,6 +208,7 @@ struct Modern: View {
             if !s.banner.isEmpty { Text(s.banner).font(.title) }
             Text("Page \(s.seed)").font(.headline)
             ForEach(s.controls) { c in one(c).frame(minHeight: c.gap ? 420 : nil) }.id(s.drawing)
+            TextField("Find in help", text: $spare).frame(width: 200)
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading) }
         .alert("Really remove \(s.controls.first { $0.id == s.asking }?.name ?? "")?", isPresented: Binding(get: { s.asking != nil }, set: { if !$0 { s.asking = nil } })) {
             let c = s.controls.first { $0.id == s.asking }

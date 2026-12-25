@@ -254,13 +254,34 @@ final class Act {
     /// Exact label first (controls before plain text), then a unique partial match. Two different partial
     /// matches are an error with the choices listed: pressing the wrong button is worse than asking.
     /// To set something, what can hold a value comes first: the file called "Old", not the tab called "Old".
-    static func match(_ name: String, in entries: [Entry], setting: Bool = false) -> Match {
-        let found = find(name, in: entries, setting: setting)
+    /// `whole`: only by its whole name.
+    static func match(_ name: String, in entries: [Entry], setting: Bool = false, whole: Bool = false) -> Match {
+        let found = find(name, in: entries, setting: setting, whole: whole)
         // "Format:" and "Format" are the same to anybody who reads them.
         guard case .none = found, name.count > 1, name.hasSuffix(":") else { return found }
-        return find(String(name.dropLast()), in: entries, setting: setting)
+        return find(String(name.dropLast()), in: entries, setting: setting, whole: whole)
     }
-    private static func find(_ name: String, in entries: [Entry], setting: Bool) -> Match {
+    enum Part { case none, piece, words }
+    /// "Red" is a part of "Dark red", and "Java" a piece of "JavaScript". "10" is nothing at all of "100".
+    static func part(_ q: String, of label: String) -> Part {
+        var best = Part.none, from = label.startIndex
+        while let r = label.range(of: q, range: from..<label.endIndex) {
+            let before = r.lowerBound > label.startIndex ? label[label.index(before: r.lowerBound)] : " ", after = r.upperBound < label.endIndex ? label[r.upperBound] : " "
+            if !(q.first!.isNumber && before.isNumber), !(q.last!.isNumber && after.isNumber) {
+                if !(q.first!.isLetter && before.isLetter), !(q.last!.isLetter && after.isLetter) { return .words }
+                best = .piece
+            }
+            from = label.index(after: r.lowerBound)
+        }
+        return best
+    }
+    /// To set "Tulip" is never meant for the button "Add Tulip", unless it is one that opens and closes.
+    private static func takesValue(_ e: Entry) -> Bool {
+        if valueRoles.contains(e.role) || ["Row", "Cell", "RadioButton", "MenuButton", "Text", "StaticText"].contains(e.role) { return true }
+        if case .element(let x)? = e.target { return attr(x, kAXExpandedAttribute) != nil || attr(x, kAXDisclosingAttribute) != nil }
+        return false
+    }
+    private static func find(_ name: String, in entries: [Entry], setting: Bool, whole: Bool) -> Match {
         let q = name.lowercased()
         let named = entries.filter { $0.id != nil }
         func holds(_ e: Entry) -> Bool {
@@ -308,7 +329,8 @@ final class Act {
         // A row is known by any of its columns.
         let rows = named.filter { $0.role == "Row" && $0.label.lowercased().components(separatedBy: " | ").contains(q) }
         if rows.count == 1 { return .one(rows[0]) }
-        let partial = best(named.filter { $0.label.lowercased().contains(q) })
+        if whole { return .none }
+        let partial = best(named.filter { part(q, of: $0.label.lowercased()) != .none && (!setting || takesValue($0)) })
         return partial.isEmpty ? (rows.first.map { .one($0) } ?? .none) : (partial.count == 1 ? .one(partial[0]) : .many(partial))
     }
 
@@ -371,7 +393,7 @@ final class Act {
         if stale { followNewWindow() }
         if let snap = mem.latest, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
            // Plain text is seldom what is meant: look again first, something better may have come since.
-           case .one(let hit) = Act.match(name, in: snap.entries, setting: setting), !["Text", "StaticText"].contains(hit.role), let t = hit.target {
+           case .one(let hit) = Act.match(name, in: snap.entries, setting: setting, whole: true), !["Text", "StaticText"].contains(hit.role), let t = hit.target {
             if case .element(let e) = t { if stillValid(e, snap) { return t } } else { return t }
         }
         // Not there yet: the previous step may still be opening it.
@@ -382,8 +404,12 @@ final class Act {
             waitQuiet(pid, atMost: 0.3)
             let entries = read().entries
             if let one = cell(name, in: entries) { return one }
-            switch Act.match(name, in: entries, setting: setting) {
-            case .one(let hit): return hit.target!
+            // While the step before is still at work, what is called so in part may be there before what is called so in full.
+            let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
+            switch Act.match(name, in: entries, setting: setting, whole: !quiet) {
+            case .one(let hit):
+                if hit.label.lowercased() != name.lowercased(), Act.part(name.lowercased(), of: hit.label.lowercased()) == .piece { notes.append("nothing here is called \"\(name)\"; took \"\(clip(hit.label, 60))\"") }
+                return hit.target!
             case .many(let all):
                 if let one = oneSpot(all) { return one }
                 throw CUError("\"\(name)\" fits \(all.count) things, use the id of the one you mean: " + choices(all))
@@ -794,7 +820,7 @@ final class Act {
             for i in 0..<times {
                 if i > 0 {
                     syncEvents()
-                    if onPage, case .element(let e) = t { pressedOnPage = CACurrentMediaTime(); letPageAnswer(); if !attached(e) { t = try resolve(ref) } }
+                    if case .element(let e) = t { if onPage { pressedOnPage = CACurrentMediaTime(); letPageAnswer() }; if !attached(e) { stale = true; t = try resolve(ref) } }
                 }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 try askBeforePressing(t, ref)
@@ -867,8 +893,12 @@ final class Act {
             if into == nil, let opened { try awaitField(opened) }
             takeWholeName(s)
             let box = s.last?.isNewline == true ? goToBox() : nil
+            let typedIn = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
             try typeGuarded(s)
             if let box { leaveGoTo(box) }
+            if into != nil, !s.contains(where: \.isNewline), let old = typedIn, !attached(old), case let now = successor(old), !same(now, old), let reads = attrString(now, kAXValueAttribute), !reads.contains(s) {
+                throw CUError("the app drew this box anew while it was typed into, and it reads \"\(clip(reads, 60))\": look, and type again")
+            }
             if into != nil, s.last?.isNewline != true, let e = focusedElement(pid) { fills(e) }
         case .key(let combo, let times):
             try confirmCaret()
@@ -1089,6 +1119,8 @@ final class Act {
         }
         if ["PopUpButton", "MenuButton"].contains(roleOf(e)) { try menuNext() }
         if perform(e, kAXPressAction) || selectRow(e) { return }
+        // Drawn anew between looking and pressing.
+        if !attached(e), case let now = successor(e), !same(now, e), perform(now, kAXPressAction) { return }
         try press(target)
     }
 
@@ -1463,12 +1495,23 @@ final class Act {
         let isSlider = roleOf(e) == "Slider"
         if isSlider && (want < lo || want > hi) { throw CUError("range is \(lo)..\(hi)") }
         if off() <= exact { return }
-        if setAttr(e, kAXValueAttribute, want as CFNumber), settled({ off() <= exact }) { return }
+        /// Until it is there, or has moved and come to rest. An app can take a moment to agree, and shows the old value until then.
+        func arrive() -> Bool {
+            let was = read()
+            var last = was, since = CACurrentMediaTime()
+            return settledFor(1.2) {
+                let now = read()
+                if now != last { last = now; since = CACurrentMediaTime() }
+                return off() <= exact || last != was && CACurrentMediaTime() - since > 0.12
+            } && (off() <= exact || last != was)
+        }
+        if setAttr(e, kAXValueAttribute, want as CFNumber) { _ = arrive() }
+        if off() <= exact { return }
         // One step up or down shows how far a step goes: if whole steps land on the value, step there.
         var step = 0.0
         func nudge() -> Bool {
             let was = read()
-            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction), settled({ read() != was }) else { return false }
+            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction), settledFor(1.2, { read() != was }) else { return false }
             step = abs(read() - was)
             return true
         }
@@ -1496,7 +1539,7 @@ final class Act {
             let p = spot(min(hi, max(lo, aim)))
             clickAt(p, pid, ground(of: .element(e), at: p))
             syncEvents()
-            guard settled({ read() != start }), off() > near else { break }
+            guard settledFor(0.8, { read() != start }), off() > near else { break }
             aim += want - read()
         }
         if off() > exact { try nearest() }
@@ -1837,7 +1880,7 @@ final class Act {
         syncEvents()
         waitQuiet(pid, atMost: 0.4)
         var snap = read()
-        if filled != nil, !snap.entries.contains(where: { e in e.isControl && !before.entries.contains { $0.id == e.id || $0.role == e.role && $0.label == e.label } }) {
+        if filled != nil, !snap.entries.contains(where: { e in e.isControl && !e.focused && !before.entries.contains { $0.id == e.id || $0.role == e.role && $0.label == e.label } }) {
             leaveBox()
             waitQuiet(pid, atMost: 0.3)
             snap = read()

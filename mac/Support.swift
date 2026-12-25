@@ -141,7 +141,12 @@ func hasQuit(_ app: NSRunningApplication) -> Bool { app.isTerminated || kill(app
 
 func perform(_ element: AXUIElement, _ action: String) -> Bool {
     let r = AXUIElementPerformAction(element, action as CFString)
-    return r == .success || r == .cannotComplete
+    if r != .success, tracing { fputs("   \(action) on \(roleOf(element)): \(r.rawValue)\n", stderr) }
+    if r == .success || r == .cannotComplete { return true }
+    // One that was gone before says so (invalid). This one was there, and what it did took it away before it could answer.
+    guard r == .failure, action == kAXPressAction else { return false }
+    for _ in 0..<25 { if !attached(element) { return true }; usleep(20000) }
+    return false
 }
 
 func appElement(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }

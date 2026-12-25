@@ -157,6 +157,7 @@ private final class Node {
     var table: (columns: [String], total: Int)?
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
+    var lost: Bool { values.isEmpty }
     var titleElement: AXUIElement? {
         guard let t = self[.titleElement], CFGetTypeID(t) == AXUIElementGetTypeID() else { return nil }
         return (t as! AXUIElement)
@@ -333,7 +334,18 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
         level = level.flatMap(\.children)
         depth += 1
     }
+    var again = 60
+    regain(root, options, deadline, &again)
     return true
+}
+
+/// SwiftUI makes a row that is out of view only for as long as somebody reads it, and lets go of the one before. Read side by side,
+/// some are gone by the time their words are asked for. What was lost that way is read once more, one after the other.
+private func regain(_ node: Node, _ options: ReadOptions, _ deadline: CFTimeInterval, _ left: inout Int) {
+    func whole(_ n: Node, _ depth: Int) { n.load(options); if depth < 12, CACurrentMediaTime() < deadline { for c in n.children { whole(c, depth + 1) } } }
+    for child in node.children where left > 0 {
+        if child.children.contains(where: \.lost) || child.lost { left -= 1; whole(child, 0) } else { regain(child, options, deadline, &left) }
+    }
 }
 
 let maxLines = 300
