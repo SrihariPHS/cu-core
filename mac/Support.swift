@@ -144,7 +144,7 @@ func perform(_ element: AXUIElement, _ action: String) -> Bool {
     if r != .success, tracing { fputs("   \(action) on \(roleOf(element)): \(r.rawValue)\n", stderr) }
     if r == .success || r == .cannotComplete { return true }
     // One that was gone before says so (invalid). This one was there, and what it did took it away before it could answer.
-    guard r == .failure, action == kAXPressAction else { return false }
+    guard r == .failure || r == .attributeUnsupported, action == kAXPressAction else { return false }
     for _ in 0..<25 { if !attached(element) { return true }; usleep(20000) }
     return false
 }

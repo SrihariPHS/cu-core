@@ -44,6 +44,8 @@ final class Act {
     private var nothingOpens = false  // what this step names is there already, if at all: the step before opened nothing
     private var opener: (step: String, focus: AXUIElement?, sure: Bool)?  // the step just before this one, if it may open a place to type
     private var placesBefore: Set<ElementKey>?  // the windows and sheets there were before the last step that did something
+    private var pressedLast: String?
+    private var offered = Set<String>()  // what was on screen when it was filled, by kind and name
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
     private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
@@ -426,7 +428,8 @@ final class Act {
         // quarter of a second, looking through a long table several, so the picture goes first.
         var hint = ""
         do {
-            if case .one(let spot) = Act.match(name, in: try ocr(pid)), let t = spot.target {
+            // A closed drop-down shows what is chosen in it, and to press that only opens it.
+            if case .one(let spot) = Act.match(name, in: try ocr(pid)), let t = spot.target, case .point(let p) = t, top(at: p).map({ roleOf($0) != "PopUpButton" }) ?? true {
                 notes.append("\"\(name)\" found by reading the picture")
                 return t
             }
@@ -772,11 +775,13 @@ final class Act {
 
     /// Many pages draw a part of themselves anew after every press. The browser still shows the old button for a moment, takes
     /// another press on it, and nobody ever hears of that one.
-    private func letPageAnswer() {
+    /// `again`: the same thing is pressed once more, which nearly always showed something the first time. A page that is busy just
+    /// then takes longer.
+    private func letPageAnswer(again: Bool = false) {
         guard let pressed = pressedOnPage else { return }
         pressedOnPage = nil
         guard CACurrentMediaTime() - pressed < 0.5 else { return }
-        _ = settledFor(0.1) { lastChange(pid) > pressed }
+        _ = settledFor(again ? 1 : 0.1) { lastChange(pid) > pressed }
         waitQuiet(pid, atMost: 0.15)
         stale = true
     }
@@ -788,7 +793,9 @@ final class Act {
         // {click:"File > Export…"} is a menu command, unless something on screen is called that.
         if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, name.contains(">"), mem.targets[name] == nil,
            hasMenu(pid, String(name.split(separator: ">").first ?? "")), case .none = Act.match(name, in: current().entries) { return try run(.menu(name)) }
-        if !step.isWait { letPageAnswer() }
+        var again = false
+        if case .click(let ref, _, _, _, _) = step { again = "\(ref)" == pressedLast; pressedLast = "\(ref)" } else { pressedLast = nil }
+        if !step.isWait { letPageAnswer(again: again) }
         switch step { case .key, .type(_, into: nil): try awaitQuestion(); case .waitFor, .wait: break; default: question = nil }
         if !step.isWait { menuAsked = false; try enter(key: step.needsKeyWindow); placesBefore = Set(places().map(ElementKey.init)) } else if question == nil, !holdsMenu() { leave() }
         var onText = false  // aimed at a text, which opens nothing
@@ -826,7 +833,7 @@ final class Act {
             for i in 0..<times {
                 if i > 0 {
                     syncEvents()
-                    if case .element(let e) = t { if onPage { pressedOnPage = CACurrentMediaTime(); letPageAnswer() }; if !attached(e) { stale = true; t = try resolve(ref) } }
+                    if case .element(let e) = t { if onPage { pressedOnPage = CACurrentMediaTime(); letPageAnswer(again: true) }; if !attached(e) { stale = true; t = try resolve(ref) } }
                 }
                 guard guarded, !right else { try click(t, right: right, count: count, mods: mods); continue }  // a right click only opens a menu
                 try askBeforePressing(t, ref)
@@ -880,7 +887,7 @@ final class Act {
             if opened != nil, case .name(let name) = ref, let box = focusedElement(pid), textRoles.contains(roleOf(box)), attrString(box, kAXValueAttribute) == name {
                 return try finishName(box, "\(value)")
             }
-            setting = true; folding = value is Bool
+            setting = true; folding = onOff(value) != nil
             defer { setting = false; folding = false }
             let e = try element(ref)
             workIn(e)
@@ -1016,11 +1023,15 @@ final class Act {
     }
     private func fills(_ e: AXUIElement) {
         guard ["TextField", "TextArea", "ComboBox"].contains(roleOf(e)) else { return }
-        if isWeb(e) { filled = e; return }
+        if isWeb(e) { return note(e) }
         // Not a document, nor what stands in a toolbar or a panel for files: those are done when Return is pressed.
         guard attrString(e, kAXSubroleAttribute) != "AXSearchField", attrString(e, kAXFilenameAttribute) == nil, foreignOwner(e, pid) == nil, !inToolbarOrPanel(e) else { return }
         if roleOf(e) == "TextArea", let f = frame(e), let w = topWindow(attrElement(e, kAXWindowAttribute)).flatMap(frame), f.width * f.height > w.width * w.height / 2 { return }
+        note(e)
+    }
+    private func note(_ e: AXUIElement) {
         filled = e
+        offered = Set((stale ? read() : current()).entries.map { $0.role + $0.label })
     }
     private func inToolbarOrPanel(_ e: AXUIElement) -> Bool {
         var node = attrElement(e, kAXParentAttribute)
@@ -1124,7 +1135,18 @@ final class Act {
             if !settledFor(0.6, { !there() }) { notes.append("\"\(nameOf(e))\" was pressed, and its window is still open") }
             return
         }
-        if ["PopUpButton", "MenuButton"].contains(roleOf(e)) { try menuNext() }
+        if ["PopUpButton", "MenuButton"].contains(roleOf(e)) {
+            try menuNext()
+            if !isWeb(e) {
+                // The menu before may still be fading out, and this one would not open.
+                _ = settledFor(0.4) { openMenu(of: e) == nil }
+                let start = CACurrentMediaTime()
+                guard perform(e, kAXPressAction) else { return try press(target) }
+                let shown = { self.openMenu(of: e) != nil || lastChange(self.pid) > start }
+                if !settledFor(0.5, shown), attached(e), perform(e, kAXPressAction) { _ = settledFor(0.5, shown) }
+                return
+            }
+        }
         if perform(e, kAXPressAction) || selectRow(e) { return }
         // Drawn anew between looking and pressing.
         if !attached(e), case let now = successor(e), !same(now, e), perform(now, kAXPressAction) { return }
@@ -1244,6 +1266,8 @@ final class Act {
 
     // MARK: Setting values
 
+    /// Only true and false themselves: 0 and 1 are numbers, though Swift takes them for both.
+    private func onOff(_ v: Any) -> Bool? { CFGetTypeID(v as AnyObject) == CFBooleanGetTypeID() ? v as? Bool : nil }
     private func number(_ v: Any) -> Double? {
         let n = (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap { Double($0.trimmingCharacters(in: CharacterSet(charactersIn: " %"))) }
         return n.flatMap { $0.isFinite && abs($0) < 1e15 ? $0 : nil }  // no control goes further, and an Int could not hold it
@@ -1262,10 +1286,17 @@ final class Act {
     }
 
     private func set(_ e: AXUIElement, _ value: Any) throws {
+        do { try put(e, value) } catch {
+            // Drawn anew under our hands: once more with what stands there now.
+            guard !attached(e), case let now = successor(e), !same(now, e) else { throw error }
+            try put(now, value)
+        }
+    }
+    private func put(_ e: AXUIElement, _ value: Any) throws {
         let role = roleOf(e), subrole = (attrString(e, kAXSubroleAttribute) ?? "")
         if filled != nil, !textRoles.contains(role) { leaveBox(); let now = successor(e); if !same(now, e) { return try set(now, value) } }
         // Something that opens and closes, such as a branch of a list, whatever kind of thing it is. (Chromium has "disclosing" on everything.)
-        if let open = value as? Bool, !toggles.contains(role), role != "DisclosureTriangle", let key = [kAXExpandedAttribute, kAXDisclosingAttribute].first(where: { attr(e, $0) != nil }) {
+        if let open = onOff(value), !toggles.contains(role), role != "DisclosureTriangle", let key = [kAXExpandedAttribute, kAXDisclosingAttribute].first(where: { attr(e, $0) != nil }) {
             var e = e
             let done = { e = self.successor(e); return attrBool(e, key) == open }
             if done() { return }
@@ -1556,12 +1587,14 @@ final class Act {
 
     /// Open a popup and press the item with this title.
     private func choose(_ e: AXUIElement, _ title: String) throws {
-        if text(attr(e, kAXValueAttribute)).lowercased() == title.lowercased() { return }
+        let was = text(attr(e, kAXValueAttribute))
+        if was.lowercased() == title.lowercased() { return }
         if title.hasPrefix("/") || title.hasPrefix("~"), inSheet(e) { return try goToFolder((title as NSString).expandingTildeInPath) }
         if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
         try menuNext()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }
+        if !isWeb(e) { _ = settledFor(0.4) { openMenu(of: e) == nil } }  // the one before may still be fading out
         let opened = perform(e, kAXPressAction) || perform(e, kAXShowMenuAction)
         guard opened else { throw CUError("popup did not open") }
         func menu() -> AXUIElement? { openMenu(of: e) }
@@ -1589,7 +1622,11 @@ final class Act {
         }
         do { try ask([titles[i]]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press") }
-        _ = settledFor(0.5) { menu() == nil && text(attr(e, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
+        var now = e
+        let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
+        _ = settledFor(0.5) { menu() == nil && shows() }
+        // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
+        if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"") }
     }
 
     // MARK: What web pages have of their own
@@ -1624,7 +1661,8 @@ final class Act {
     /// Click an option of a list that a step before opened. The browser closes the list when the act that opened it ends, and
     /// can be told to press an option without doing so: look, and open it again if need be.
     private func pick(_ option: String, from e: AXUIElement) throws {
-        let shows = { text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
+        var e = e
+        let shows = { e = self.successor(e); return text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
         if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) { return try closeList(e) }
         if !shows() {
             try closeList(e)
@@ -1662,7 +1700,8 @@ final class Act {
         guard let date = ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd HH:mm", "HH:mm", "HH:mm:ss", "h:mm a", "h:mma"].lazy.compactMap(read).first ?? local.date(from: s)
             ?? (try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue))?.firstMatch(in: s, range: whole).flatMap({ $0.range == whole ? $0.date : nil })
         else { throw CUError("cannot read \"\(s)\" as a date or time: write 2027-03-14 or 14:30") }
-        let same = { (attr(e, kAXValueAttribute) as? Date).map { abs($0.timeIntervalSince(date)) < 60 || Calendar.current.isDate($0, inSameDayAs: date) && !s.contains(":") } ?? false }
+        var e = e
+        let same = { e = self.successor(e); return (attr(e, kAXValueAttribute) as? Date).map { abs($0.timeIntervalSince(date)) < 60 || Calendar.current.isDate($0, inSameDayAs: date) && !s.contains(":") } ?? false }
         if attr(e, kAXValueAttribute) is Date, setAttr(e, kAXValueAttribute, date as CFDate), settledFor(0.3, same) { return }
         let parts = dateParts(e), c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         guard !parts.isEmpty else { throw CUError("this date field cannot be set; click it and type") }
@@ -1688,7 +1727,9 @@ final class Act {
             }
         }
         // Not every page gives the value of the whole field, but its parts say what they hold.
-        let took = { typed.allSatisfy { Int(text(attr($0.part, kAXValueAttribute))) == $0.number } }
+        let took = { typed.allSatisfy { Int(text(attr(self.successor($0.part), kAXValueAttribute))) == $0.number } }
+        // A busy page can lose a digit.
+        if !typed.isEmpty, !settledFor(0.6, took) { for t in typed where Int(text(attr(successor(t.part), kAXValueAttribute))) != t.number { try typePart(successor(t.part), String(format: t.number > 99 ? "%04d" : "%02d", t.number)) } }
         if typed.isEmpty || !settledFor(0.6, took) { throw CUError("the field did not take it: it reads " + parts.map { "\(nameOf($0)) \"\(text(attr($0, kAXValueAttribute)))\"" }.joined(separator: ", ")) }
     }
 
@@ -1889,7 +1930,7 @@ final class Act {
         syncEvents()
         waitQuiet(pid, atMost: 0.4)
         var snap = read()
-        if filled != nil, !snap.entries.contains(where: { e in e.isControl && !e.focused && !before.entries.contains { $0.id == e.id || $0.role == e.role && $0.label == e.label } }) {
+        if filled != nil, !snap.entries.contains(where: { e in ["MenuItem", "Row", "ListItem", "Button", "Link"].contains(e.role) && !e.label.isEmpty && !offered.contains(e.role + e.label) }) {
             leaveBox()
             waitQuiet(pid, atMost: 0.3)
             snap = read()
