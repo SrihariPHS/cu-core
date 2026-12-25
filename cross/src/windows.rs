@@ -333,6 +333,7 @@ impl Guard {
         let theirs = shared.clone();
         std::thread::spawn(move || {
             let (mut acted, mut told) = (Instant::now(), 0);
+            let trace = std::env::var_os("CU_TRACE").is_some();
             loop {
                 {
                     let mut s = theirs.0.lock().unwrap();
@@ -345,12 +346,12 @@ impl Guard {
                         let pid = app_pid(now);
                         let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
                         let user = HWND(s.user as *mut _);
-                        if told != now.0 as isize && std::env::var_os("CU_TRACE").is_some() { told = now.0 as isize; eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
+                        if trace && told != now.0 as isize { told = now.0 as isize; eprintln!("{} front went to {} \"{}\" ({})", tick(), class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
-                            if Turn::take("front", 0).is_some() { unlock_front(); to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
+                            if Turn::take("front", 0).is_some() { unlock_front(); let ok = to_front(user); if trace { eprintln!("{} the guard gives the front back{}", tick(), if ok { "" } else { ", which did not work" }); } lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
                         } else if !(agents && s.user == 0) { s.user = now.0 as isize; }
-                    }
+                    } else { told = 0; }
                 }
                 std::thread::sleep(Duration::from_millis(3));
             }
@@ -360,7 +361,8 @@ impl Guard {
     fn arm(&self, pid: u32, name: &str, time: Duration) {
         let mut s = self.0 .0.lock().unwrap();
         let armed = s.armed();
-        if !armed { s.user = unsafe { GetForegroundWindow() }.0 as isize; if s.user == s.front { s.user = 0; } s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
+        // Nobody has it for a moment while it goes from one to another: then it is still the one from before.
+        if !armed { let now = unsafe { GetForegroundWindow() }; if !now.is_invalid() { s.user = now.0 as isize; } if s.user == s.front { s.user = 0; } s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
         if pid != 0 || !armed { s.pid = pid; }
         if !name.is_empty() { s.name = name.to_lowercase(); }
         s.until = Some(Instant::now() + time);
@@ -420,10 +422,15 @@ fn covered(ours: HWND, at: Point) -> Option<String> {
     Some(described(&path).unwrap_or_else(|| stem(&path))).filter(|n| !n.is_empty()).or(Some("another window".into()))
 }
 
+/// For the trace.
+fn tick() -> u32 { unsafe { windows::Win32::System::SystemInformation::GetTickCount() } }
 fn to_front(h: HWND) -> bool {
     unsafe {
         if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
-        if SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h { return true; }
+        if SetForegroundWindow(h).as_bool() {
+            // Granted, but nobody has the front until an app that is busy gets to it. To insist meanwhile gives it back to the window before.
+            for i in 0..140 { let now = GetForegroundWindow(); if now == h { return true; } if i >= 20 && !now.is_invalid() { break; } std::thread::sleep(Duration::from_millis(5)); }
+        }
         // Windows lets a process choose the front window if it has the input of the one that is there, or made the last input.
         let (me, there) = (GetCurrentThreadId(), thread(GetForegroundWindow()).0);
         let joined = there != 0 && there != me && AttachThreadInput(me, there, true).as_bool();
@@ -1560,6 +1567,8 @@ impl Platform for Windows {
             if let Some(p) = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId) { if let Ok(v) = p.CurrentValue() { if !v.is_empty() || kind == UIA_EditControlTypeId && on_page(el) { return clean(v.to_string()); } } }
             if kind == UIA_ComboBoxControlTypeId { if let Some(v) = chosen(el) { return v; } }
             if let Some(t) = el.pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, -1)) { return clean(t); }
+            // One that is just being taken away still has a name, which is no text.
+            if kind == UIA_EditControlTypeId { return String::new(); }
             // A container: the text of everything in it.
             let mut out: Vec<String> = vec![];
             if let Ok(found) = self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0)).and_then(|c| x.FindAll(TreeScope_Descendants, &c)) {
@@ -1867,6 +1876,7 @@ impl Platform for Windows {
         let from = self.guard.stand_down(key as isize, back);
         unlock_front();
         let ok = to_front(window_of(key));
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} front {} \"{}\"{}", tick(), if back { "given back to" } else { "given to" }, title(window_of(key)), if ok { "" } else { ", which did not take it" }); }
         self.front = ok.then_some(key as isize);
         // An app that is only now done with what it was told in front may put itself there once more.
         if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
