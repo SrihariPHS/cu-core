@@ -8,13 +8,14 @@ wrong    done was said, and the page knows something else. This must never happe
 refused  an error was given for something that can be done.
 FRONT    the user's window lost the front, or got text that was meant for the app. Only with --user: a window that writes
          {"lost": times, "name": its text} to the file named by CU_USER_LOG (cross/tests/win_app.c, user_app.py).
---front  does every act with the app in front (foreground: true). Then the user's window must have the front again after it.
+--front: the app is brought to the front for every act, and the user's window must have it again after. --typing (Mac): the user
+types all the while, in a window of their own.
 Any page can be repeated with --seed N --pages 1."""
 import argparse, collections, http.server, json, os, random, re, shlex, subprocess, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(here, "..", "cross", "tests"))
 from client import Agent
 p = argparse.ArgumentParser(); p.add_argument("--app", default=""); p.add_argument("--open"); p.add_argument("--pages", type=int, default=20); p.add_argument("--seed", type=int, default=1); p.add_argument("--acts", type=int, default=6)
-p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("--front", action="store_true"); p.add_argument("-v", action="store_true"); o = p.parse_args()
+p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("--typing", action="store_true"); p.add_argument("--tabs", action="store_true"); p.add_argument("--front", action="store_true"); p.add_argument("-v", action="store_true"); o = p.parse_args()
 MOODS = ["calm", "slow", "redraw", "stall", "shift"]; ALL = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
 THINGS = "Amber Birch Cedar Delta Ember Fjord Grove Hazel Iris Jade Kelp Lilac Maple North Ocean Pearl Quartz River Stone Tulip Umber Violet Willow Yarrow Zephyr".split()
 ENDS = ["", "", " name", " of guest", " (optional)", " No. 2", " & more", " über", " – total"]
@@ -48,6 +49,7 @@ def move(r, c, now):
     if k in ("text", "area", "rich", "late"):
         w = r.choice(WORDS) + ("\nand a second line" if k == "area" and r.random() < 0.3 else ""); first = [{"click": "Add " + name}] if k == "late" and not c.get("shown") else []
         ways = ["set", "set", "over"] + (["type", "into"] if not v else ["replace"] if v.split(" ")[0] and v.count(v.split(" ")[0]) == 1 and k != "rich" else [])
+        if o.tabs and k == "area" and c["on"] == "change": ways = ["set"]  # in a text area of a Mac app the tab key writes a tab
         way = r.choice(ways) if not first else r.choice(["set", "into"] if not v else ["set"])
         leave = [{"key": "tab"}] if c["on"] == "change" and k in ("text", "area") else []  # typing is only typing: this box tells the page when it is left
         if way == "set": return first + [{"set": name, "value": w}], w, way
@@ -89,6 +91,7 @@ def until(ok, seconds):
 
 def person():
     """How often the user's window lost the front, and what is written in it."""
+    if mac: return mac.away, (typist.wrong() if typist else "") + " ".join(sorted(mac.who))
     for _ in range(40):
         try: u = json.load(open(os.environ["CU_USER_LOG"], encoding="utf-8")); return u.get("lost", 0), u.get("name") or u.get("text") or ""
         except (ValueError, OSError): time.sleep(0.02)
@@ -98,7 +101,12 @@ spec = page(o.seed); http.server.ThreadingHTTPServer.daemon_threads = True
 server = http.server.ThreadingHTTPServer(("127.0.0.1", o.port), H); threading.Thread(target=server.serve_forever, daemon=True).start(); browser = None
 a = Agent(); a.tool("apps")  # before the browser: Chromium on Linux looks once, as it starts, whether anybody wants to read it
 if o.open: browser = subprocess.Popen(shlex.split(o.open.replace("{url}", f"http://127.0.0.1:{o.port}/")), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = None
+app = o.app or str(browser.pid); done = collections.Counter(); bad = []; start = time.time(); took = []; slow = []; front = mac = typist = None
+if sys.platform == "darwin":  # the user is in Finder, and it is looked at every 20 ms whether they still are
+    sys.path.insert(0, here); from front import Front
+    until(lambda: known(), 25); time.sleep(1); subprocess.run(["open", "-a", "Finder"]); time.sleep(1)
+    if o.typing: import tempfile; from front import Typist; typist = Typist(os.path.join(here, "../build/CuFuzz.app/Contents/MacOS/CuFuzz"), os.path.join(tempfile.mkdtemp(prefix="cu-user-"), "log.json"))
+    mac = Front(); mac.__enter__(); mac.who.discard(''); o.user = "Finder"; front = person()
 for seed in range(o.seed, o.seed + o.pages):
     if time.time() - start > o.seconds: break
     spec = page(seed); r = random.Random(seed * 7919)
@@ -109,8 +117,8 @@ for seed in range(o.seed, o.seed + o.pages):
         now = {c["id"]: c["value"] for c in spec["controls"]}; steps, whose, want = [], [], dict(now)
         for c in r.sample(spec["controls"], min(len(spec["controls"]), r.randint(1, 4))):
             s, w, way = move(r, c, want[c["id"]]); steps += s; whose += [(c, way)] * len(s); want[c["id"]] = w
-        t, err, ms = a.act(app, *steps, **(dict(foreground=True) if o.front else {})); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
-        if o.user:
+        t, err, ms = a.act(app, *steps, **({"foreground": True} if o.front else {})); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
+        if o.user and not (mac and o.front):
             back = not o.front or until(lambda: any(o.user.lower() in l.lower() and l.endswith(" front") for l in a.tool("apps")[0].splitlines()), 1); now_front = person()
             if not back or now_front[1] != front[1] or now_front[0] - front[0] > o.front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}{'' if back else ', and it is not in front again'}"))
             front = now_front
@@ -126,7 +134,7 @@ for seed in range(o.seed, o.seed + o.pages):
                         bad.append(("WRONG" if mine else "TOUCHED", spec["mood"], c["kind"] + ("/" + c["on"] if c["kind"] in ("text", "area") else ""), mine[0][1] if mine else "-", seed, turn, steps if not mine else [s for s, _ in mine], f"wanted {want[c['id']]!r}, page knows {known().get(c['id'])!r}", t[:500]))
         if bad and bad[-1][4:6] == (seed, turn):
             [print(*b[:7], "\n      ", *b[7:], flush=True) for b in bad if b[4:6] == (seed, turn)]
-            if o.v: print("       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
+            if o.v: print("       the page heard", "; ".join(log.get("heard", [])), "\n       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
         for c in spec["controls"]: c["value"] = known().get(c["id"], c["value"]); c["shown"] = str(c["id"]) in log.get("open", {})
         if err and re.search("dialog|Remove", t): a.act(app, {"click": "Keep it"})
 table = collections.Counter((b[0], b[2], b[3], b[1]) for b in bad)
@@ -134,5 +142,6 @@ print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {
 print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lambda m: -m[0])[:8]]
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
+if typist: print(f'the user typed {typist.total} letters meanwhile'); typist.stop()
 if browser: browser.kill()
 sys.stdout.flush(); os._exit(bool(done["WRONG"] or done["FRONT"] or done["no page"]))

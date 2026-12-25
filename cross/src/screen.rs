@@ -338,7 +338,7 @@ pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>], need: Need, part: bool) 
 }
 
 /// `q` stands in `text` on its own, not as a piece of a longer word. Scripts written without spaces have no such edges.
-fn has_words(text: &str, q: &str) -> bool {
+pub fn has_words(text: &str, q: &str) -> bool {
     let joins = |a: Option<char>, b: Option<char>| matches!((a, b), (Some(a), Some(b)) if a.is_alphanumeric() && b.is_alphanumeric() && a < '\u{2e80}' && b < '\u{2e80}');
     !q.is_empty() && text.match_indices(q).any(|(i, _)| !joins(text[..i].chars().next_back(), q.chars().next()) && !joins(q.chars().next_back(), text[i + q.len()..].chars().next()))
 }

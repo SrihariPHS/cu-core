@@ -5,7 +5,8 @@ the user's app stays in front all the while (it is looked at every 20 ms).
     sh tests/textedit.sh && CU_SOCK=~/.cu/dev.sock python3 tests/panels.py [rounds]
 
 Documents are tested in a private copy of TextEdit, never next to real ones."""
-import ctypes, glob, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import glob, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+from front import Front
 
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock")); ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 6; failed = 0
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw")
@@ -23,20 +24,6 @@ def until(ok, seconds=2):
         if ok(): return True
         time.sleep(0.02)
     return False
-
-class Front:
-    """Who is in front, from the window server itself. `away`: for how many of the looks it was not the user's app."""
-    sky = ctypes.CDLL("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"); services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-    def now(self):
-        psn, pid = (ctypes.c_uint32 * 2)(), ctypes.c_int32(); self.sky._SLPSGetFrontProcess(psn); self.services.GetProcessPID(psn, ctypes.byref(pid)); return pid.value
-    def __enter__(self):
-        self.user, self.away, self.who, self.on = self.now(), 0, set(), True
-        def look():
-            while self.on:
-                now = self.now(); time.sleep(0.02)
-                if now != self.user: self.away += 1; self.who.add(subprocess.run(["ps", "-o", "comm=", "-p", str(now)], capture_output=True, text=True).stdout.strip().split("/")[-1])
-        self.t = threading.Thread(target=look); self.t.start(); return self
-    def __exit__(self, *_): self.on = False; self.t.join()
 
 subprocess.run(["pkill", "-f", "CuTextEdit.app"]); time.sleep(0.4)
 for left in glob.glob(os.path.expanduser("~/Library/Containers/dev.cu-core.textedit/Data/Library/Autosave Information/Unsaved CuTextEdit *")): os.remove(left)
