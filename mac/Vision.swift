@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 import Vision
 
 typealias AppWindow = (id: CGWindowID, bounds: CGRect, parked: Bool)
@@ -58,13 +59,34 @@ typealias CreateImageFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unm
 /// In-process capture (~10 ms). Hidden from recent SDKs but still exported; `screencapture` is the fallback.
 let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CreateImageFn.self) }
 
+/// macOS keeps one connection for pictures per program file. Two daemons run from the same file take it from each other for as long
+/// as both run: every picture then takes 30 s, and both use the processor all the time. So one that comes second goes the other way.
+private nonisolated(unsafe) var connected = false, directAgain = CFTimeInterval(0)
+private func hasTwin() -> Bool {
+    func path(_ pid: pid_t) -> String { var b = [CChar](repeating: 0, count: 4096); return proc_pidpath(pid, &b, 4096) > 0 ? String(cString: b) : "" }
+    var pids = [pid_t](repeating: 0, count: 4096)
+    let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)), me = getpid(), own = path(me)
+    return pids.prefix(max(0, Int(n))).contains { $0 > 0 && $0 != me && path($0) == own }
+}
+
+/// Nil if macOS gives none within 2 s; it is not asked again for a minute then.
+private func directImage(_ windowID: CGWindowID?) -> CGImage? {
+    guard let createImage, sharedLock.withLock({
+        guard CACurrentMediaTime() > directAgain else { return false }
+        if !connected { connected = !hasTwin() }
+        return connected
+    }) else { return nil }
+    final class Shot: @unchecked Sendable { var image: CGImage? }
+    let shot = Shot(), done = DispatchSemaphore(value: 0)
+    // One window without its shadow, or everything on screen.
+    Thread.detachNewThread { shot.image = (windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0))?.takeRetainedValue(); done.signal() }
+    guard done.wait(timeout: .now() + 2) == .success else { sharedLock.withLock { directAgain = CACurrentMediaTime() + 60 }; return nil }
+    return shot.image.flatMap { $0.width > 1 ? $0 : nil }
+}
+
 func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
     guard CGPreflightScreenCaptureAccess() else { throw CUError("screen capture needs Screen Recording permission for CuCore (System Settings > Privacy & Security)") }
-    if let createImage {
-        // One window without its shadow, or everything on screen.
-        let image = windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0)
-        if let image = image?.takeRetainedValue(), image.width > 1 { return image }
-    }
+    if let image = directImage(windowID) { return image }
     let path = NSTemporaryDirectory() + "cu-\(UInt32.random(in: 0...UInt32.max)).png"
     defer { try? FileManager.default.removeItem(atPath: path) }
     // posix_spawn + waitpid: Foundation's Process.waitUntilExit hangs on a GCD thread with no run loop.
