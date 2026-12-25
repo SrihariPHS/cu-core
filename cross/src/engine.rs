@@ -610,8 +610,16 @@ impl<P: Platform> Engine<P> {
                         self.press_mouse(act, t, false, 1, mods)?;
                         // The next keys are meant for it. Not every app says where its caret is, so this only waits.
                         let app = act.app.clone();
-                        self.until(&app, 300, |s| s.reread(act, None).is_err() || s.entry(act, e).is_none_or(|x| x.focused));
-                        return Ok(());
+                        if self.until(&app, 300, |s| s.reread(act, None).is_ok() && s.entry(act, e).is_none_or(|x| x.focused)) { return Ok(()); }
+                        // But while another box has it, they would go there: an app that is frozen just now has not heard of the click yet.
+                        let mut other = String::new();
+                        let moved = self.until(&app, 2500, |s| s.reread(act, None).is_ok_and(|now| match now.entries.iter().find(|x| x.focused && x.is_text() && !matches!(&x.target, Some(Target::El(t)) if t == e)) {
+                            Some(x) => { other = x.label.clone(); false }
+                            None => true,
+                        }));
+                        if moved || other.is_empty() || !self.p.alive(e) { return Ok(()); }
+                        act.miss = Miss::Undone;
+                        return Err(format!("this did not take the caret, which is still in \"{}\"", clip(&other, 40)));
                     }
                     if entry.role == "Row" && self.p.select(e) { return Ok(()); }
                 }
