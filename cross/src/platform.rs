@@ -103,7 +103,7 @@ pub trait Platform {
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
     /// A cell of a table that turns into a box to write in when it is clicked once more.
     fn opens_to_write(&mut self, _e: &Self::El) -> bool { false }
-    /// Open or close a branch of a tree, or anything else that says it can be. False if it did not take it.
+    /// Open or close a branch of a tree, or anything else that says it can be. False only if no action was sent. A lost answer is no reason to press too.
     fn expand(&mut self, _e: &Self::El, _open: bool) -> bool { false }
     /// Value, lowest, highest.
     fn number(&mut self, e: &Self::El) -> Option<(f64, f64, f64)>;

@@ -1440,9 +1440,13 @@ impl Platform for Windows {
     fn expand(&mut self, el: &El, open: bool) -> bool {
         // A standard tree does not tell its app of a branch that was opened in any other way than by mouse or keyboard.
         if let Some(h) = self.holder(el).filter(|h| x_kind(el) == UIA_TreeItemControlTypeId && class(*h).to_lowercase().contains("systreeview32")) {
-            return el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select() }.is_ok()) && send(h, WM_KEYDOWN, if open { VK_ADD } else { VK_SUBTRACT }.0 as usize, 1).is_some();
+            let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) else { return false };
+            if unsafe { p.Select() }.is_ok() { send(h, WM_KEYDOWN, if open { VK_ADD } else { VK_SUBTRACT }.0 as usize, 1); }
+            return true;
         }
-        el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { if open { p.Expand() } else { p.Collapse() } }.is_ok())
+        let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) else { return false };
+        let _ = unsafe { if open { p.Expand() } else { p.Collapse() } };
+        true
     }
 
     fn focus(&mut self, w: &Window<El>, el: &El) -> bool {

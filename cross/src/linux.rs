@@ -455,12 +455,13 @@ impl Platform for Linux {
 
     fn expand(&mut self, e: &El, open: bool) -> bool {
         // Firefox offers to, says that it did, and does nothing. On a page a press does it.
-        if self.browser(e) { return !open && self.real_select(e) && self.fold(e); }
+        if self.browser(e) { if open || !self.real_select(e) { return false; } self.fold(e); return true; }
         // In a table the cell knows how, not the row.
         let e = El { grid: None, ..e.clone() };
         let names = self.actions(&e);
         let Some(i) = ["expand or contract", "expand", "toggle", "activate"].iter().find_map(|w| names.iter().position(|n| n == w)) else { return false };
-        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes())
+        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)]));
+        true
     }
 
     fn focus(&mut self, w: &Window<El>, e: &El) -> bool {

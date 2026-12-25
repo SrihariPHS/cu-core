@@ -37,13 +37,22 @@ fn out_of_time(act: &Act, begun: Instant) -> bool { begun.elapsed() > Duration::
 struct Shot { window: u64, w: f64, h: f64, scale: f64 }
 impl<E> Default for Memory<E> { fn default() -> Self { Memory { screen: None, ids: Ids::default(), window: None, shot: None, list: None } } }
 
+struct Opener<E> { el: E, role: &'static str, label: String, window: u64, place: Option<Rect>, expanded: Option<bool>, menu: bool }
+
+impl<E> Opener<E> {
+    fn find<'a>(&self, screen: &'a Screen<E>) -> Option<&'a Entry<E>> {
+        if screen.partial || screen.busy || screen.windows.first() != Some(&self.window) { return None; }
+        let mut same = screen.entries.iter().filter(|x| x.role == self.role && x.label == self.label);
+        let hit = same.next()?;
+        (hit.enabled && same.next().is_none()).then_some(hit)
+    }
+}
+
 pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
     /// The box this act wrote into last and has not left since, and if it is to be left when the act ends.
     filled: Option<(P::El, bool)>,
-    /// The menu, or whatever else opens, that the step before opened.
-    opened: Option<P::El>,
-    /// The same with its kind and name, and for the step after it: an app that draws it anew closes its menu with that.
-    menu: Option<(P::El, &'static str, String)>, hung: Option<(P::El, &'static str, String)>,
+    /// What the last click opened, and what the current click can open again just once.
+    opened: Option<Opener<P::El>>, hung: Option<Opener<P::El>>,
     /// The box that has the caret since a step put it there: the keys that follow are meant for it, also if it is drawn anew.
     writing: Option<P::El>,
     /// All of its text was chosen by the step before, so that the next one writes over it.
@@ -66,7 +75,7 @@ fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.a
 fn flag(a: &Value, k: &str) -> bool { a.get(k).and_then(|v| v.as_bool()).unwrap_or(false) }
 
 impl<P: Platform> Engine<P> {
-    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, menu: None, hung: None, writing: None, all: false, wrote: None } }
+    pub fn new(p: P) -> Self { Engine { p, apps: HashMap::new(), filled: None, opened: None, hung: None, writing: None, all: false, wrote: None } }
 
     pub fn call(&mut self, tool: &str, a: &Value) -> Res<Reply> {
         match tool {
@@ -154,6 +163,7 @@ impl<P: Platform> Engine<P> {
         // The working window, then any open menu on top of it.
         for w in std::iter::once(&window).chain(all.iter().filter(|w| w.key != window.key && (w.popup || everything))) {
             printer.title = w.title.clone();
+            printer.screen.menu |= w.popup;
             printer.note(if w.popup { "# open menu".into() } else { format!("# window \"{}\"{}", clip(&w.title, 80), if w.modal { " (dialog: answer it first)" } else { "" }) });
             let tree = match self.p.tree(w, &options) { Ok(t) => t, Err(_) if w.key != window.key => continue, Err(e) => return Err(e) };
             printer.screen.busy |= tree.busy;
@@ -176,7 +186,7 @@ impl<P: Platform> Engine<P> {
         for (i, (s, r)) in found.into_iter().enumerate() {
             let c = r.center();
             out.push(Entry { id: format!("t{}", i + 1), text: format!("Text \"{}\"", clip(&s, 160)), role: "Text", label: s, value: String::new(),
-                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], places: vec![], enabled: true, focused: false });
+                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], places: vec![], enabled: true, focused: false, expanded: None });
         }
         let known = &mut self.apps.entry(app.pid).or_default().ids.known;
         known.retain(|k, _| !k.starts_with('t'));
@@ -298,7 +308,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.menu, self.hung, self.writing, self.wrote) = (None, None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -476,7 +486,6 @@ impl<P: Platform> Engine<P> {
             out = x.look_for(act, name, need, part, std::mem::take(&mut settled)).transpose();
             // The old menu may be on its way out while the new one is there already.
             if x.hung.is_some() && begun.elapsed() < Duration::from_millis(600) && matches!(&out, Some(Err(why)) if why.contains(" fits ")) { out = None; }
-            if out.is_none() { x.hang_again(act); }
             out.is_some()
         });
         if let Some(found) = out { return found; }
@@ -548,6 +557,7 @@ impl<P: Platform> Engine<P> {
             }
             Match::None => {}
         }
+        if self.open_again(act, &screen) { return Ok(None); }
         // Nothing is on its way, and a table goes on out of view: a row that is called exactly this is no reason to wait.
         if settled && screen.entries.iter().any(|e| e.text.starts_with("# rows ")) {
             let q = name.to_lowercase();
@@ -692,11 +702,14 @@ impl<P: Platform> Engine<P> {
     /// deed, and only repeated if nothing was pressed yet.
     fn carry_out(&mut self, act: &mut Act, step: &Step) -> Res<()> {
         let waits = matches!(step, Step::Wait(_) | Step::WaitFor(..) | Step::Expect(..));
-        let opened = if waits { None } else { self.opened.take() };
-        self.hung = if waits { None } else { self.menu.take() };
+        self.hung = match step {
+            Step::Click { on: Ref::Name(_), right: false, count: 1, times: 1, mods } if *mods == Mods::default() => self.opened.take(),
+            _ if waits => None,
+            _ => { self.opened = None; None }
+        };
         let list = self.apps.get(&act.app.pid).and_then(|m| m.list.clone());
         if !waits && !matches!(step, Step::Key(..) | Step::Type(_, None)) { self.writing = None; }
-        let mut begun = Instant::now();
+        let begun = Instant::now();
         for turn in 0.. {
             let said = act.notes.len();
             (act.miss, act.again) = (Miss::Final, turn > 0);
@@ -707,10 +720,7 @@ impl<P: Platform> Engine<P> {
                 if names.is_empty() && *mods == Mods::default() && self.set(act, &e.clone(), &Value::from(n.as_str())).is_ok() { act.notes.truncate(said); act.stale = true; return Ok(()); }
                 act.miss = Miss::Unfound;
             }
-            // An item of a menu that the step before opened: the menu may have closed again.
-            let again = matches!(step, Step::Click { on: Ref::Name(_), .. }) && opened.as_ref().is_some_and(|e| self.open_again(act, e));
-            if !again && act.miss == Miss::Unfound && !self.coming_up(act) { return Err(why); }
-            if again { begun = Instant::now(); }
+            if act.miss == Miss::Unfound && !self.coming_up(act) { return Err(why); }
             act.notes.truncate(said);
             if let (Some(l), Some(m)) = (&list, self.apps.get_mut(&act.app.pid)) { m.list = Some(l.clone()); }
             self.p.quiet(&act.app, 600);
@@ -719,27 +729,36 @@ impl<P: Platform> Engine<P> {
         unreachable!("one of the turns is the last")
     }
 
-    /// The menu this step chooses from was opened by the step before, and what opened it has been drawn anew since: its menu went with it.
-    /// It is opened again, from what stands there now.
-    fn hang_again(&mut self, act: &mut Act) {
-        let Some((e, role, label)) = self.hung.clone() else { return };
-        if self.p.alive(&e) { return; }
-        let Some(screen) = self.apps.get(&act.app.pid).and_then(|m| m.screen.clone()) else { return };
-        let mut same = screen.entries.iter().filter(|x| x.role == role && x.label == label);
-        let (Some(x), None) = (same.next(), same.next()) else { return };
-        let Some(Target::El(now)) = x.target.clone() else { return };
-        if !self.p.alive(&now) { return; }
-        if x.open() != Some(true) && !self.p.expand(&now, true) { let _ = self.p.press(&now); }
-        self.hung = Some((now, role, label));
+    fn opener(&mut self, act: &Act, e: &P::El, x: &Entry<P::El>) -> Option<Opener<P::El>> {
+        if x.label.trim().is_empty() || x.expanded == Some(true) || x.role == "PopUpButton" ||
+            x.expanded.is_none() && !matches!(x.role, "MenuItem" | "MenuButton") { return None; }
+        let screen = self.apps.get(&act.app.pid)?.screen.as_ref()?;
+        if screen.windows.len() != 1 { return None; }
+        let o = Opener { el: e.clone(), role: x.role, label: x.label.clone(), window: *screen.windows.first()?,
+            place: self.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0), expanded: x.expanded, menu: screen.menu };
+        matches!(&o.find(screen)?.target, Some(Target::El(t)) if t == e).then_some(o)
     }
 
-    fn open_again(&mut self, act: &mut Act, e: &P::El) -> bool {
-        let Ok(screen) = self.reread(act, None) else { return false };
-        let Some(e) = self.now(act, e) else { return false };
-        // A window of the menu can be there for a while after it closed, with nothing in it.
-        let menu = screen.entries.iter().position(|x| x.text == "# open menu").is_some_and(|i| screen.entries[i..].iter().any(|x| x.is_control()));
-        let closed = match self.entry(act, &e).map(|x| x.open()) { None | Some(Some(true)) => false, Some(Some(false)) => true, Some(None) => !menu };
-        closed && (self.p.expand(&e, true) || self.p.press(&e) == Ok(true))
+    // A menu item can just be a command. Remember it only if we saw it open something.
+    fn opened_menu(&mut self, act: &mut Act, o: Opener<P::El>) -> Option<Opener<P::El>> {
+        self.p.quiet(&act.app, 100);
+        let screen = self.reread(act, None).ok()?;
+        let x = o.find(&screen)?;
+        (x.expanded == Some(true) || !o.menu && screen.menu).then_some(o)
+    }
+
+    // Drawing a new button need not close its menu. Look at both on this same reading.
+    fn open_again(&mut self, act: &Act, screen: &Screen<P::El>) -> bool {
+        let Some(o) = &self.hung else { return false };
+        if screen.menu || stopped() || Instant::now() >= act.end { return false; }
+        let Some(x) = o.find(screen) else { return false };
+        if x.expanded != o.expanded { return false; }
+        let Some(Target::El(now)) = &x.target else { return false };
+        if *now != o.el && (self.p.alive(&o.el) || o.place.is_none() || self.p.rect(now) != o.place) { return false; }
+        if !self.p.alive(now) { return false; }
+        self.hung = None;
+        if !self.p.expand(now, true) { let _ = self.p.press(now); }
+        true
     }
 
     /// Is the app still busy with what it shows, or is there nothing on its page yet?
@@ -803,12 +822,13 @@ impl<P: Platform> Engine<P> {
         match step {
             Step::Click { on, right, count, times, mods } => {
                 let mut t = self.aim(act, on, Need::Any)?;
+                self.hung = None;
+                let mut opener = None;
                 if let (Target::El(e), false, 1, true) = (&t, right, count, *mods == Mods::default()) {
                     // In the background a list is not unfolded over the user's windows: what it offers is known without.
                     let entry = self.entry(act, e);
                     let role = entry.as_ref().map_or("", |x| x.role);
-                    // One that was open closes now, and what is clicked next may be in it all the same.
-                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open() == Some(true) && x.role != "Row" || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); self.menu = self.entry(act, e).map(|x| (e.clone(), x.role, x.label)); }
+                    if *times == 1 { opener = entry.as_ref().and_then(|x| self.opener(act, e, x)); }
                     if role == "PopUpButton" {
                         let names = self.p.offers(e);
                         if names.is_empty() { if let Some(m) = self.apps.get_mut(&act.app.pid) { m.list = Some((e.clone(), names)); } }
@@ -843,6 +863,7 @@ impl<P: Platform> Engine<P> {
                     }
                     r?;
                 }
+                self.opened = opener.and_then(|o| self.opened_menu(act, o));
             }
             Step::Hover(on) => { let t = self.resolve(act, on, Need::Any)?; let at = self.point(act, &t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
             Step::Drag { from, to, mods } => {
@@ -1045,6 +1066,7 @@ impl<P: Platform> Engine<P> {
         let parts: Vec<&str> = path.split('>').map(str::trim).filter(|p| !p.is_empty()).collect();
         let w = self.enter(act)?;
         if self.p.menu(&w, &parts) { return Ok(()); }
+        let mut recovered = false;
         for (i, part) in parts.iter().enumerate() {
             let end = Instant::now() + Duration::from_millis(if i == 0 { 600 } else { 1500 });
             let q = part.to_lowercase();
@@ -1061,10 +1083,14 @@ impl<P: Platform> Engine<P> {
                     if begin.len() > 1 { return Err(format!("\"{part}\" fits several menu items: {}", begin.iter().map(|e| e.label.as_str()).collect::<Vec<_>>().join(", "))); }
                     return Err(format!("no menu item \"{part}\"; have: {}", items.iter().map(|e| e.label.as_str()).filter(|l| !l.is_empty()).take(30).collect::<Vec<_>>().join(", ")));
                 }
+                recovered |= self.open_again(act, &screen);
                 sleep(40);
             };
-            let Some(Target::El(e)) = hit.target else { return Err("that menu item cannot be pressed".into()) };
+            self.hung = None;
+            let Some(Target::El(e)) = hit.target.clone() else { return Err("that menu item cannot be pressed".into()) };
+            let opener = if !recovered && i + 1 < parts.len() { self.opener(act, &e, &hit) } else { None };
             if !self.p.press(&e)? { self.press_mouse(act, &Target::El(e), false, 1, Mods::default())?; }
+            self.hung = opener.and_then(|o| self.opened_menu(act, o));
             act.stale = true;
             self.p.quiet(&act.app, 200);
         }
