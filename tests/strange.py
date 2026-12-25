@@ -6,7 +6,7 @@ menus. Nothing here may be fixed for one app: what fails is missing for all of t
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); D = tempfile.mkdtemp(prefix="cu-strange-"); PORT = "8918"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); D = tempfile.mkdtemp(prefix="cu-strange-"); _ = socket.create_server(("127.0.0.1", 0)); PORT = str(_.getsockname()[1]); _.close()  # one of its own: with a fixed one two runs side by side talk to each other's page
 s = socket.socket(socket.AF_UNIX); s.connect(os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))); f = s.makefile("rw"); n = failed = 0
 def tool(name, **args):
     global n; n += 1
@@ -101,6 +101,10 @@ def web():
         step("a number field", "seats", "7", {"set": "Seats", "value": 7})
         step("a date", "day", "2027-03-14", {"set": "Delivery day", "value": "2027-03-14"}); step("a time", "at", "14:30", {"set": "Delivery time", "value": "14:30"})
         step("replace in a text box", "comments", "blue and blue", {"set": "Comments", "value": "red and red"}, {"replace": "Comments", "find": "red", "with": "blue", "all": True})
+        # The Mac makes the first letter of a sentence a capital when the caret leaves the word, long after it was typed.
+        for what, box, key in (("a box", "Comments", "comments"), ("one line", "Name", "name"), ("formatted text", "Rich note", "rich")):
+            step(f"one word typed into {what}, and left", key, "garden", {"set": box, "value": ""}, {"click": box}, {"type": "garden"}, {"wait": 700}, {"click": "Email"})
+        step("replace in formatted text", "rich", "blue by the red", {"set": "Rich note", "value": "red by the red"}, {"replace": "Rich note", "find": "red", "with": "blue"}, {"wait": 700}, {"click": "Email"})
         step("typed over, with emoji", "name", "Zoë 🎉", {"click": "Name"}, {"key": "cmd+a"}, {"type": "Zoë 🎉"})
         step("one of 700 buttons side by side", "seat", 640, {"click": "Seat 640"})
         # This page saves a box when it is left, and nothing here leaves it.

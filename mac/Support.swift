@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 
 struct CUError: Error, CustomStringConvertible {
     let description: String
@@ -164,6 +165,24 @@ func focusedElement(_ pid: pid_t) -> AXUIElement? {
     guard let e = caretLock.withLock({ carets[pid] }), attrBool(e, kAXFocusedAttribute) else { return nil }
     let there = topWindow(attrElement(e, kAXWindowAttribute)), here = topWindow(attrElement(app, kAXFocusedWindowAttribute))
     return here == nil || same(there, here) ? e : nil
+}
+/// The same two for someone who is about to type: an app that is frozen for a moment gives no answer, and that is not an answer.
+func patiently(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    let stop = CACurrentMediaTime() + 3
+    while true {
+        var value: CFTypeRef?
+        let r = AXUIElementCopyAttributeValue(e, name as CFString, &value)
+        if r == .success { return value }
+        guard r == .cannotComplete, CACurrentMediaTime() < stop else { return nil }
+        usleep(20000)
+    }
+}
+func textNow(_ e: AXUIElement) -> String? { patiently(e, kAXValueAttribute) as? String }
+func caretBox(_ pid: pid_t) -> AXUIElement? {
+    if let e = focusedElement(pid) { return e }
+    _ = patiently(appElement(pid), kAXFocusedUIElementAttribute)
+    if let e = caretLock.withLock({ carets[pid] }) { _ = patiently(e, kAXFocusedAttribute) }
+    return focusedElement(pid)
 }
 private let caretLock = NSLock()
 private nonisolated(unsafe) var carets: [pid_t: AXUIElement] = [:]
