@@ -24,6 +24,7 @@ struct Entry {
     var target: Target?
     var cells: [AXUIElement] = []  // rows only: e12c2 is column 2 of row e12
     var columns: [String] = []     // rows only: what its columns are called
+    var headings: [String] = []    // the same for a row of a page's table, whose boxes go by row and column already
     var enabled = true
     var value = ""             // as the app gives it, whole
     var focused = false, selected = false
@@ -548,6 +549,15 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             let outer = headings
             headings = table.columns
             defer { headings = outer }
+            // The row that says what the columns of a page's table are called can be scrolled out of view.
+            if webDepth > 0, headings.isEmpty, let first = rows.first, number(first, 0) > 1, let top = attrList(element, kAXRowsAttribute).first {
+                func words(_ e: AXUIElement, _ depth: Int) -> String {
+                    let own = roleOf(e) == "StaticText" ? text(attr(e, kAXValueAttribute)) : ""
+                    if !own.isEmpty || depth == 0 { return own }
+                    return attrList(e, kAXChildrenAttribute).prefix(6).lazy.map { words($0, depth - 1) }.first { !$0.isEmpty } ?? ""
+                }
+                headings = attrList(top, kAXChildrenAttribute).prefix(60).map { words($0, 3) }
+            }
             for (i, r) in rows.enumerated() {
                 let number = number(r, i)
                 let slot = snap.entries.count
@@ -566,6 +576,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 if (r[.disclosing] as? Bool) == true { line += " (expanded)" }
                 snap.entries[slot].text = line
                 snap.entries[slot].label = joined
+                if webDepth > 0 { snap.entries[slot].headings = headings }
                 snap.entries[slot].selected = (r[.selected] as? Bool) == true
                 // A row that only wraps one control (a settings sidebar) is that control: one line, not two.
                 if joined.isEmpty, snap.entries.count == slot + 2, snap.entries[slot + 1].id != nil, snap.entries[slot + 1].isControl {

@@ -475,7 +475,7 @@ final class Act {
     private func farCell(_ name: String) -> Target? {
         guard goesOn, let comma = name.range(of: ", ", options: .backwards) else { return nil }
         let row = String(name[..<comma.lowerBound]).lowercased(), column = String(name[comma.upperBound...]).lowercased()
-        let columns = { (e: Entry) in e.columns.isEmpty ? e.label.components(separatedBy: " | ") : e.columns }
+        let columns = { (e: Entry) in !e.columns.isEmpty ? e.columns : !e.headings.isEmpty ? e.headings : e.label.components(separatedBy: " | ") }
         guard let at = current().entries.lazy.filter({ $0.role == "Row" }).compactMap({ columns($0).firstIndex { $0.lowercased() == column } }).first else { return nil }
         let isIt = { (e: Entry) in e.role == "Row" && e.label.lowercased().components(separatedBy: " | ")[0] == row }
         guard let far = read(ReadOptions(search: String(name[..<comma.lowerBound]), searchLimit: 0.25, budget: 1.25)).entries.first(where: isIt), case .element(let e)? = far.target else { return nil }
@@ -1670,7 +1670,9 @@ final class Act {
         let start = off()
         if nudge(), off() > start { _ = nudge() }  // it was as near as a step can bring it: back
         // Far away, click the track where the value sits (the knob jumps there), then correct for the knob's own width.
-        if off() > max(near, step * 6), isSlider, hi > lo {
+        // The same for one that goes further in a step than it has to: a value between two steps is only reached with the pointer.
+        let between = step > 0 && abs((off() / step).rounded() * step - off()) > near
+        if off() > near, between || off() > step * 6, isSlider, hi > lo {
             _ = try point(.element(e))  // brings it into view: out of it, it has no place to click
             guard let f = frame(e) else { throw CUError(gone, .unfound) }
             let vertical = f.height > f.width
@@ -1683,7 +1685,7 @@ final class Act {
                 let start = read(), p = spot(min(hi, max(lo, aim)))
                 clickAt(p, pid, ground(of: .element(e), at: p))
                 syncEvents()
-                guard settledFor(0.8, { read() != start }), off() > max(near, step * 2) else { break }
+                guard settledFor(0.8, { read() != start }), off() > (between ? near : max(near, step * 2)) else { break }
                 aim += want - read()
             }
         }
@@ -1787,8 +1789,11 @@ final class Act {
     private func pick(_ option: String, from e: AXUIElement) throws {
         var e = e
         let shows = { e = self.successor(e); return text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
-        if shows() { return try closeList(e) }  // Chromium takes the choice back when the chosen one is pressed again
-        if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) { return try closeList(e) }
+        if shows() { try closeList(e); return }  // Chromium takes the choice back when the chosen one is pressed again
+        if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) {
+            // While the list is open it shows what is pointed at, and closing it can take that back.
+            if try !closeList(e) || !settledFor(0.2, { !shows() }) { return }
+        }
         if !shows() {
             try closeList(e)
             try choose(e, option)
@@ -1798,12 +1803,14 @@ final class Act {
     }
 
     /// The value can change with the list still open, and then the next click on it would close it.
-    private func closeList(_ e: AXUIElement) throws {
+    /// Whether it had to be closed.
+    @discardableResult private func closeList(_ e: AXUIElement) throws -> Bool {
         let shut = { !self.listIsOpen(e) || self.webOptions(e).isEmpty }
-        if settledFor(0.25, shut) { return }
+        if settledFor(0.25, shut) { return false }
         try pressKey("escape", pid, keys: true)
         syncEvents()
         _ = settledFor(0.4, shut)
+        return true
     }
 
     private func dateParts(_ e: AXUIElement, _ depth: Int = 4) -> [AXUIElement] {
