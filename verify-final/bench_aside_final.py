@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ASIDE/munim final three-way test driver (subagent A, aside-only).
 
-Spawns /Users/srihari/.local/bin/munim-computer-use as a persistent stdio
+Spawns ~/.local/bin/munim-computer-use as a persistent stdio
 MCP subprocess and speaks JSON-RPC tools/call directly. No built-in
 computer-use tools from the host session are used. Python stdlib only.
 
@@ -31,9 +31,9 @@ import time
 import queue
 from datetime import datetime, timezone
 
-BINARY = "/Users/srihari/.local/bin/munim-computer-use"
+BINARY = os.path.expanduser("~/.local/bin/munim-computer-use")
 EXPECTED_VERSION = "0.17.0"
-OUT_PATH = "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/aside-results.json"
+OUT_PATH = os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-final/aside-results.json")
 TIMEOUT_S = 45.0
 OUTLIER_MS = 5000
 

@@ -1,5 +1,5 @@
 {
- "binary": "/Users/srihari/.local/bin/coreuse",
+ "binary": "~/.local/bin/coreuse",
  "label": "installed-cand20",
  "sha256": "b0fb367dd0be9e161dd21a62057f6fa8cf0f6c824c733f9a9056b59fc0164e3e",
  "loadavg_start": [
@@ -14,7 +14,7 @@
    "tool": "check_permissions",
    "ms": 29.04,
    "isError": false,
-   "out_snip": "{\"content\": [{\"type\": \"text\", \"text\": \"{\\\"binary\\\":\\\"\\\\/Users\\\\/srihari\\\\/.local\\\\/bin\\\\/coreuse\\\",\\\"accessibility\\\":true,\\\"screen_recording_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\\\",\\\"screen_recording\\\":false,\\\"note\\\":\\\"Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.\\\",\\\"accessibility_se"
+   "out_snip": "{\"content\": [{\"type\": \"text\", \"text\": \"{\\\"binary\\\":\\\"~\\\\/.local\\\\/bin\\\\/coreuse\\\",\\\"accessibility\\\":true,\\\"screen_recording_settings_url\\\":\\\"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture\\\",\\\"screen_recording\\\":false,\\\"note\\\":\\\"Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.\\\",\\\"accessibility_se"
   },
   {
    "step": "list_apps_before",

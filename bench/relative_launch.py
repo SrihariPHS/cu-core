@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Relative launch timing: coreuse vs agent-desktop, alternating reps, same conditions.
 3 reps x 3 apps x 2 servers. Cold launch each rep (pkill before). Records launch ms + first-state ms."""
+import os
 import json, statistics, subprocess, threading, queue, time
 
 def front():
@@ -34,8 +35,8 @@ APPS = [("Calculator", "com.apple.calculator", "Calculator"),
         ("Notes", "com.apple.Notes", "Notes"),
         ("Safari", "com.apple.Safari", "Safari")]
 results = {"coreuse": {}, "agent-desktop": {}}
-core = MCP(["/Users/srihari/.local/bin/coreuse"])
-agent = MCP(["/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop", "mcp"])
+core = MCP([os.path.expanduser("~/.local/bin/coreuse")])
+agent = MCP([os.path.expanduser("~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"), "mcp"])
 
 for rep in range(3):
     for app_name, bundle, proc_name in APPS:
@@ -65,5 +66,5 @@ for srv in results:
 allc = [x[0] for v in results["coreuse"].values() for x in v]
 alla = [x[0] for v in results["agent-desktop"].values() for x in v]
 print(f"\nOVERALL launch median: coreuse={statistics.median(allc):.0f}ms agent-desktop={statistics.median(alla):.0f}ms")
-json.dump(results, open("/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/bench/relative-launch-results.json", "w"), indent=1)
+json.dump(results, open(os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/bench/relative-launch-results.json"), "w"), indent=1)
 print("frontmost end:", front())

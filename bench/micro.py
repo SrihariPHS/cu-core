@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Micro-benchmarks: clean per-op medians for state / set_value(id) / click(id) / press_key / wait overhead."""
+import os
 import importlib.util, json, statistics, time, subprocess, sys
 spec = importlib.util.spec_from_file_location("benchmod", "bench/bench.py")
 B = importlib.util.module_from_spec(spec); spec.loader.exec_module(B)
@@ -73,8 +74,8 @@ def run_server(name, binary):
 
 if __name__ == "__main__":
     results = {}
-    for name, binary in [("munim", "/Users/srihari/.local/bin/munim-computer-use"),
-                         ("coreuse", "/Users/srihari/.local/bin/coreuse")]:
+    for name, binary in [("munim", os.path.expanduser("~/.local/bin/munim-computer-use")),
+                         ("coreuse", os.path.expanduser("~/.local/bin/coreuse"))]:
         results[name] = run_server(name, binary)
         print(name, json.dumps(results[name], indent=1), flush=True)
     keys = sorted(set(results["munim"]) | set(results["coreuse"]))

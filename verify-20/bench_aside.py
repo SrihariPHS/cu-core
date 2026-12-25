@@ -9,7 +9,7 @@ import json, os, random, re, statistics, string, subprocess, sys, threading, tim
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SERVER = "/Users/srihari/.local/bin/munim-computer-use"
+SERVER = os.path.expanduser("~/.local/bin/munim-computer-use")
 RESULTS = os.path.join(HERE, "aside-results.json")
 LOGF = os.path.join(HERE, "aside-log.txt")
 CALL_TIMEOUT = 45

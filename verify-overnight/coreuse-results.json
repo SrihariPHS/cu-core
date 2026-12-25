@@ -1,8 +1,8 @@
 {
   "server": "coreuse",
-  "binary": "/Users/srihari/.local/bin/coreuse",
+  "binary": "~/.local/bin/coreuse",
   "binary_sha256": "b0fb367dd0be9e161dd21a62057f6fa8cf0f6c824c733f9a9056b59fc0164e3e",
-  "server_binary": "/Users/srihari/.local/bin/coreuse",
+  "server_binary": "~/.local/bin/coreuse",
   "version": "1.0.0",
   "protocol": "warmup+restart+recorded+outlier-retry+micro (v3)",
   "tool_name_mapping": {
@@ -1041,14 +1041,14 @@
       "screen_recording": false,
       "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.",
       "accessibility": true,
-      "binary": "/Users/srihari/.local/bin/coreuse",
+      "binary": "~/.local/bin/coreuse",
       "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
     },
     "recorded_start": {
       "screen_recording": false,
       "accessibility": true,
       "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-      "binary": "/Users/srihari/.local/bin/coreuse",
+      "binary": "~/.local/bin/coreuse",
       "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
       "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting."
     }

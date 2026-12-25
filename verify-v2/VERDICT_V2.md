@@ -9,17 +9,17 @@ Test-only: no server edited/rebuilt; no clipboard/passwords/sends; System
 Settings read-only. Drivers reused/adapted from `verify-final/` bench scripts
 with fresh numbers.
 
-- A driver: [/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_coreuse_v2.py](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_coreuse_v2.py)
-- A results: [/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/coreuse-results.json](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/coreuse-results.json)
-- B driver: [/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_agentdesktop_v2.py](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_agentdesktop_v2.py)
-- B results: [/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/agentdesktop-results.json](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/agentdesktop-results.json)
+- A driver: [~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_coreuse_v2.py](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_coreuse_v2.py)
+- A results: [~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/coreuse-results.json](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/coreuse-results.json)
+- B driver: [~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_agentdesktop_v2.py](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/bench_agentdesktop_v2.py)
+- B results: [~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/agentdesktop-results.json](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-v2/agentdesktop-results.json)
 
 ## Install verification (orchestrator, STEP 0)
 
 | Server | Binary | Version | Tools | Accessibility | Screen Recording | Other |
 |---|---|---|---|---|---|---|
-| coreuse | `/Users/srihari/.local/bin/coreuse` | serverInfo `coreuse 1.0.0` | **20** (`tools/list` enumerated) | `true` | `true` | Mach-O universal (x86_64+arm64), Dec 9 18:03 post-fix build |
-| agent-desktop | `/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop` | **1.4.0** (`--version` + `status`) | 75 per MCP handshake (B JSON) | granted | granted | automation also granted; no reinstall needed |
+| coreuse | `~/.local/bin/coreuse` | serverInfo `coreuse 1.0.0` | **20** (`tools/list` enumerated) | `true` | `true` | Mach-O universal (x86_64+arm64), Dec 9 18:03 post-fix build |
+| agent-desktop | `~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop` | **1.4.0** (`--version` + `status`) | 75 per MCP handshake (B JSON) | granted | granted | automation also granted; no reinstall needed |
 | aside/munim | `~/.local/bin/munim-computer-use` | — | — | — | — | **Absent** (`No such file or directory`), archived today; not tested, not installed, `opencode.json` untouched |
 
 Both install checks passed; neither subagent reported a differing permission state.

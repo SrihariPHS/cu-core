@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
+import os
 import subprocess, time, json, pathlib, datetime, sys
 
-BASE = pathlib.Path("/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2")
+BASE = pathlib.Path(os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2"))
 FRAMES = BASE / "frames"
 FRAMES.mkdir(parents=True, exist_ok=True)
 LOG = BASE / "watcher-log.jsonl"
