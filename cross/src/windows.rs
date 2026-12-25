@@ -750,11 +750,18 @@ impl Windows {
         let has = || unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
         if has() && mine() { return true; }
-        // Its window would come to the front with it, if it could.
-        if self.front != Some(top.0 as isize) && !lock_front() || unsafe { x.SetFocus() }.is_err() { return false; }
+        if !self.take_keys(top, x) { return false; }
         let end = Instant::now() + Duration::from_millis(400);
         while !(has() && mine()) { if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(5)); }
         true
+    }
+
+    /// Its window would come to the front with it, if it could. UI Automation's own SetFocus brings it there even so.
+    fn take_keys(&self, top: HWND, x: &IUIAutomationElement) -> bool {
+        if self.front != Some(top.0 as isize) && !lock_front() { return false; }
+        let f = gui(top).hwndFocus;
+        if f.is_invalid() || !unsafe { f == top || IsChild(top, f).as_bool() } { self.give_keys(top, top); }
+        unsafe { x.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).and_then(|p| p.Select(1)) }.is_ok()
     }
 
     /// Give a control the keyboard within its own window, which stays where it is.
@@ -1116,7 +1123,7 @@ impl Platform for Windows {
             let kind = unsafe { up.CurrentControlType() }.unwrap_or_default();
             if kind == UIA_DocumentControlTypeId || kind == UIA_WindowControlTypeId { break; }
         }
-        if !(self.real(w) || lock_front()) || unsafe { up.SetFocus() }.is_err() { return false; }
+        if !self.take_keys(top, &up) { return false; }
         let end = Instant::now() + Duration::from_millis(400);
         while has(&x) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
         !has(&x)
