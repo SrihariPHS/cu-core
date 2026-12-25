@@ -102,6 +102,7 @@ impl Linux {
     fn app_of(&self, e: &El) -> Option<Rc<App>> { self.apps.get(&e.bus).cloned() }
     /// A browser, or an app made of web pages. It takes text only as keys, and tells about its pages a moment late.
     fn browser(&self, e: &El) -> bool { self.app_of(e).is_some_and(|a| matches!(&*a.toolkit, "Gecko" | "Chromium")) }
+    fn attribute(&mut self, e: &El, name: &str) -> Option<String> { self.ask(e.call(ACCESSIBLE, "GetAttributes", vec![]))?.list().iter().find(|a| a.at(0).str() == name).map(|a| a.at(1).str().to_string()) }
     fn gecko(&self, e: &El) -> bool { self.app_of(e).is_some_and(|a| a.toolkit == "Gecko") }
     /// What an element can do, by name. Asked for all at once GTK 3 leaves the names out and Firefox calls each of them ";;".
     fn actions(&mut self, e: &El) -> Vec<String> {
@@ -118,7 +119,9 @@ impl Linux {
     /// does not say, or is open already.
     fn unfold(&mut self, e: &El) -> bool {
         let s = self.states(e);
-        if self.browser(e) || !s.has(state::EXPANDABLE) || s.has(state::EXPANDED) { return false; }
+        if !s.has(state::EXPANDABLE) || s.has(state::EXPANDED) { return false; }
+        // What a page calls a drop-down may answer to a click in any way; only the real ones unfold.
+        if self.browser(e) && !self.real_select(e) { return false; }
         let Some(w) = self.window_of(e) else { return false };
         for _ in 0..3 {
             self.scroll_into_view(e);
@@ -131,6 +134,53 @@ impl Linux {
             }
         }
         false
+    }
+    fn real_select(&mut self, e: &El) -> bool { self.gecko(e) && self.attribute(e, "tag").is_some_and(|t| t == "select") }
+    /// Close Firefox's unfolded list again: it would catch the next click.
+    fn fold(&mut self, e: &El) -> bool {
+        let Some(w) = self.window_of(e) else { return false };
+        // It says that it is unfolded a moment before the list is there.
+        for _ in 0..80 { if self.unfolded(&w).is_some() || !self.states(e).has(state::EXPANDED) { break; } std::thread::sleep(Duration::from_millis(10)); }
+        if !self.states(e).has(state::EXPANDED) { return true; }
+        self.begin_input(&w).and_then(|_| self.key(&w, "escape", Mods::default())).is_ok() && self.folded(e)
+    }
+    /// Wait until a list has folded up: until then it swallows the next click.
+    fn folded(&mut self, list: &El) -> bool {
+        let begun = Instant::now();
+        while self.states(list).has(state::EXPANDED) {
+            if begun.elapsed() > Duration::from_millis(500) && (begun.elapsed() > Duration::from_secs(3) || !self.at_work(list)) { return false; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+    /// The unfolded drop-down whose panel this option is in.
+    fn list_of(&mut self, option: &El) -> Option<El> {
+        let list = self.parent(option).and_then(|panel| self.parent(&panel))?;
+        let v = self.asks(&[list.call(ACCESSIBLE, "GetRole", vec![]), list.call(ACCESSIBLE, "GetState", vec![])]);
+        (v[0].int() == 11 && States::read(&v[1]).has(state::EXPANDED)).then_some(list)
+    }
+    /// Take an option of a list Firefox has unfolded, with the keyboard: its own way is a click at the option's place, and that
+    /// is another option's while the list is still unfolding.
+    fn take_unfolded(&mut self, list: &El, option: &El) -> Res<bool> {
+        let Some(w) = self.window_of(option) else { return Ok(false) };
+        self.begin_input(&w)?;
+        self.walk_to(&w, list, option)
+    }
+    /// Walk to an option of an unfolded list and take it. False if the list does not say where in it the keyboard is.
+    fn walk_to(&mut self, w: &Window<El>, list: &El, option: &El) -> Res<bool> {
+        let app = AppInfo { name: String::new(), id: String::new(), pid: self.app_of(option).map_or(0, |a| a.pid), front: false };
+        for _ in 0..8 {
+            self.quiet(&app, 200);
+            let open: Vec<El> = self.options(list).into_iter().map(|o| o.0).collect();
+            let (Some(on), Some(to)) = (self.look(&open).into_iter().position(|r| r.states.has(state::FOCUSED)), open.iter().position(|o| o == option)) else { continue };
+            if on == to {
+                self.key(w, "return", Mods::default())?;
+                self.folded(list);
+                return Ok(true);
+            }
+            for _ in 0..to.abs_diff(on) { self.key(w, if to > on { "down" } else { "up" }, Mods::default())?; }
+        }
+        Ok(false)
     }
     /// The option of an unfolded drop-down. False if the row belongs to no such list, or another option has the same name.
     fn take_option(&mut self, e: &El) -> Res<bool> {
@@ -290,7 +340,7 @@ impl Platform for Linux {
             if start.elapsed() > Duration::from_secs(5) || read.all.len() > 12000 { read.partial = true; break; }
             let raws = self.look(&wave.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>());
             let mut next = vec![];
-            for ((parent, _), raw) in wave.into_iter().zip(raws) {
+            for ((parent, _), mut raw) in wave.into_iter().zip(raws) {
                 let top = parent == usize::MAX;
                 let web = !top && read.web(parent);
                 // On a web page things below the fold count too: scrolling to them is automatic.
@@ -299,6 +349,8 @@ impl Platform for Linux {
                 if matches!(raw.role, 48 | 50) || (raw.role == 62 && !top && read.all[parent].0.role == 11) { continue; }
                 // Of a closed drop-down only the box to write in, if it has one.
                 if !top && read.all[parent].0.role == 11 && !read.all[parent].0.states.has(state::EXPANDED) && !raw.states.has(state::EDITABLE) { continue; }
+                // The panel of an unfolded one is no option, though Firefox names it after the chosen one.
+                if raw.role == 33 && !top && read.all[parent].0.role == 11 { raw.role = 39; raw.name.clear(); }
                 read.busy |= raw.states.has(state::BUSY) && matches!(raw.role, 82 | 95);
                 let i = read.all.len();
                 let grid = TABLES.contains(&raw.role) && raw.faces.iter().any(|f| f == "Table") && !web;
@@ -374,6 +426,7 @@ impl Platform for Linux {
         if e.bus.is_empty() || e.grid.is_some() { return Ok(false); }
         // Choosing a row is not all a click does: many apps answer to the press, which a list tells them of only after a real one.
         if self.real_click(e) { return self.take_option(e); }
+        if self.gecko(e) && self.x.is_some() { if let Some(list) = self.list_of(e) { return self.take_unfolded(&list, e); } }
         // Menus opened this way would grab the user's keyboard and mouse; opened with our own pointer they grab ours.
         let v = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![])]);
         let opens = matches!(v[0].int(), 33 | 11 | 129) || States::read(&v[1]).has(42);
@@ -400,9 +453,9 @@ impl Platform for Linux {
     // Its own action for this would raise the window over the user's.
     fn opens_to_write(&mut self, e: &El) -> bool { self.actions(e).iter().any(|n| n == "edit") }
 
-    fn expand(&mut self, e: &El, _open: bool) -> bool {
+    fn expand(&mut self, e: &El, open: bool) -> bool {
         // Firefox offers to, says that it did, and does nothing. On a page a press does it.
-        if self.browser(e) { return false; }
+        if self.browser(e) { return !open && self.real_select(e) && self.fold(e); }
         // In a table the cell knows how, not the row.
         let e = El { grid: None, ..e.clone() };
         let names = self.actions(&e);
@@ -575,7 +628,12 @@ impl Platform for Linux {
         self.bus.call(e.call(PROPERTIES, "Set", vec![Arg::S(VALUE.into()), Arg::S("CurrentValue".into()), Arg::Var(Box::new(Arg::D(n)))]), MS).is_ok()
     }
 
-    fn offers(&mut self, e: &El) -> Vec<String> { if self.browser(e) || self.gtk(e, "3") { self.options(e).into_iter().map(|o| o.1).filter(|n| !n.is_empty()).collect() } else { vec![] } }
+    fn offers(&mut self, e: &El) -> Vec<String> {
+        if !self.browser(e) && !self.gtk(e, "3") { return vec![]; }
+        let mut all = self.options(e);
+        if all.is_empty() && self.gecko(e) && self.states(e).has(state::EXPANDED) { if let Some(open) = self.window_of(e).and_then(|w| self.unfolded(&w)) { all = self.options(&open); } }
+        all.into_iter().map(|o| o.1).filter(|n| !n.is_empty()).collect()
+    }
 
     fn date(&mut self, e: &El) -> Vec<Part<El>> {
         let (mut out, mut wave) = (vec![], vec![e.clone()]);
@@ -609,7 +667,7 @@ impl Platform for Linux {
         let mut all = self.options(e);
         // Unknown for a list that is open already: see `took`.
         let was = if !self.browser(e) && self.states(e).has(state::EXPANDED) { String::new() } else { self.shown_choice(e) };
-        if self.browser(e) && pick(&all).is_some() { return self.choose_on_page(w, e, &all, pick(&all).unwrap(), &was); }
+        if self.browser(e) && (pick(&all).is_some() || all.is_empty() && self.gecko(e)) { return self.choose_on_page(w, e, &all, option, &was); }
         // Some lists can be set without opening them.
         if let Some(i) = pick(&all) {
             if self.ask(e.call(SELECTION, "SelectChild", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes()) {
@@ -855,13 +913,24 @@ impl Linux {
 
     fn at_work(&mut self, e: &El) -> bool { let pid = self.app_of(e).map_or(0, |a| a.pid); !self.work.never_rests(pid) && self.work.now(pid) }
 
+    /// Firefox hangs an unfolded list on its window, beside the page. The closed one goes on showing the old choice.
+    fn unfolded(&mut self, w: &Window<El>) -> Option<El> {
+        let near = self.children(&w.el);
+        self.look(&near).into_iter().find(|r| r.role == 11 && r.states.has(state::EXPANDED)).map(|r| r.el)
+    }
+
     /// Choose from a list on a page without unfolding it over the user's windows, where that can be done with one change: a page
     /// takes every option that is passed on the way for a choice.
-    fn choose_on_page(&mut self, w: &Window<El>, e: &El, all: &[(El, String)], i: usize, was: &str) -> Res<()> {
+    fn choose_on_page(&mut self, w: &Window<El>, e: &El, all: &[(El, String)], option: &str, was: &str) -> Res<()> {
         let low = |s: &str| s.trim().to_lowercase();
-        let want = low(&all[i].1);
-        if low(was) == want { return Ok(()); }
-        let shown = |x: &mut Linux, ms: u64| {
+        let pick = |all: &[(El, String)]| all.iter().position(|o| low(&o.1) == low(option)).or_else(|| all.iter().position(|o| low(&o.1).contains(&low(option))));
+        // Not known for a list that says what it offers only while it is open.
+        let i = pick(all);
+        let mut want = i.map_or(low(option), |i| low(&all[i].1));
+        let open = self.gecko(e) && self.states(e).has(state::EXPANDED);
+        // One left unfolded would catch the next click.
+        if low(was) == want && !open { return Ok(()); }
+        let shown = |x: &mut Linux, want: &str, ms: u64| {
             let begun = Instant::now();
             loop {
                 if low(&x.shown_choice(e)) == want || !x.alive(e) { return true; }
@@ -870,30 +939,34 @@ impl Linux {
             }
         };
         // Chromium's options can be pressed as they are. Firefox marks them and tells nobody.
-        if !self.gecko(e) && self.press(&all[i].0)? && shown(self, 500) { return Ok(()); }
-        if !self.focus(w, e) { return Err("this list does not take the keyboard: click it, then click the option".into()); }
+        if let Some(i) = i.filter(|_| !self.gecko(e)) { if self.press(&all[i].0)? && shown(self, &want, 500) { return Ok(()); } }
+        if self.gecko(e) && !open && self.unfolded(w).is_some() { self.begin_input(w)?; self.key(w, "escape", Mods::default())?; } // another one's
+        if !open && !self.focus(w, e) { return Err("this list does not take the keyboard: click it, then click the option".into()); }
         self.begin_input(w)?;
         // A letter goes to the next option that begins with it.
         let from = all.iter().position(|o| low(&o.1) == low(was));
         let first = want.chars().next().filter(|c| c.is_ascii_alphanumeric());
-        if let (Some(from), Some(c)) = (from, first) {
+        if let (Some(from), Some(c), Some(i), None) = (from, first, i, open.then_some(())) {
             if (1..=all.len()).map(|k| (from + k) % all.len()).find(|k| low(&all[*k].1).starts_with(c)) == Some(i) {
                 self.type_text(w, &c.to_string())?;
-                if shown(self, 500) { return Ok(()); }
+                if shown(self, &want, 500) { return Ok(()); }
             }
         }
         // Else unfold it, go there, and take it: that is one change too.
-        self.key(w, "down", Mods { alt: true, ..Mods::default() })?;
+        if !open { self.key(w, "down", Mods { alt: true, ..Mods::default() })?; }
         let app = AppInfo { name: String::new(), id: String::new(), pid: self.app_of(e).map_or(0, |a| a.pid), front: false };
         for _ in 0..8 {
             self.quiet(&app, 200);
-            // Firefox hangs the unfolded list on its window, beside the page. The closed one goes on showing the old choice.
-            let near = self.children(&w.el);
-            let list = self.look(&near).into_iter().find(|r| r.role == 11 && r.states.has(state::EXPANDED)).map_or(e.clone(), |r| r.el);
-            let open: Vec<El> = self.options(&list).into_iter().map(|o| o.0).collect();
-            let Some(on) = self.look(&open).into_iter().position(|r| r.states.has(state::FOCUSED)) else { continue };
-            if on == i { self.key(w, "return", Mods::default())?; if shown(self, 700) { return Ok(()); } break; }
-            for _ in 0..i.abs_diff(on) { self.key(w, if i > on { "down" } else { "up" }, Mods::default())?; }
+            let list = self.unfolded(w).unwrap_or_else(|| e.clone());
+            let open = self.options(&list);
+            if open.is_empty() { continue; }
+            let Some(i) = pick(&open) else {
+                self.key(w, "escape", Mods::default())?;
+                return Err(format!("no option \"{option}\"; have: {}", open.iter().map(|o| o.1.as_str()).collect::<Vec<_>>().join(", ")));
+            };
+            want = low(&open[i].1);
+            if self.walk_to(w, &list, &open[i].0)? && shown(self, &want, 700) { return Ok(()); }
+            break;
         }
         self.key(w, "escape", Mods::default())?;
         Err(format!("it still shows \"{}\"", self.shown_choice(e)))
@@ -1072,6 +1145,8 @@ impl Linux {
     fn shown_choice(&mut self, e: &El) -> String {
         let one = self.ask(e.call(SELECTION, "GetSelectedChild", vec![Arg::I(0)])).map(|v| El::new(&v)).filter(|e| !e.none());
         if let Some(name) = one.and_then(|c| self.ask(c.get(ACCESSIBLE, "Name"))).filter(|n| !n.str().is_empty()) { return name.str().into(); }
+        // Newer versions of Firefox say what a closed list shows here, and nowhere else.
+        if self.gecko(e) { if let Some(t) = self.attribute(e, "valuetext") { return t; } }
         let t = self.ask(e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)])).map(|v| v.str().replace('\u{fffc}', "")).unwrap_or_default();
         if !t.is_empty() { return t; }
         // GTK 4 names the button inside after the choice, or shows it as a label.
