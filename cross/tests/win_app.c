@@ -47,7 +47,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM a, LPARAM b) {
         if (w) save(); break;
     case WM_TIMER: KillTimer(h, a); if (a == 2) { save_as(h); return 0; } SetWindowTextW(status, L"Price is $37"); return 0;
     case WM_HSCROLL: case WM_NOTIFY: if (w) save(); break;
-    case WM_ACTIVATE: if (user && LOWORD(a) == WA_INACTIVE) { lost++; save(); } if (user && LOWORD(a) != WA_INACTIVE) { SetFocus(name); return 0; } break;
+    case WM_ACTIVATE: if (user) { WCHAR p[MAX_PATH], c[99] = L"", t[99] = L""; HWND f = GetForegroundWindow(); GetClassNameW(f, c, 99); GetWindowTextW(f, t, 99); if (GetEnvironmentVariableW(L"CU_USER_LOG", p, MAX_PATH - 8)) { wcscat(p, L".lost"); FILE *o = _wfopen(p, L"ab"); if (o) { fprintf(o, "%lu person %s, front is %ls %ls\n", GetTickCount(), LOWORD(a) == WA_INACTIVE ? "LOST" : "has it", c, t); fclose(o); } } }
+        if (user && LOWORD(a) == WA_INACTIVE) { lost++; save(); } if (user && LOWORD(a) != WA_INACTIVE) { SetFocus(name); return 0; } break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProc(h, m, a, b);

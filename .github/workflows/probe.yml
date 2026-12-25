@@ -14,7 +14,6 @@ jobs:
       - run: |
           gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
           cargo build --release && cp target/release/cu.exe new.exe
-          git checkout -q origin/main -- src Cargo.toml Cargo.lock; touch src/*.rs; cargo build --release && cp target/release/cu.exe base.exe
           sha1sum *.exe
       - uses: actions/upload-artifact@v4
         with: { name: built, path: "cross/*.exe" }
@@ -25,8 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [new, base]
-        how: ["edge --seed 700000 --kind count --mood slow", "edge --seed 153600 --front", "winforms --seed 700000 --kind fold --mood shift", "winforms --seed 700000 --kind number --mood slow", "winforms --seed 149600 --front --mood slow", "edge --seed 710000 --mood slow --covered"]
+        v: [new]
+        how: ["winforms --seed 149608 --front --mood slow", "winforms --seed 149611 --front", "winforms --seed 156616 --front", "winforms --seed 149600 --front --mood slow", "winforms --seed 730000 --mood slow", "winforms --seed 740000 --mood slow --covered", "wpf --seed 730000 --mood slow", "wpf --seed 740000 --mood slow --front", "edge --seed 700000 --kind count --mood slow", "edge --seed 730000 --mood slow --front", "edge --seed 740000 --mood slow", "winforms --seed 710000 --kind menu --mood slow --front"]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
