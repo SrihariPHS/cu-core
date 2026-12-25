@@ -1,9 +1,9 @@
 """Count presses on a page that replaces menu buttons. cu --space -- python3 tests/menu.py"""
 from pathlib import Path
-import subprocess, tempfile, time
+import shutil, subprocess, tempfile, time
 from client import Agent, check, done
 
-with tempfile.TemporaryDirectory() as d:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
     page = Path(d, "menu.html")
     page.write_text("""<!doctype html><title>Menu redraw</title>
 <div id="buttons"></div><div id="popup"></div><script>
@@ -34,16 +34,16 @@ for (const name of ['Leaf', 'Closes', 'Twice', 'Hover', 'Duplicate', 'File fruit
     draw(false);
 }
 </script>""")
-    browser = subprocess.Popen(["chromium", "--user-data-dir=" + d + "/profile", "--no-first-run",
+    browser = subprocess.Popen([shutil.which("chromium") or "google-chrome", "--no-sandbox", "--user-data-dir=" + d + "/profile", "--no-first-run",
         "--force-renderer-accessibility", page.as_uri()], stderr=subprocess.DEVNULL)
-    a = Agent()
-    def state(): return a.tool("state", app="chrom")[0]
+    a = Agent(); APP = str(browser.pid)
+    def state(): return a.tool("state", app=APP)[0]
     try:
         for _ in range(60):
             if "Leaf counts" in state(): break
             time.sleep(0.2)
         def case(name, step, counts, fails=True):
-            result = a.act("chrom", {"click": name}, {"wait": 650}, step)
+            result = a.act(APP, {"click": name}, {"wait": 650}, step)
             screen = state()
             check(result[1] == fails and name + " counts " + counts in screen, name + " presses/picks " + counts, (result, screen))
         case("Leaf", {"click": "Missing command"}, "1/0")
@@ -51,7 +51,7 @@ for (const name of ['Leaf', 'Closes', 'Twice', 'Hover', 'Duplicate', 'File fruit
         case("Twice", {"click": "Missing command"}, "2/0")
         case("Hover", {"hover": "Missing command"}, "1/0")
         case("Duplicate", {"click": "Missing command"}, "1/0")
-        result = a.act("chrom", {"menu": "File fruit > Pick fruit"})
+        result = a.act(APP, {"menu": "File fruit > Pick fruit"})
         check(not result[1] and "File fruit counts 2/1" in state(), "reopen an intermediate menu once", result)
         case("Stays", {"click": "Missing command"}, "1/0")
     finally:
