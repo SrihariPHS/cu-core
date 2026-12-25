@@ -1304,19 +1304,23 @@ impl<P: Platform> Engine<P> {
         } else { None };
         let first = app.pid;
         let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
+        let there = app.clone();
         let mut act = self.begin(app);
         let result = self.run_all(&mut act, &steps, first, &before, a);
         self.exit(&mut act);
         let Some((Some(front), ours)) = before_front else { return result };
         // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
         // pull the app forward again just after, so look once more.
+        // A dialog that is just closing has the front, or nobody has it for a moment, and then the window behind it does.
+        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.windows(&there).is_ok_and(|all| all.iter().any(|w| w.key == now)) };
+        let was_theirs = front == ours || self.p.windows(&there).is_ok_and(|all| all.iter().any(|w| w.key == front));
         let mut back = true;
         for _ in 0..3 {
-            if front == ours || self.p.front() != Some(ours) { break; }
+            if was_theirs || !still_ours(self) { break; }
             back = self.p.bring_to_front(front);
             sleep(60);
         }
-        if back && (front == ours || self.p.front() != Some(ours)) { return result; }
+        if back && (was_theirs || self.p.front() == Some(front) || !still_ours(self)) { return result; }
         let note = "\nnote: the app is still in front: the system did not let it go back";
         match result { Ok(mut r) => { r.text += note; Ok(r) } Err(e) => Err(e + note) }
     }
