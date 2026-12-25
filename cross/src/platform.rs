@@ -125,6 +125,8 @@ pub trait Platform {
     fn begin_input(&mut self, w: &Window<Self::El>) -> Res<()>;
     fn end_input(&mut self);
     fn mouse(&mut self, w: &Window<Self::El>, at: Point, what: Mouse, mods: Mods) -> Res<()>;
+    /// Let the app get done with what is waiting for it already. True if that took so long that its screen may have changed.
+    fn caught_up(&mut self, _w: &Window<Self::El>) -> bool { false }
     fn key(&mut self, w: &Window<Self::El>, key: &str, mods: Mods) -> Res<()>;
     fn type_text(&mut self, w: &Window<Self::El>, text: &str) -> Res<()>;
 
