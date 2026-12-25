@@ -1,0 +1,58 @@
+# Measuring only, on this branch only: never merged.
+name: probe-shared
+on: { push: { branches: ["hunt/b-shared-probe"] } }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: cross, shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross, shared-key: windows }
+      - run: |
+          gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
+          cargo build --release && cp target/release/cu.exe new.exe
+          for v in base:2eeb50d v31:0e993eb; do
+            git checkout -q ${v#*:} -- src Cargo.toml Cargo.lock; touch src/*.rs; cargo build --release && cp target/release/cu.exe ${v%:*}.exe
+          done
+          sha1sum *.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: built, path: "cross/*.exe" }
+  run:
+    needs: build
+    defaults: { run: { working-directory: cross, shell: bash } }
+    strategy:
+      fail-fast: false
+      matrix:
+        what:
+          - new 1
+          - new 2
+          - base 1
+          - base 2
+          - v31 1
+          - v31 2
+          - new style
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: built, path: cross }
+      - run: |
+          set -- ${{ matrix.what }}; export CU="$(cygpath -w "$PWD/$1.exe")" CU_TRACE=1; [ $2 = style ] && export CU_STYLE=1
+          for i in 1 2 3; do echo "== $1 run $2.$i"; timeout 200 python tests/shared.py 4 2>&1 || true; taskkill //F //IM msedge.exe >/dev/null 2>&1 || true; done
+  fuzz:
+    needs: build
+    defaults: { run: { working-directory: cross, shell: bash } }
+    strategy:
+      fail-fast: false
+      matrix: { app: [edge, wpf, winforms] }
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: built, path: cross }
+      - run: CU="$(cygpath -w "$PWD/new.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} --seed 84000 --pages 500 --seconds 240 -v 2>&1
