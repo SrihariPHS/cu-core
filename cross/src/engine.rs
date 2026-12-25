@@ -318,6 +318,9 @@ impl<P: Platform> Engine<P> {
         if self.leave_box(act, false) { self.resolve(act, r, need) } else { Ok(t) }
     }
 
+    /// What is there before a box is written into: whatever comes up later may be an answer to that.
+    fn before_writing(&self, act: &mut Act) { if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
+
     /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows the
     /// new text and nothing has been saved. `back`: the caret goes back into it afterwards, because a Return may be next.
     fn leave_box(&mut self, act: &mut Act, back: bool) -> bool {
@@ -427,7 +430,9 @@ impl<P: Platform> Engine<P> {
     /// One look at the screen for it. None if it is not there (yet).
     fn look_for(&mut self, act: &mut Act, name: &str, need: Need, part: bool, settled: bool) -> Res<Option<Target<P::El>>> {
         let screen = self.reread(act, None)?;
-        if let Some(e) = cell(name, &screen.entries) { return Ok(Some(Target::El(e))); }
+        // The box in a cell, if there is one, is called the same and is what is meant.
+        let boxed = screen.entries.iter().any(|e| !e.is_note() && e.role != "Row" && e.label.to_lowercase() == name.to_lowercase());
+        if let Some(e) = cell(name, &screen.entries).filter(|_| !boxed) { return Ok(Some(Target::El(e))); }
         match find(name, &screen.entries, need, part) {
             Match::One(hit) => { if let Some(n) = piece(name, hit) { act.notes.push(n); } return Ok(hit.target.clone()); }
             Match::Many(all) => {
@@ -630,12 +635,14 @@ impl<P: Platform> Engine<P> {
             Step::Set(on, v) => {
                 let need = match v { Value::Bool(_) => Need::Switch, v if v.as_str().map(on_or_off).unwrap_or_else(|| on_or_off(&v.to_string())).is_some() => Need::Either, _ => Need::Value };
                 let e = self.element(act, on, need)?;
+                self.before_writing(act);
                 self.set(act, &e, v)?;
             }
             Step::Type(s, into) => {
                 let mut at = None;
                 if let Some(r) = into {
                     let t = self.aim(act, r, Need::Value)?;
+                    self.before_writing(act);
                     // These hold no caret: what is typed into them is what they are to be set to.
                     if let Target::El(e) = &t { if matches!(self.role(act, e), "DateField" | "PopUpButton" | "Slider") { return self.set(act, e, &Value::from(s.as_str())); } }
                     self.click(act, &t, false, 1, Mods::default())?;
@@ -647,6 +654,7 @@ impl<P: Platform> Engine<P> {
             Step::Key(keys, times) => for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } },
             Step::Replace { on, find, with, all } => {
                 let e = match self.holder(act, on, find)? { Some(e) => e, None => self.element(act, on, Need::Value)? };
+                self.before_writing(act);
                 let whole = self.p.text(&e);
                 let found: Vec<usize> = whole.match_indices(find.as_str()).map(|(at, _)| whole[..at].chars().count()).collect();
                 if found.is_empty() { return Err(format!("\"{}\" not found in text", clip(find, 60))); }
@@ -867,13 +875,13 @@ impl<P: Platform> Engine<P> {
             "Row" | "Cell" => {
                 let w = self.enter(act)?;
                 if let Some(done) = self.p.rename(&w, &e, &s) { act.notes.push(format!("the file is now \"{}\"", done?)); return Ok(()); }
-                if self.p.set_text(&e, &s) && self.becomes(act, &mut e, 300, |x, e| x.p.text(e) == s) { return Ok(()); }
+                if self.p.set_text(&e, &s) && self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == s) { return Ok(()); }
                 // Selecting everything here would select the whole list, and the text would go to its search.
                 return Err("this item does not take a value: double_click it, or select it and press f2, then type".into());
             }
             _ if is_text(role) => {}
             // Clicking anything else would press it.
-            _ => return if self.p.set_text(&e, &s) && self.becomes(act, &mut e, 300, |x, e| x.p.text(e) == s) { Ok(()) } else {
+            _ => return if self.p.set_text(&e, &s) && self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == s) { Ok(()) } else {
                 let there = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).map(|x| nearby("", &x.entries, Need::Value)).unwrap_or_default();
                 Err(format!("{} cannot be given a value: click it, or name the field you mean. {there}", if role.is_empty() { "this" } else { role }))
             },

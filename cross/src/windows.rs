@@ -558,8 +558,8 @@ impl Windows {
         if !top && matches!(kind, UIA_ScrollBarControlTypeId | UIA_SeparatorControlTypeId | UIA_ThumbControlTypeId | UIA_TitleBarControlTypeId | UIA_ToolTipControlTypeId) { return None; }
         // On a web page things below the fold count too: scrolling to them is automatic.
         if !top && !web && !minimized && s.yes(UIA_IsOffscreenPropertyId) {
-            // WPF says so of what is only scrolled out of view, too.
-            let r = if s.text(UIA_FrameworkIdPropertyId) == "WPF" { unsafe { s.0.CachedBoundingRectangle() }.unwrap_or_default() } else { RECT::default() };
+            // WPF says so of what is only scrolled out of view, too, and Windows Forms of the items of an open menu.
+            let r = if kind == UIA_MenuItemControlTypeId || s.text(UIA_FrameworkIdPropertyId) == "WPF" { unsafe { s.0.CachedBoundingRectangle() }.unwrap_or_default() } else { RECT::default() };
             if r.right <= r.left || r.bottom <= r.top { return None; }
         }
         let role = if top { "Window" } else { role(s, false) };
@@ -657,7 +657,8 @@ impl Windows {
         let rows = n.children.iter().filter(|c| c.role == "Row").count();
         if role == "Table" && rows > 0 { head(&mut n); }
         let mut k = 0;
-        number(&mut n.children, &mut k);
+        // Each table and list counts its own rows.
+        if matches!(role, "Table" | "List") || n.children.iter().any(|c| c.role == "Row" && c.row == 0) { number(&mut n.children, &mut k); }
         if role == "Table" && n.total_rows == 0 { n.total_rows = rows.max(k); }
         if n.role == "Text" && crate::screen::holds_control(&n.children) { n.role = "Group"; n.label.clear(); }
         tidy(&mut n);
@@ -860,6 +861,27 @@ impl Windows {
         Some(unsafe { GetParent(h) }.is_ok_and(|p| post(p, WM_COMMAND, id | (LBN_SELCHANGE as usize) << 16, h.0 as isize).is_ok()))
     }
 
+    /// WPF does not say what is out of view, and moves only few things there. So what scrolls around it is moved until it is in view.
+    fn scroll_around(&self, x: &IUIAutomationElement) -> bool {
+        let place = |x: &IUIAutomationElement| unsafe { x.CurrentBoundingRectangle() }.ok().map(rect).filter(|r| r.w > 0.0 && r.h > 0.0);
+        let mut up = x.clone();
+        for _ in 0..30 {
+            let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return true };
+            up = p;
+            let Some(pattern) = unsafe { up.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) }.ok().filter(|p| unsafe { p.CurrentVerticallyScrollable() }.is_ok_and(|b| b.as_bool())) else { continue };
+            let (Some(at), Some(view)) = (place(x), place(&up)) else { return false };
+            let (middle, top, bottom) = (at.center().y, view.y, view.y + view.h);
+            if middle > top + 4.0 && middle < bottom - 20.0 { continue; }
+            let (Ok(size), Ok(now)) = (unsafe { pattern.CurrentVerticalViewSize() }, unsafe { pattern.CurrentVerticalScrollPercent() }) else { return false };
+            let hidden = view.h * 100.0 / size.max(1.0) - view.h;
+            if hidden <= 0.0 { continue; }
+            let to = (now + (middle - view.center().y) / hidden * 100.0).clamp(0.0, 100.0);
+            if unsafe { pattern.SetScrollPercent(UIA_ScrollPatternNoScroll, to) }.is_err() { return false; }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        true
+    }
+
     /// The parts of a date box, if this is one.
     fn date_parts(&self, el: &El) -> Vec<Part<El>> {
         let parts = |all: &[(&str, u32)]| all.iter().map(|(n, v)| Part { el: el.clone(), name: n.to_string(), text: v.to_string(), range: None }).collect::<Vec<_>>();
@@ -1059,6 +1081,19 @@ impl Platform for Windows {
             // A box is called what the words beside it say.
             fn rename(n: &mut Node<El>, names: &HashMap<String, String>) { if let Some(real) = names.get(&n.label) { n.label = real.clone(); } for c in &mut n.children { rename(c, names); } }
             if !limit.names.is_empty() { rename(&mut n, &limit.names); }
+            // Some controls give several of their parts one id: then their names tell them apart.
+            fn apart(n: &mut Node<El>, seen: &mut HashSet<Rc<[i32]>>) {
+                if n.role != "Cell" && !seen.insert(n.el.id.clone()) {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    n.label.hash(&mut h);
+                    let mut id = n.el.id.to_vec();
+                    id.push(h.finish() as i32);
+                    n.el.id = id.into();
+                    seen.insert(n.el.id.clone());
+                }
+                for c in &mut n.children { apart(c, seen); }
+            }
+            apart(&mut n, &mut HashSet::new());
             Some((n, limit.partial))
         };
         let Some((mut root, mut partial)) = read(self) else { return Ok(bare(true)) };
@@ -1243,6 +1278,7 @@ impl Platform for Windows {
     fn scroll_into_view(&mut self, el: &El) -> bool {
         unsafe {
             let Some(x) = &el.e else { return false };
+            if el.framework() == "WPF" { return self.scroll_around(x); }
             if !x.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()) { return true; }
             if !el.pattern::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId).is_some_and(|p| p.ScrollIntoView().is_ok()) { return false; }
         }
@@ -1284,7 +1320,13 @@ impl Platform for Windows {
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
         if on_page(el) && el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) { return false; }
-        el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() })
+        let done = el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_some_and(|p| unsafe { !p.CurrentIsReadOnly().is_ok_and(|r| r.as_bool()) && p.SetValue(&BSTR::from(text)).is_ok() });
+        // A table of WPF hands a changed row on to its app when it is done with the row, which it is told by pressing it.
+        if done && el.framework() == "WPF" && el.pattern::<IUIAutomationGridItemPattern>(UIA_GridItemPatternId).is_some() {
+            let row = el.e.as_ref().and_then(|x| unsafe { self.step.walk.GetParentElement(x) }.ok()).map(El::of).filter(|r| x_kind(r) == UIA_DataItemControlTypeId);
+            if let Some(p) = row.and_then(|r| r.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId)) { let _ = unsafe { p.Invoke() }; }
+        }
+        done
     }
 
     fn rename(&mut self, w: &Window<El>, el: &El, name: &str) -> Option<Res<String>> {
