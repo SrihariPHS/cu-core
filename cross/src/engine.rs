@@ -638,6 +638,8 @@ impl<P: Platform> Engine<P> {
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
         // What the app has still to draw can push it to another place.
         if self.enter(act).is_ok_and(|w| self.p.caught_up(&w)) { act.stale = true; }
+        // The picture takes a while, in which the thing can move: it comes before the place is looked up, not after.
+        if act.look.is_none() { act.look = self.look(&act.app.clone()); }
         let at = self.point(act, t)?;
         let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
         // Something else was there: a page may have moved in that very moment.
