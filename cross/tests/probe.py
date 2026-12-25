@@ -72,15 +72,22 @@ def click(e, h=None):
 lock = lambda: print("  lock", u.LockSetForegroundWindow(1), end=" ")
 def then2(what, f, i=None): lock(); then(what, f, i); u.LockSetForegroundWindow(2)
 if kind == "wpf":
-    has = lambda n, *t: bool(get(n, *t).CurrentHasKeyboardFocus); win = uia.ElementFromHandle(top)
-    then2("SetFocus on Delta", lambda: (get("Delta", "Edit").SetFocus(), has("Delta", "Edit"), gui()))
-    then2("chars", lambda: chars(top, "abc"), 3); then2("still focus?", lambda: has("Delta", "Edit")); then2("SetFocus on the window", lambda: (win.SetFocus(), has("Delta", "Edit")), 3)
-    then2("Delta value and window", lambda: (get("Delta", "Edit").SetFocus(), pat(get("Delta", "Edit"), "Value").SetValue("zz"), win.SetFocus()), 3)
-    then2("Ember", lambda: (get("Ember", "Document").SetFocus(), chars(top, "rich")), 4); then2("ctrl a over", lambda: 0)
-    then2("Birch space", lambda: (get("Birch", "Button").SetFocus(), key(top, 32)), 1); then2("Amber space", lambda: (get("Amber", "CheckBox").SetFocus(), key(top, 32)), 0); then2("Large space", lambda: (get("Large", "RadioButton").SetFocus(), key(top, 32)), 10)
-    then2("Fjord return", lambda: (get("Fjord", "Edit").SetFocus(), chars(top, "a"), key(top, 13), chars(top, "b")), 5); then2("back, home", lambda: (key(top, 8), key(top, 0x24), chars(top, "c")), 5)
-    then2("date", lambda: (say(get("Grove", "Custom")), pat(get("Grove", "Custom"), "Value").SetValue("2030-02-03"), say(get("Grove", "Custom"))), 6)
-    then2("cell", lambda: pat(get("1", "Custom"), "Value").SetValue("77"), 14); then2("menu", lambda: pat(get("Stone", "MenuItem"), "ExpandCollapse").Expand()); then2("item", lambda: pat(get("100", "MenuItem"), "Invoke").Invoke(), 15)
+    has = lambda n, *t: bool(get(n, *t).CurrentHasKeyboardFocus); win = uia.ElementFromHandle(top); legacy = lambda n, *t: pat(get(n, *t), "LegacyIAccessible")
+    then2("A Select(1) on Delta", lambda: (legacy("Delta", "Edit").Select(1), has("Delta", "Edit"), gui())); then2("A chars", lambda: chars(top, "abc"), 3)
+    then2("B focus to the window", lambda: (give(top), gui(), uia.GetFocusedElement().CurrentName)); then2("B then SetFocus on Delta", lambda: (get("Delta", "Edit").SetFocus(), has("Delta", "Edit"))); then2("B chars", lambda: chars(top, "def"), 3)
+    then2("C focus to the window", lambda: (give(top), gui())); then2("C then Select(1) on Cedar", lambda: (legacy("Cedar", "Edit").Select(1), has("Cedar", "Edit"), gui())); then2("C chars", lambda: chars(top, "ghi"), 2)
+    then2("D window Select(1)", lambda: (pat(win, "LegacyIAccessible").Select(1), has("Cedar", "Edit"), gui())); then2("D Ember", lambda: (legacy("Ember", "Document").Select(1), has("Ember", "Document"))); then2("D chars", lambda: chars(top, "rich"), 4)
+    then2("D Birch space", lambda: (legacy("Birch", "Button").Select(1), key(top, 32)), 1)
+    def attached(f):
+        fg = u.GetWindowThreadProcessId(T.HWND(me), None); return f()
+    then2("E SendMessage WM_SETFOCUS", lambda: (u.SendMessageW(top, 7, 0, 0), gui(), has("Birch", "Button"))); then2("E chars", lambda: (legacy("Fjord", "Edit").Select(1), has("Fjord", "Edit"), chars(top, "xyz")), 5)
+    items = pat(get("Jade", "ComboBox"), "ItemContainer"); names_, last_ = [], None
+    for _ in range(5):
+        try: last_ = items.FindItemByProperty(last_, 0, None)
+        except Exception as x: names_.append(repr(x)[:80]); break
+        if not last_: break
+        names_.append(last_.CurrentName)
+    print("items", names_); then2("choose closed", lambda: pat(items.FindItemByProperty(None, U.UIA_NamePropertyId, "Python"), "SelectionItem").Select(), 9)
 if kind == "winforms":
     h = lambda n, *t: get(n, *t).CurrentNativeWindowHandle
     then2("give focus to Delta", lambda: (give(h("Delta", "Edit")), gui())); then2("next tab", lambda: (u.GetNextDlgTabItem(T.HWND(top), T.HWND(h("Delta", "Edit")), 0), h("Ember", "Document")))
@@ -89,6 +96,7 @@ if kind == "edge":
     doc = get("Fuzz", "Document"); tree(doc, 0, [-200])
     for n in "Cedar", "Ember", "Fjord": e = get(n, "Edit"); print(n, "|", *[repr(e.GetCurrentPropertyValue(getattr(U, "UIA_" + q + "PropertyId"))) for q in "AriaRole AriaProperties LocalizedControlType ItemType ItemStatus FullDescription IsRequiredForForm LegacyIAccessibleRole LegacyIAccessibleState LegacyIAccessibleDescription IsTextChildPatternAvailable IsTextEditPatternAvailable IsScrollItemPatternAvailable".split()])
     then2("value on Ember", lambda: pat(get("Ember", "Edit"), "Value").SetValue("rich"), 4); then2("Ember has", lambda: tree(get("Ember", "Edit"), 1, [0]))
+    then2("Select(1) on Cedar", lambda: (pat(get("Cedar", "Edit"), "LegacyIAccessible").Select(1), bool(get("Cedar", "Edit").CurrentHasKeyboardFocus), gui())); then2("Cedar chars", lambda: chars(top, "XY"), 2); then2("Select(1) on the document", lambda: (pat(doc, "LegacyIAccessible").Select(1), bool(get("Cedar", "Edit").CurrentHasKeyboardFocus)), 2)
     then2("SetFocus on Ember, chars", lambda: (get("Ember", "Edit").SetFocus(), gui(), chars(top, "XY")), 4); then2("SetFocus on the document", lambda: (doc.SetFocus(), bool(get("Ember", "Edit").CurrentHasKeyboardFocus)), 4)
     then2("cell", lambda: (pat(get("Pearl"), "Value"), say(get("Pearl"))))
 print("in the user's window:", json.load(open(os.environ["CU_USER_LOG"]))["name"]); sys.stdout.flush()
