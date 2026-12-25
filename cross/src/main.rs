@@ -8,6 +8,7 @@
 #[cfg(target_os = "linux")] mod space;
 #[cfg(target_os = "linux")] mod x11;
 #[cfg(windows)] mod windows;
+mod dates;
 mod engine;
 mod files;
 mod platform;

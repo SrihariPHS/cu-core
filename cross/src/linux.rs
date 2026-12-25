@@ -58,7 +58,8 @@ pub struct Linux { bus: Bus, x: Option<X>, apps: HashMap<Rc<str>, Rc<App>>, focu
     /// Windows of the app that uses our pointer as its own at the moment.
     adopted: Vec<u32>,
     /// Firefox processes that have been asked for everything once (see `warm`).
-    warm: Vec<Rc<str>> }
+    warm: Vec<Rc<str>>,
+    work: Work }
 
 fn env_address() -> Res<String> {
     if let Ok(a) = std::env::var("DBUS_SESSION_BUS_ADDRESS") { return Ok(a); }
@@ -80,7 +81,7 @@ impl Linux {
         let events = ["object:children-changed", "object:state-changed", "object:text-changed", "object:property-change", "window:"];
         let calls: Vec<Call> = events.iter().map(|e| Call { to: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/registry".into(), interface: "org.a11y.atspi.Registry", member: "RegisterEvent", args: vec![Arg::S(e.to_string())] }).collect();
         bus.batch(&calls, 1000);
-        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), all_selected: None, adopted: vec![], warm: vec![] })
+        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), all_selected: None, adopted: vec![], warm: vec![], work: Work::default() })
     }
 
     fn x(&mut self) -> Res<&mut X> { self.x.as_mut().ok_or_else(|| "keys, mouse and pictures need X11 or XWayland; here use click, set and menu on ids".into()) }
@@ -99,6 +100,9 @@ impl Linux {
     fn parent(&mut self, e: &El) -> Option<El> { self.ask(e.get(ACCESSIBLE, "Parent")).map(|v| El::new(&v)).filter(|e| !e.none()) }
     fn index(&mut self, e: &El) -> i32 { self.ask(e.call(ACCESSIBLE, "GetIndexInParent", vec![])).map_or(-1, |v| v.int() as i32) }
     fn app_of(&self, e: &El) -> Option<Rc<App>> { self.apps.get(&e.bus).cloned() }
+    /// A browser, or an app made of web pages. It takes text only as keys, and tells about its pages a moment late.
+    fn browser(&self, e: &El) -> bool { self.app_of(e).is_some_and(|a| matches!(&*a.toolkit, "Gecko" | "Chromium")) }
+    fn gecko(&self, e: &El) -> bool { self.app_of(e).is_some_and(|a| a.toolkit == "Gecko") }
     fn gtk(&self, e: &El, major: &str) -> bool { self.app_of(e).is_some_and(|a| a.toolkit.eq_ignore_ascii_case("gtk") && a.version.starts_with(major)) }
 
     /// Apps on the accessibility bus. What does not change about an app is asked once.
@@ -139,9 +143,9 @@ fn role(r: &Raw) -> &'static str {
     let text = |r: &Raw| if s.has(state::EDITABLE) { if s.has(state::MULTI_LINE) { "TextArea" } else { "TextField" } } else if r.role == 79 { "TextField" } else { "Text" };
     match r.role {
         43 | 62 if s.has(state::CHECKABLE) && r.role == 62 => "CheckBox",
-        43 | 62 | 26 => "Button", 129 => "MenuButton", 7 => "CheckBox", 130 => "Switch", 44 => "RadioButton", 11 => "PopUpButton",
+        43 | 62 | 26 => "Button", 129 => "MenuButton", 7 => "CheckBox", 130 => "Switch", 44 => "RadioButton", 11 if s.has(state::EDITABLE) => "TextField", 11 => "PopUpButton", 12 => "DateField",
         8 | 35 | 45 | 33 | 59 => "MenuItem", 34 => "MenuBar", 41 => "Menu", 88 => "Link", 37 => "Tab", 38 => "TabGroup", 51 | 15 => "Slider", 52 => "Stepper",
-        40 => "TextField", 79 | 61 | 76 | 77 | 12 => text(r), 60 => "TextArea", 27 | 100 => "Image", 29 | 116 | 1 | 64 | 81 | 115 => "Text", 83 => "Heading", 42 | 103 => "Progress",
+        40 => "TextField", 79 | 61 | 76 | 77 => text(r), 60 => "TextArea", 27 | 100 => "Image", 29 | 116 | 1 | 64 | 81 | 115 => "Text", 83 => "Heading", 42 | 103 => "Progress",
         55 | 65 | 66 => "Table", 31 | 98 => "List", 32 | 91 if s.has(state::SELECTABLE) => "Row", 90 => "Row", 56 | 10 | 47 | 57 | 58 => "Cell",
         82 | 95 => "WebArea", 23 | 16 | 19 | 69 | 2 | 9 | 22 => "Window", 6 | 18 => "Canvas", 101 | 102 => "Group", 73 | 85 if s.has(state::EDITABLE) => "TextArea",
         _ => "Group",
@@ -234,11 +238,13 @@ impl Platform for Linux {
                 if !top && !(raw.states.has(state::SHOWING) || (web && raw.states.has(state::VISIBLE))) { continue; }
                 // Scroll bars, separators, and the button that is part of a drop-down.
                 if matches!(raw.role, 48 | 50) || (raw.role == 62 && !top && read.all[parent].0.role == 11) { continue; }
+                // Of a closed drop-down only the box to write in, if it has one.
+                if !top && read.all[parent].0.role == 11 && !read.all[parent].0.states.has(state::EXPANDED) && !raw.states.has(state::EDITABLE) { continue; }
                 read.busy |= raw.states.has(state::BUSY) && matches!(raw.role, 82 | 95);
                 let i = read.all.len();
                 let grid = TABLES.contains(&raw.role) && raw.faces.iter().any(|f| f == "Table") && !web;
                 // Closed menus and lists, and grids (read by row below), are not walked.
-                if !(grid || (raw.role == 11 || raw.role == 35 && !raw.name.is_empty()) && !raw.states.has(state::EXPANDED) || matches!(raw.role, 8 | 45 | 52)) { next.extend(raw.children.iter().map(|c| (i, c.clone()))); }
+                if !(grid || raw.role == 35 && !raw.name.is_empty() && !raw.states.has(state::EXPANDED) || matches!(raw.role, 8 | 45 | 52)) { next.extend(raw.children.iter().map(|c| (i, c.clone()))); }
                 read.links.push(vec![]);
                 if !top { read.links[parent].push(i); }
                 read.all.push((raw, grid, web));
@@ -248,6 +254,7 @@ impl Platform for Linux {
         if read.all.is_empty() { return Err("the app did not answer".into()); }
         if self.warm(&read) { return self.tree(window, options); }
         let mut nodes = self.details(&read);
+        self.dates(&read, &mut nodes);
         for i in 0..read.all.len() { if read.all[i].1 { let grid = self.grid(&read.all[i].0, options, &mut read.partial); if let (Some(g), Some(n)) = (grid, nodes[i].as_mut()) { n.children = g.children; n.columns = g.columns; n.total_rows = g.total_rows; } } }
         // Children come after their parents, so building from the end finds every child ready.
         for i in (0..read.all.len()).rev() {
@@ -257,6 +264,8 @@ impl Platform for Linux {
                 // A label around a field repeats what the field already says about itself.
                 if n.role == "Text" && crate::screen::holds_control(&n.children) { n.role = "Group"; n.label.clear(); n.value.clear(); }
                 let rows = n.children.iter().filter(|c| c.role == "Row").count();
+                // A drop-down that can also be written in is a box to write in, under the drop-down's name.
+                if n.role == "PopUpButton" { if let Some(k) = n.children.iter().position(|c| c.role == "TextField") { let mut c = n.children.remove(k); if c.label.is_empty() || !n.label.is_empty() { c.label = n.label.clone(); } *n = c; } }
                 if n.role == "Table" && rows > 0 { head(n); }
                 if n.role != "Table" { let mut k = n.row; for c in n.children.iter_mut().filter(|c| c.role == "Row" && c.row == 0) { k += 1; c.row = k; } }
                 else if n.total_rows == 0 { let mut k = 0; number(&mut n.children, &mut k); n.total_rows = rows.max(k); }
@@ -302,7 +311,7 @@ impl Platform for Linux {
         let v = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![])]);
         if self.x.is_some() && (matches!(v[0].int(), 33 | 11 | 129) || States::read(&v[1]).has(42)) { return Ok(false); }
         // Firefox presses with a click at the element's place, which goes wrong while the page is still scrolling to it.
-        if self.app_of(e).is_some_and(|a| a.toolkit == "Gecko") { self.scroll_into_view(e); }
+        if self.gecko(e) { self.scroll_into_view(e); }
         let actions = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null);
         let mut names: Vec<String> = actions.list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
         if names.iter().all(|n| n.is_empty()) {
@@ -335,7 +344,30 @@ impl Platform for Linux {
         if self.gtk(e, "3") || e.grid.is_some() { return false; }
         if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
         if !self.ask(e.call(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.yes()) { return false; }
-        for _ in 0..20 { if self.states(e).has(state::FOCUSED) { return true; } std::thread::sleep(Duration::from_millis(5)); }
+        let begun = Instant::now();
+        loop {
+            if self.states(e).has(state::FOCUSED) { return true; }
+            let t = begun.elapsed();
+            if t > Duration::from_secs(3) || t > Duration::from_millis(150) && !self.at_work(e) { return false; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn leave_box(&mut self, w: &Window<El>, e: &El) -> bool {
+        if !self.browser(e) || !self.states(e).has(state::FOCUSED) { return false; }
+        // The page itself takes the caret, which is nowhere then.
+        let mut page = e.clone();
+        for _ in 0..60 {
+            let Some(up) = self.parent(&page) else { return false };
+            page = up;
+            if self.ask(page.call(ACCESSIBLE, "GetRole", vec![])).is_some_and(|v| matches!(v.int(), 82 | 95)) {
+                if let Some(x) = self.x.as_mut() { let _ = x.focus(w.key as u32); }
+                if !self.ask(page.call(COMPONENT, "GrabFocus", vec![])).is_some_and(|v| v.yes()) { return false; }
+                let begun = Instant::now();
+                while self.states(e).has(state::FOCUSED) && (begun.elapsed() < Duration::from_millis(300) || begun.elapsed() < Duration::from_secs(3) && self.at_work(e)) { std::thread::sleep(Duration::from_millis(5)); }
+                return true;
+            }
+        }
         false
     }
 
@@ -357,7 +389,7 @@ impl Platform for Linux {
     fn scroll_into_view(&mut self, e: &El) -> bool {
         if e.bus.is_empty() { return false; }
         // Browsers know what is in view, and would move the page even when nothing is gained.
-        let web = self.app_of(e).is_some_and(|a| matches!(&*a.toolkit, "Gecko" | "Chromium"));
+        let web = self.browser(e);
         if web && self.states(e).has(state::SHOWING) { return true; }
         let mut was = self.rect(e);
         if !self.ask(e.call(COMPONENT, "ScrollTo", vec![Arg::U(6)])).is_some_and(|v| v.yes()) { return false; }
@@ -376,7 +408,10 @@ impl Platform for Linux {
 
     fn text(&mut self, e: &El) -> String {
         if e.bus.is_empty() { return String::new(); }
-        let t = self.ask(e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)])).map(|v| v.str().replace('\u{fffc}', "")).unwrap_or_default();
+        let said = self.asks(&[e.call(ACCESSIBLE, "GetRole", vec![]), e.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)])]);
+        // A drop-down says what it shows, not everything it has to offer.
+        if said[0].int() == 11 && self.browser(e) && !self.states(e).has(state::EDITABLE) { return self.shown_choice(e); }
+        let t = said[1].str().replace('\u{fffc}', "");
         if !t.is_empty() { return t; }
         // A container: the text of everything in it.
         let (mut out, mut wave) = (vec![], self.children(e));
@@ -396,12 +431,11 @@ impl Platform for Linux {
         if out.is_empty() { self.ask(e.get(ACCESSIBLE, "Name")).map(|v| v.str().into()).unwrap_or_default() } else { out.join("\n") }
     }
 
-    fn set_text(&mut self, e: &El, text: &str) -> bool { !e.bus.is_empty() && self.ask(e.call(EDITABLE, "SetTextContents", vec![Arg::S(text.into())])).is_some_and(|v| v.yes()) }
+    fn set_text(&mut self, e: &El, text: &str) -> bool { !e.bus.is_empty() && !self.browser(e) && self.ask(e.call(EDITABLE, "SetTextContents", vec![Arg::S(text.into())])).is_some_and(|v| v.yes()) }
 
     fn insert_text(&mut self, w: &Window<El>, text: &str) -> bool {
         let all_selected = self.all_selected.take() == Some(w.key);
         let Some(app) = self.app_of(&w.el) else { return false };
-        // Web pages listen for real key presses.
         if !app.toolkit.eq_ignore_ascii_case("gtk") && !app.toolkit.eq_ignore_ascii_case("qt") { return false; }
         let known = self.focus.get(&app.pid).cloned();
         let mut s = known.as_ref().map(|e| self.states(e)).unwrap_or_default();
@@ -425,6 +459,13 @@ impl Platform for Linux {
 
     fn replace(&mut self, e: &El, start: usize, len: usize, text: &str) -> bool {
         let (a, b) = (start as i32, (start + len) as i32);
+        if self.browser(e) {
+            // Choose the words and type over them. An empty text cannot be typed, and a key that deletes does it.
+            let pid = self.app_of(e).map_or(0, |a| a.pid);
+            let Some(w) = self.windows(&AppInfo { name: String::new(), id: String::new(), pid, front: false }).ok().and_then(|all| all.into_iter().find(|w| w.el.bus == e.bus && !w.popup)) else { return false };
+            if !self.focus(&w, e) || !self.select_text(e, start, len) || self.begin_input(&w).is_err() { return false; }
+            return if text.is_empty() { self.key(&w, "delete", Mods::default()) } else { self.type_text(&w, text) }.is_ok();
+        }
         if !self.ask(e.call(EDITABLE, "DeleteText", vec![Arg::I(a), Arg::I(b)])).is_some_and(|v| v.yes()) { return false; }
         let n = if self.gtk(e, "") { text.len() } else { text.chars().count() };
         text.is_empty() || self.ask(e.call(EDITABLE, "InsertText", vec![Arg::I(a), Arg::S(text.into()), Arg::I(n as i32)])).is_some()
@@ -435,7 +476,7 @@ impl Platform for Linux {
         self.all_selected = None;
         // The first call changes a selection there already is, the second makes one.
         let _ = self.ask(e.call(TEXT, "SetSelection", vec![Arg::I(0), Arg::I(a), Arg::I(b)]));
-        let there = |x: &mut Self| x.ask(e.call(TEXT, "GetSelection", vec![Arg::I(0)])).is_some_and(|v| (v.at(0).int(), v.at(1).int()) == (a as i64, b as i64));
+        let there = |x: &mut Self| (0..if x.browser(e) { 20 } else { 1 }).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(10)); } x.ask(e.call(TEXT, "GetSelection", vec![Arg::I(0)])).is_some_and(|v| (v.at(0).int(), v.at(1).int()) == (a as i64, b as i64)) });
         if there(self) { return true; }
         let _ = self.ask(e.call(TEXT, "AddSelection", vec![Arg::I(a), Arg::I(b)]));
         there(self)
@@ -445,10 +486,41 @@ impl Platform for Linux {
 
     fn number(&mut self, e: &El) -> Option<(f64, f64, f64)> {
         let v = self.asks(&[e.get(VALUE, "CurrentValue"), e.get(VALUE, "MinimumValue"), e.get(VALUE, "MaximumValue")]);
-        Some((v[0].num()?, v[1].num()?, v[2].num()?)).filter(|v| v.2 > v.1)
+        // Without a lowest or highest it can go anywhere; Firefox then says nothing, or 0 for both.
+        let (now, lo, hi) = (v[0].num()?, v[1].num(), v[2].num());
+        Some(match (lo, hi) { (Some(lo), Some(hi)) if hi > lo => (now, lo, hi), (None, Some(hi)) if hi > 0.0 => (now, f64::MIN, hi), _ => (now, lo.filter(|_| hi.is_none()).unwrap_or(f64::MIN), f64::MAX) })
     }
 
-    fn set_number(&mut self, e: &El, n: f64) -> bool { self.bus.call(e.call(PROPERTIES, "Set", vec![Arg::S(VALUE.into()), Arg::S("CurrentValue".into()), Arg::Var(Box::new(Arg::D(n)))]), MS).is_ok() }
+    fn set_number(&mut self, e: &El, n: f64) -> bool {
+        // Firefox writes the number in a box and tells the page nothing about it. Its sliders do tell.
+        if self.gecko(e) && self.ask(e.call(ACCESSIBLE, "GetRole", vec![])).is_some_and(|v| v.int() == 52) { return false; }
+        self.bus.call(e.call(PROPERTIES, "Set", vec![Arg::S(VALUE.into()), Arg::S("CurrentValue".into()), Arg::Var(Box::new(Arg::D(n)))]), MS).is_ok()
+    }
+
+    fn offers(&mut self, e: &El) -> Vec<String> { if self.browser(e) || self.gtk(e, "3") { self.options(e).into_iter().map(|o| o.1).filter(|n| !n.is_empty()).collect() } else { vec![] } }
+
+    fn date(&mut self, e: &El) -> Vec<Part<El>> {
+        let (mut out, mut wave) = (vec![], vec![e.clone()]);
+        for _ in 0..4 {
+            // In order: a part takes the place of its parent in the line.
+            let mut next = vec![];
+            for r in self.look(&wave) {
+                if r.role == 52 || r.role == 79 && r.el != *e { next.push((true, r.el.clone(), r.name.clone())); } else if r.role != 43 { next.extend(r.children.iter().map(|c| (false, c.clone(), String::new()))); }
+            }
+            if next.is_empty() { break; }
+            if next.iter().all(|n| n.0) || next.iter().any(|n| n.0) {
+                let parts: Vec<_> = next.into_iter().map(|n| n.1).collect();
+                for r in self.look(&parts).into_iter().filter(|r| matches!(r.role, 52 | 79)) {
+                    let said = self.asks(&[r.el.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)]), r.el.get(VALUE, "MinimumValue"), r.el.get(VALUE, "MaximumValue")]);
+                    let range = said[1].num().zip(said[2].num()).filter(|(lo, hi)| hi > lo);
+                    out.push(Part { el: r.el.clone(), name: r.name.clone(), text: said[0].str().trim().to_string(), range });
+                }
+                break;
+            }
+            wave = next.into_iter().map(|n| n.1).collect();
+        }
+        out
+    }
 
     fn choose(&mut self, w: &Window<El>, e: &El, option: &str) -> Res<()> {
         let q = option.to_lowercase();
@@ -456,17 +528,12 @@ impl Platform for Linux {
         let pick = |all: &[(El, String)]| all.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| all.iter().position(|(_, n)| n.to_lowercase().contains(&q)));
         let mut all = self.options(e);
         let was = self.shown_choice(e);
+        if self.browser(e) && pick(&all).is_some() { return self.choose_on_page(w, e, &all, pick(&all).unwrap(), &was); }
         // Some lists can be set without opening them.
         if let Some(i) = pick(&all) {
             if self.ask(e.call(SELECTION, "SelectChild", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes()) {
                 for _ in 0..20 { if self.shown_choice(e).to_lowercase() == all[i].1.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
             }
-        }
-        // On a web page a closed list follows the keyboard, and one drawn by the browser says nothing true about places.
-        if let (Some(i), true) = (pick(&all), self.app_of(e).is_some_and(|a| matches!(&*a.toolkit, "Gecko" | "Chromium")) && self.focus(w, e)) {
-            let name = all[i].1.clone();
-            self.begin_input(w)?; self.type_text(w, &name)?;
-            for _ in 0..30 { if self.shown_choice(e).to_lowercase() == name.to_lowercase() { return Ok(()); } std::thread::sleep(Duration::from_millis(10)); }
         }
         if !self.press(e)? { let at = self.rect(e).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
         let (mut end, mut missed) = (Instant::now() + Duration::from_millis(1500), false);
@@ -580,21 +647,30 @@ impl Platform for Linux {
         chromium_based(&exe.to_string_lossy()).then(|| format!("{} keeps its elements to itself unless it was started with {SHOW_PAGES} (open does that when it is not running yet)", app.name))
     }
 
-    /// Changes are announced over the same bus the answers come over, so silence there means the app is done.
+    /// Changes are announced over the same bus the answers come over, so silence there means the app is done, unless it is still at
+    /// work: a page that is frozen by its own script is silent as well, and has not even seen what it was sent.
     fn quiet(&mut self, app: &AppInfo, ms: u64) {
         let was = self.watching;
         self.watch(true);
         self.catch_up();
-        let names: Vec<Rc<str>> = self.apps.values().filter(|a| a.pid == app.pid).map(|a| a.bus.clone()).collect();
+        let name = self.apps.values().find(|a| a.pid == app.pid).map(|a| a.bus.clone()).unwrap_or_else(|| "".into());
         let start = Instant::now();
-        let Some(name) = names.first() else { std::thread::sleep(Duration::from_millis(ms.min(80))); return };
-        let mut last = start;
-        while last.elapsed() < Duration::from_millis(25) && start.elapsed() < Duration::from_millis(ms) {
-            self.bus.listen(Duration::from_millis(25), name);
-            if let Some(t) = self.bus.heard.get(&**name).filter(|t| **t > last) { last = *t; }
+        let (mut last, mut worked) = (start, None::<Instant>);
+        let most = Duration::from_millis(ms);
+        let patience = most + if self.work.never_rests(app.pid) { Duration::ZERO } else { Duration::from_millis(3000) };
+        self.work.look(app.pid);
+        loop {
+            self.bus.listen(Duration::from_millis(25), &name);
+            if let Some(t) = self.bus.heard.get(&*name).filter(|t| **t > last) { last = *t; }
+            if self.work.since() >= Duration::from_millis(20) && self.work.look(app.pid) { worked = Some(Instant::now()); }
+            let (now, still) = (start.elapsed(), Duration::from_millis(24));
+            let hard = worked.is_some_and(|t| t.elapsed() < still);
+            if hard && now >= patience { self.work.tireless(app.pid); break; }
+            if !hard && (last.elapsed() >= still || now >= most) { break; }
         }
         if !was { self.watch(false); }
     }
+    fn busy(&mut self, app: &AppInfo) -> bool { !self.work.never_rests(app.pid) && self.work.now(app.pid) }
 
     /// Works between separate agent processes.
     fn enter(&mut self, app: &AppInfo, ms: u64) -> bool {
@@ -608,6 +684,40 @@ impl Platform for Linux {
     fn leave(&mut self) {
         if let Some(x) = self.x.as_mut() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
         self.turn = None; self.guard.ease(); self.watch(false); }
+}
+
+/// How hard an app works, from the time its processes spent running, or waiting to run on a computer that is loaded. Only the
+/// main thread of each counts, which is where windows and pages live.
+#[derive(Default)]
+struct Work { of: u32, all: Vec<u32>, found: Option<Instant>, was: Vec<(u32, u64)>, at: Option<Instant>, tireless: HashMap<u32, Instant> }
+impl Work {
+    fn since(&self) -> Duration { self.at.map_or(Duration::MAX, |t| t.elapsed()) }
+    /// Has any of them been at it for most of the time since the last look?
+    fn look(&mut self, pid: u32) -> bool {
+        if self.of != pid || self.found.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            // The processes below it: a browser has one for every page.
+            let mut all = vec![pid];
+            let mut i = 0;
+            while i < all.len() && all.len() < 200 {
+                for t in std::fs::read_dir(format!("/proc/{}/task", all[i])).into_iter().flatten().flatten() {
+                    if let Ok(kids) = std::fs::read_to_string(t.path().join("children")) { all.extend(kids.split_whitespace().filter_map(|k| k.parse::<u32>().ok())); }
+                }
+                i += 1;
+            }
+            if self.of != pid { self.was.clear(); self.at = None; }
+            (self.of, self.all, self.found) = (pid, all, Some(Instant::now()));
+        }
+        let gone = self.since();
+        let spent = |p: &u32| { let s = std::fs::read_to_string(format!("/proc/{p}/schedstat")).ok()?; let mut n = s.split_whitespace().filter_map(|n| n.parse::<u64>().ok()); Some((*p, n.next()? + n.next()?)) };
+        let now: Vec<(u32, u64)> = self.all.iter().filter_map(spent).collect();
+        let hard = now.iter().any(|(p, t)| self.was.iter().find(|w| w.0 == *p).is_some_and(|w| t.saturating_sub(w.1) as u128 * 2 > gone.as_nanos()));
+        (self.was, self.at) = (now, Some(Instant::now()));
+        hard
+    }
+    fn now(&mut self, pid: u32) -> bool { self.look(pid); std::thread::sleep(Duration::from_millis(24)); self.look(pid) }
+    /// A game or a page full of moving things never rests: waiting for that is no use, so for a while nobody does.
+    fn tireless(&mut self, pid: u32) { self.tireless.insert(pid, Instant::now()); }
+    fn never_rests(&self, pid: u32) -> bool { self.tireless.get(&pid).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) }
 }
 
 /// Spaces are separate: what one of them does with its front is nothing to the others.
@@ -631,6 +741,79 @@ struct Reading { all: Vec<(Raw, bool, bool)>, links: Vec<Vec<usize>>, busy: bool
 impl Reading { fn web(&self, i: usize) -> bool { self.all[i].2 || matches!(self.all[i].0.role, 82 | 95) } }
 
 impl Linux {
+    fn at_work(&mut self, e: &El) -> bool { let pid = self.app_of(e).map_or(0, |a| a.pid); !self.work.never_rests(pid) && self.work.now(pid) }
+
+    /// Choose from a list on a page without unfolding it over the user's windows, where that can be done with one change: a page
+    /// takes every option that is passed on the way for a choice.
+    fn choose_on_page(&mut self, w: &Window<El>, e: &El, all: &[(El, String)], i: usize, was: &str) -> Res<()> {
+        let low = |s: &str| s.trim().to_lowercase();
+        let want = low(&all[i].1);
+        if low(was) == want { return Ok(()); }
+        let shown = |x: &mut Linux, ms: u64| {
+            let begun = Instant::now();
+            loop {
+                if low(&x.shown_choice(e)) == want || !x.alive(e) { return true; }
+                if begun.elapsed() > Duration::from_millis(ms) && (begun.elapsed() > Duration::from_secs(4) || !x.at_work(e)) { return false; }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // Chromium's options can be pressed as they are. Firefox marks them and tells nobody.
+        if !self.gecko(e) && self.press(&all[i].0)? && shown(self, 500) { return Ok(()); }
+        if !self.focus(w, e) { return Err("this list does not take the keyboard: click it, then click the option".into()); }
+        self.begin_input(w)?;
+        // A letter goes to the next option that begins with it.
+        let from = all.iter().position(|o| low(&o.1) == low(was));
+        let first = want.chars().next().filter(|c| c.is_ascii_alphanumeric());
+        if let (Some(from), Some(c)) = (from, first) {
+            if (1..=all.len()).map(|k| (from + k) % all.len()).find(|k| low(&all[*k].1).starts_with(c)) == Some(i) {
+                self.type_text(w, &c.to_string())?;
+                if shown(self, 500) { return Ok(()); }
+            }
+        }
+        // Else unfold it, go there, and take it: that is one change too.
+        self.key(w, "down", Mods { alt: true, ..Mods::default() })?;
+        let app = AppInfo { name: String::new(), id: String::new(), pid: self.app_of(e).map_or(0, |a| a.pid), front: false };
+        let mut at = from.unwrap_or(0);
+        for turn in 0..6 {
+            self.quiet(&app, 200);
+            if turn > 0 {
+                // Which one is it on? The list that is unfolded says so, or the one it belongs to.
+                let mut open: Vec<(El, String)> = self.options(e);
+                for p in self.windows(&app)?.iter().filter(|w| w.popup) { open.extend(self.options(&p.el)); }
+                let els: Vec<El> = open.iter().map(|o| o.0.clone()).collect();
+                let on = self.look(&els).into_iter().find(|r| r.states.has(state::FOCUSED)).or_else(|| self.look(&els).into_iter().find(|r| r.states.has(state::SELECTED)));
+                if let Some(k) = on.and_then(|r| all.iter().position(|o| low(&o.1) == low(&r.name))) { at = k; }
+                if at == i { self.key(w, "return", Mods::default())?; if shown(self, 700) { return Ok(()); } break; }
+            }
+            for _ in 0..i.abs_diff(at) { self.key(w, if i > at { "down" } else { "up" }, Mods::default())?; }
+        }
+        self.key(w, "escape", Mods::default())?;
+        Err(format!("it still shows \"{}\"", self.shown_choice(e)))
+    }
+
+    /// Boxes for a date or time: their parts are read as one value.
+    fn dates(&mut self, read: &Reading, nodes: &mut [Option<Node<El>>]) {
+        for i in 0..read.all.len() {
+            let r = &read.all[i].0;
+            let mut is = r.role == 12;
+            // Firefox calls a time box a panel. What it was in the page tells it from three number boxes that stand together.
+            if !is && read.all[i].2 && matches!(r.role, 39 | 85 | 99) && read.links[i].iter().filter(|c| read.all[**c].0.role == 52).count() > 1 {
+                let v = self.ask(r.el.call(ACCESSIBLE, "GetAttributes", vec![])).unwrap_or(V::Null);
+                is = v.list().iter().any(|a| a.at(0).str() == "text-input-type" && matches!(a.at(1).str(), "time" | "date" | "datetime-local" | "month"));
+            }
+            if !is { continue; }
+            let parts = self.date(&r.el);
+            let Some(n) = nodes[i].as_mut() else { continue };
+            if parts.is_empty() { n.role = "TextField"; continue; }
+            n.role = "DateField";
+            n.value = crate::dates::said(&parts);
+            n.focused |= read.all.iter().any(|x| x.0.states.has(state::FOCUSED) && parts.iter().any(|p| p.el == x.0.el));
+            // The button beside them is of use; the parts and what stands between them are not.
+            let mut below = read.links[i].clone();
+            while let Some(k) = below.pop() { below.extend(&read.links[k]); if read.all[k].0.role != 43 { if let Some(n) = nodes[k].as_mut() { n.role = "Group"; n.label.clear(); n.value.clear(); n.focused = false; } } }
+        }
+    }
+
     /// Firefox collects places, texts and actions of a page only once somebody asks for them, and answers "none" until
     /// then. Ask for each kind once and wait. True if the page has to be read again.
     fn warm(&mut self, read: &Reading) -> bool {
@@ -651,13 +834,15 @@ impl Linux {
         let mut calls = vec![];
         let mut plan = vec![];
         let gecko = self.app_of(&read.all[0].0.el).is_some_and(|a| a.toolkit == "Gecko");
-        for (r, ..) in &read.all {
+        for (r, _, web) in &read.all {
             let kind = role(r);
             let from = calls.len();
             let has = |f: &str| r.faces.iter().any(|x| x == f);
             let field = matches!(kind, "TextField" | "TextArea");
             let named = matches!(kind, "Text" | "Heading" | "Cell" | "Row") || matches!(r.role, 73 | 85 | 32 | 20 | 39);
-            let text = has("Text") && (field || named && (r.name.is_empty() || kind == "Text"));
+            let text = has("Text") && (field || named && (r.name.is_empty() || kind == "Text")
+                // A number box on a page can be empty, which counts as 0; what is written in it says so.
+                || kind == "Stepper" && *web && has("Value"));
             // Firefox answers nothing when asked for more than there is.
             if text { calls.push(r.el.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(if gecko { -1 } else { 2000 })])); }
             let number = has("Value") && matches!(kind, "Slider" | "Stepper" | "Progress");
@@ -684,13 +869,15 @@ impl Linux {
             if text {
                 let t = said[at].str().replace('\u{fffc}', "");
                 at += 1;
-                if matches!(kind, "TextField" | "TextArea") { n.value = if r.role == 40 { "•".repeat(t.chars().count()) } else { t } }
+                if kind == "Stepper" { n.value = t.trim().into(); }
+                else if matches!(kind, "TextField" | "TextArea") { n.value = if r.role == 40 { "•".repeat(t.chars().count()) } else { t } }
                 else if n.label.is_empty() && !t.trim().is_empty() { n.label = t.trim().into(); if n.role == "Group" { n.role = "Text"; } }
             }
             if number {
                 let v: Vec<Option<f64>> = said[at..at + 3].iter().map(V::num).collect();
                 at += 3;
-                if let (Some(v), Some(lo), Some(hi)) = (v[0], v[1], v[2]) { n.value = format!("{}", (v * 1000.0).round() / 1000.0); if kind != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); } }
+                if let (Some(v), false) = (v[0], text) { n.value = format!("{}", (v * 1000.0).round() / 1000.0); }
+                if let (Some(lo), Some(hi)) = (v[1], v[2]) { if kind != "Progress" && hi > lo && hi < 1e9 { n.range = Some((lo, hi)); } }
             }
             if unnamed {
                 let (relations, about, attributes) = (&said[at], said[at + 1].str(), &said[at + 2]);
@@ -709,7 +896,7 @@ impl Linux {
             if let (false, Some(n)) = (name.is_empty(), nodes[*i].as_mut()) { n.label = name.trim_end_matches(':').into(); }
         }
         for i in 0..read.all.len() {
-            if matches!(read.all[i].0.role, 11) { let v = self.shown_choice(&read.all[i].0.el); if let Some(n) = nodes[i].as_mut() { if n.label == v { n.label.clear(); } n.value = v; } }
+            if read.all[i].0.role == 11 && nodes[i].as_ref().is_some_and(|n| n.role == "PopUpButton") { let v = self.shown_choice(&read.all[i].0.el); if let Some(n) = nodes[i].as_mut() { if n.label == v { n.label.clear(); } n.value = v; } }
         }
         nodes
     }

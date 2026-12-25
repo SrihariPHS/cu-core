@@ -5,9 +5,11 @@
 // Draws the controls it is told to, in the mood it is told to, and reports what it was really told by events. state[id] is what the
 // "app" knows; the boxes on the screen are only its picture.
 let spec,state={},n=0,open={},focusAt=null;const $=q=>document.querySelector(q),el=(t,a={},...k)=>{const e=document.createElement(t);for(const x in a)if(x.startsWith('on'))e.addEventListener(x.slice(2),a[x]);else if(a[x]===true)e.setAttribute(x,'');else if(a[x]!=null&&a[x]!==false)e.setAttribute(x,a[x]);e.append(...k);return e};
-const send=()=>fetch('/log',{method:'POST',body:JSON.stringify({n:++n,seed:spec.seed,state})});
-const wait=()=>spec.mood==='slow'?120+Math.random()*500:0;
-function commit(c,v,redraw=true){const go=()=>{state[c.id]=typeof v==='function'?v(state[c.id]):v;send();if(redraw&&spec.mood==='redraw')draw();else if(c.kind!=='text'&&c.kind!=='area')paint(c)};const w=wait();w?setTimeout(go,w):go()}
+const send=()=>fetch('/log',{method:'POST',body:JSON.stringify({n:++n,seed:spec.seed,state,open})});
+// Slow, but in order: a page that lets an old answer overtake a new one is wrong by itself.
+const last={},wait=c=>{if(spec.mood!=='slow')return 0;const t=performance.now();last[c.id]=Math.max(t+120+Math.random()*500,(last[c.id]||0)+3);return last[c.id]-t};
+function commit(c,v,redraw=true){const go=()=>{state[c.id]=typeof v==='function'?v(state[c.id]):v;send();if(!redraw)return; // nobody can write in a box that is made anew under every letter
+  if(spec.mood==='redraw')draw();else if(c.kind!=='text'&&c.kind!=='area')paint(c)};const w=wait(c);w?setTimeout(go,w):go()}
 function named(c,input){ // the ways pages say what a box is called
   if(c.style===0)return el('label',{},c.name+' ',input);
   if(c.style===1){input.id='i'+c.id;return el('span',{},el('label',{for:'i'+c.id},c.name),' ',input)}
@@ -24,12 +26,12 @@ const make={
  radio:c=>el('fieldset',{},el('legend',{},c.name),...c.options.map(o=>{const i=el('input',{type:'radio',name:'r'+c.id,onchange:()=>commit(c,o)});i.checked=state[c.id]===o;return el('label',{},i,' '+o+' ')})),
  toggle:c=>el('div',{class:'sw',role:'switch',tabindex:0,'aria-checked':String(state[c.id]),'aria-label':c.name,onclick:()=>commit(c,v=>!v)},c.name),
  count:c=>el('button',{onclick:()=>commit(c,v=>v+1)},c.name),
- rich:c=>{const d=el('div',{contenteditable:'true',role:'textbox','aria-label':c.name,style:'border:1px solid #999;min-height:22px',oninput:e=>commit(c,e.target.textContent,false)});d.textContent=state[c.id];return d},
+ rich:c=>{const d=el('div',{contenteditable:'true',role:'textbox','aria-label':c.name,style:'border:1px solid #999;min-height:22px',oninput:e=>commit(c,e.target.textContent.replace(/\u00a0/g,' '),false)});d.textContent=state[c.id];return d},
  list:c=>el('ul',{role:'listbox','aria-label':c.name},...c.options.map(o=>el('li',{role:'option',tabindex:-1,'aria-selected':String(state[c.id]===o),onclick:()=>commit(c,o)},o))),
  tabs:c=>el('div',{role:'tablist','aria-label':c.name},...c.options.map(o=>el('button',{role:'tab','aria-selected':String(state[c.id]===o),onclick:()=>commit(c,o)},o))),
  cells:c=>el('table',{border:1},el('tr',{},el('th'),...c.cols.map(x=>el('th',{},x))),...c.rows.map(r=>el('tr',{},el('th',{},r),...c.cols.map(k=>{const i=el('input',{size:6,onchange:e=>commit(c,v=>({...v,[r+', '+k]:e.target.value}))});i.value=state[c.id][r+', '+k];return el('td',{},i)})))),
  fold:c=>el('div',{},el('button',{'aria-expanded':String(state[c.id]),onclick:()=>commit(c,v=>!v)},c.name),state[c.id]?el('p',{},'What is inside '+c.name):''),
- late:c=>{const box=el('div',{},el('button',{onclick:()=>setTimeout(()=>{open[c.id]=true;paint(c)},c.after)},'Add '+c.name));if(open[c.id]){const i=el('input',{'aria-label':c.name,oninput:e=>commit(c,e.target.value,false)});i.value=state[c.id];box.append(i)}return box},
+ late:c=>{const box=el('div',{},el('button',{onclick:()=>setTimeout(()=>{open[c.id]=true;paint(c);send()},c.after)},'Add '+c.name));if(open[c.id]){const i=el('input',{'aria-label':c.name,oninput:e=>commit(c,e.target.value,false)});i.value=state[c.id];box.append(i)}return box},
  ask:c=>{const box=el('div',{},el('button',{onclick:()=>setTimeout(()=>{open[c.id]=true;paint(c)},c.after)},'Remove '+c.name));if(open[c.id]){const end=v=>{open[c.id]=false;commit(c,x=>x+v)};box.append(el('div',{role:'dialog','aria-label':'Remove '+c.name+'?'},el('p',{},'Really remove '+c.name+'?'),el('button',{onclick:()=>end(1)},'Yes, remove it'),' ',el('button',{onclick:()=>end(0)},'Keep it')))}return box},
  menu:c=>{const box=el('div',{},el('button',{'aria-haspopup':'menu','aria-expanded':String(!!open[c.id]),onclick:()=>{open[c.id]=!open[c.id];paint(c)}},c.name));if(open[c.id])box.append(el('div',{role:'menu','aria-label':c.name},...c.options.map(o=>el('div',{role:'menuitem',tabindex:-1,onclick:()=>{open[c.id]=false;commit(c,o)}},o))));return box}};
 function paint(c){const d=$('#c'+c.id);if(!d)return;const f=document.activeElement&&d.contains(document.activeElement);d.replaceChildren(make[c.kind](c),...(['count','menu','ask'].includes(c.kind)?[el('small',{},' '+JSON.stringify(state[c.id]))]:[]));if(f)d.querySelector('input,textarea,select,button,[tabindex]')?.focus()}
