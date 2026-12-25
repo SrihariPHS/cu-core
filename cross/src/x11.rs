@@ -323,6 +323,7 @@ impl X {
         if !self.remove() { self.rounds = 3; self.ask_all(); return false; }
         self.old.is_empty()
     }
+
     fn park(&mut self) {
         let (Some(rest), Ok(spot)) = (self.resting(), self.c.generate_id()) else { return };
         // At the edge, but in no corner: those may do something for the user.
@@ -380,6 +381,8 @@ impl X {
         let _ = self.c.ungrab_server();
         // Only now: they would fall on whatever is under it.
         let _ = self.c.destroy_window(self.spot);
+        // No more answers are awaited, and nobody reads along from here on.
+        let _ = self.c.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT));
         let _ = self.c.sync();
         self.going.clear();
         true
@@ -691,7 +694,8 @@ pub fn tidy_after(pid: u32) {
     if let Ok(mut x) = X::connect() {
         x.tidy_up(|p| p == pid);
         let end = std::time::Instant::now() + Duration::from_secs(600);
-        while !x.part(&mut None) && std::time::Instant::now() < end && x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) {
+        while !x.part(&mut None) {
+            if std::time::Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { return; }
             std::thread::sleep(Duration::from_millis(5));
             x.user_acted();
         }
