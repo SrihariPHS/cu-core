@@ -125,7 +125,7 @@ for seed in range(o.seed, o.seed + o.pages):
         t, err, ms = a.act(app, *steps, **({"foreground": True} if o.front else {})); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
         if o.user and not (mac and o.front):
             back = not o.front or until(lambda: any(o.user.lower() in l.lower() and l.endswith(" front") for l in a.tool("apps")[0].splitlines()), 1); now_front = person()
-            if not back or now_front[1] != front[1] or now_front[0] - front[0] > o.front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}{'' if back else ', and it is not in front again'}"))
+            if not back or now_front[1] != front[1] or now_front[0] - front[0] > o.front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}{'' if back else ', and it is not in front again'} {' '.join(l for l in t.splitlines() if l.startswith('note'))}"))
             front = now_front
         if err:
             m = re.search(r"step (\d+)", t); at = int(m[1]) - 1 if m else 0; c, way = whose[min(at, len(whose) - 1)]; done["refused"] += 1; done["steps"] += at

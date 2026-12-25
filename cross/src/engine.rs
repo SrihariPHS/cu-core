@@ -857,6 +857,8 @@ impl<P: Platform> Engine<P> {
                 // What is typed next belongs in this text, and only a box that has the caret can be left, which is when many apps take note.
                 let w = self.enter(act)?;
                 if !self.p.focus(&w, &e) && is_text(self.role(act, &e)) { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
+                let now = self.p.text(&e);
+                if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
                 self.filled = Some((e, true));
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
