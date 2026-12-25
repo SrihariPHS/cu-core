@@ -35,14 +35,14 @@ abstract class Host {
         Redraw(); Send();
     }
     protected void Redraw() { drawing = true; try { Draw(); } finally { drawing = false; } }
-    void Send() { var s = json.Serialize(new Dictionary<string, object> { { "n", ++n }, { "seed", seed }, { "state", state.ToDictionary(k => k.Key.ToString(), k => k.Value) } }); lock (post) post.Enqueue(s); }
+    void Send() { var s = json.Serialize(new Dictionary<string, object> { { "n", ++n }, { "seed", seed }, { "state", state.ToDictionary(k => k.Key.ToString(), k => k.Value) }, { "open", open.ToDictionary(k => k.ToString(), k => true) } }); lock (post) post.Enqueue(s); }
     /* The app hears of it now, or in a while; `all`: this kind of control is drawn anew by a page that does so. */
     protected void Commit(Control c, Func<object, object> v, bool all = true, bool part = false) {
         if (drawing) return; int page = seed;
         Action go = () => { if (page != seed) return; state[c.id] = v(state[c.id]); Send(); if (all && mood == "redraw") Later(0, () => { if (page == seed) Redraw(); }); else if (part) Later(0, () => { if (page == seed) Redraw(); }); };
         if (mood == "slow") Later(120 + dice.Next(500), go); else go();
     }
-    protected void Open(Control c, int ms, bool yes = true) { int page = seed; Later(ms, () => { if (page == seed) { if (yes) open.Add(c.id); else open.Remove(c.id); Redraw(); } }); }
+    protected void Open(Control c, int ms, bool yes = true) { int page = seed; Later(ms, () => { if (page == seed) { if (yes) open.Add(c.id); else open.Remove(c.id); Redraw(); Send(); } }); }
     protected static string Plain(string s) { return (s ?? "").Replace("\r\n", "\n").Replace("\r", "\n"); }
     protected static string Number(double d) { return d.ToString(CultureInfo.InvariantCulture); }
     protected string Text(Control c) { return Convert.ToString(state[c.id], CultureInfo.InvariantCulture); }
