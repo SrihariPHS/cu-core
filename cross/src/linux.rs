@@ -158,6 +158,8 @@ impl Linux {
     fn accessible(&mut self) -> Vec<Rc<App>> {
         let root = El { bus: "org.a11y.atspi.Registry".into(), path: ROOT.into(), grid: None };
         let found = self.children(&root);
+        // One that was asked while it was still starting did not know its own name yet: ask again.
+        self.apps.retain(|_, a| !a.name.is_empty() && !a.toolkit.is_empty());
         let new: Vec<El> = found.iter().filter(|e| !self.apps.contains_key(&e.bus)).cloned().collect();
         let mut calls = vec![];
         for e in &new {
