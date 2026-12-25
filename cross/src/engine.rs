@@ -912,7 +912,13 @@ impl<P: Platform> Engine<P> {
         // Picked is not taken: a list can mark the option and leave the control, and the page behind it, as they were.
         let want = s.to_lowercase();
         let exact = self.p.offers(e).iter().any(|n| n.trim().to_lowercase() == want);
-        self.p.choose(&w, e, s)?;
+        if let Err(why) = self.p.choose(&w, e, s) {
+            // The page may have been drawing it anew. Only what took its place gets a second try.
+            self.p.quiet(&act.app, 300);
+            let n = self.now(act, e).filter(|n| n != e).ok_or(why)?;
+            *e = n;
+            self.p.choose(&w, e, s)?;
+        }
         let mut now = old.clone();
         let shows = |t: &str| { let t = t.trim().to_lowercase(); t == want || !exact && t.contains(&want) };
         if old.is_empty() || self.becomes(act, e, 1500, |x, e| { now = x.p.text(e); now.is_empty() || shows(&now) }) { return Ok(()); }

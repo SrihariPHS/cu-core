@@ -1,29 +1,49 @@
-# HUNTING VERSION, to be put back whole before merging.
+# Linux and Windows are built and driven on real desktops here. macOS is not: its runners cannot be given the
+# Accessibility and Screen Recording switches, so those tests run on a Mac (see README).
 name: test
-on: { push: { paths: [cross/**, tests/web/**, tests/fuzz*, tests/fuzz/**, .github/workflows/test.yml] }, workflow_dispatch: {} }
+on: { push: { paths: [cross/**, tests/web/**, tests/fuzz*, tests/fuzz/**, .github/workflows/test.yml] }, pull_request: {}, workflow_dispatch: {} }
 permissions: { contents: read }
 jobs:
-  build:
-    runs-on: windows-latest
-    defaults: { run: { working-directory: cross, shell: bash } }
+  linux:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: cross } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with: { path: "~/.cargo/registry\ncross/target", key: "win-${{ hashFiles('cross/Cargo.lock') }}-${{ github.sha }}", restore-keys: "win-${{ hashFiles('cross/Cargo.lock') }}-" }
-      - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32 && cp target/release/cu.exe .
-      - uses: actions/upload-artifact@v4
-        with: { name: built, path: "cross/*.exe" }
-  fuzz:
-    needs: build
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb openbox dbus dbus-x11 at-spi2-core wmctrl xdotool x11-utils xinput tesseract-ocr python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtk-4.0
+      - run: cargo test --release && cargo build --release && echo "CU=$PWD/target/release/cu" >> "$GITHUB_ENV"
+      - run: $CU --space -- /usr/bin/python3 tests/gtk.py
+      - run: $CU --space -- /usr/bin/python3 tests/gtk.py gtk4
+      - run: $CU --space -- /usr/bin/python3 tests/tree.py
+      - run: $CU --space -- /usr/bin/python3 tests/agents.py
+      # Made-up pages in two browsers, behind the user's window and in front of it (see tests/fuzz/README.md).
+      - run: |
+          for run in "firefox 1" "chrome 1000" "firefox 2000 --front" "chrome 3000 --front"; do
+            set -- $run
+            case $1 in firefox) browser="firefox --no-remote --profile /tmp/ff";; chrome) browser="google-chrome --user-data-dir=/tmp/chrome --no-first-run --force-renderer-accessibility";; esac
+            LIMIT=90 bash ../tests/fuzz/linux.sh $1 "$browser" --seed $2 $3 --pages 500 --seconds 45 || failed=1
+          done
+          exit ${failed:-0}
+  windows:
     runs-on: windows-latest
     env: { CU_TRACE: 1 }
     defaults: { run: { working-directory: cross, shell: bash } }
-    strategy:
-      fail-fast: false
-      matrix:
-        args: ["edge --seed 0", "edge --seed 1000", "edge --seed 2000 --covered", "edge --seed 3000 --mood calm", "edge --seed 4000 --mood stall", "edge --seed 5000 --mood redraw"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: built, path: cross }
-      - run: CU="$(cygpath -w "$PWD/cu.exe")" timeout 900 python tests/winfuzz.py win_app.exe ${{ matrix.args }} --pages 500 --seconds 420 -v 2>&1
+      - run: rustup show && cargo build --release
+      - run: gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/win.py win_app.exe
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe wpf
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe web
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe notepad calc
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "pictures", path: cross/*.jpg }
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make

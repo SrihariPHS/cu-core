@@ -354,7 +354,7 @@ impl Platform for Linux {
         loop {
             if self.states(e).has(state::FOCUSED) { return true; }
             let t = begun.elapsed();
-            if t > Duration::from_secs(3) || t > Duration::from_millis(150) && !self.at_work(e) { return false; }
+            if t > Duration::from_secs(3) || t > Duration::from_millis(500) && !self.at_work(e) { return false; }
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -795,19 +795,15 @@ impl Linux {
         // Else unfold it, go there, and take it: that is one change too.
         self.key(w, "down", Mods { alt: true, ..Mods::default() })?;
         let app = AppInfo { name: String::new(), id: String::new(), pid: self.app_of(e).map_or(0, |a| a.pid), front: false };
-        let mut at = from.unwrap_or(0);
-        for turn in 0..6 {
+        for _ in 0..8 {
             self.quiet(&app, 200);
-            if turn > 0 {
-                // Which one is it on? The list that is unfolded says so, or the one it belongs to.
-                let mut open: Vec<(El, String)> = self.options(e);
-                for p in self.windows(&app)?.iter().filter(|w| w.popup) { open.extend(self.options(&p.el)); }
-                let els: Vec<El> = open.iter().map(|o| o.0.clone()).collect();
-                let on = self.look(&els).into_iter().find(|r| r.states.has(state::FOCUSED)).or_else(|| self.look(&els).into_iter().find(|r| r.states.has(state::SELECTED)));
-                if let Some(k) = on.and_then(|r| all.iter().position(|o| low(&o.1) == low(&r.name))) { at = k; }
-                if at == i { self.key(w, "return", Mods::default())?; if shown(self, 700) { return Ok(()); } break; }
-            }
-            for _ in 0..i.abs_diff(at) { self.key(w, if i > at { "down" } else { "up" }, Mods::default())?; }
+            // Firefox hangs the unfolded list on its window, beside the page. The closed one goes on showing the old choice.
+            let near = self.children(&w.el);
+            let list = self.look(&near).into_iter().find(|r| r.role == 11 && r.states.has(state::EXPANDED)).map_or(e.clone(), |r| r.el);
+            let open: Vec<El> = self.options(&list).into_iter().map(|o| o.0).collect();
+            let Some(on) = self.look(&open).into_iter().position(|r| r.states.has(state::FOCUSED)) else { continue };
+            if on == i { self.key(w, "return", Mods::default())?; if shown(self, 700) { return Ok(()); } break; }
+            for _ in 0..i.abs_diff(on) { self.key(w, if i > on { "down" } else { "up" }, Mods::default())?; }
         }
         self.key(w, "escape", Mods::default())?;
         Err(format!("it still shows \"{}\"", self.shown_choice(e)))
