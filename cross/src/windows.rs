@@ -280,7 +280,9 @@ impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0);
 // ---- keeping the user's window in front
 
 #[derive(Default)]
-struct Watch { until: Option<Instant>, pid: u32, name: String, user: isize, known: HashSet<isize>, quit: bool }
+struct Watch { until: Option<Instant>, pid: u32, name: String,
+    /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window, `back` what was there.
+    user: isize, front: isize, back: isize, known: HashSet<isize>, quit: bool }
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 /// While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or presses
@@ -312,7 +314,7 @@ impl Guard {
         let shared = Arc::new((Mutex::new(Watch::default()), Condvar::new()));
         let theirs = shared.clone();
         std::thread::spawn(move || {
-            let mut acted = Instant::now();
+            let (mut acted, mut told) = (Instant::now(), 0);
             loop {
                 {
                     let mut s = theirs.0.lock().unwrap();
@@ -325,11 +327,11 @@ impl Guard {
                         let pid = app_pid(now);
                         let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
                         let user = HWND(s.user as *mut _);
-                        if std::env::var_os("CU_TRACE").is_some() { eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
+                        if told != now.0 as isize && std::env::var_os("CU_TRACE").is_some() { told = now.0 as isize; eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
                             if Turn::take("front", 0).is_some() { unlock_front(); to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
-                        } else { s.user = now.0 as isize; }
+                        } else if !(agents && s.user == 0) { s.user = now.0 as isize; }
                     }
                 }
                 std::thread::sleep(Duration::from_millis(3));
@@ -340,14 +342,19 @@ impl Guard {
     fn arm(&self, pid: u32, name: &str, time: Duration) {
         let mut s = self.0 .0.lock().unwrap();
         let armed = s.armed();
-        if !armed { s.user = unsafe { GetForegroundWindow() }.0 as isize; s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
+        if !armed { s.user = unsafe { GetForegroundWindow() }.0 as isize; if s.user == s.front { s.user = 0; } s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
         if pid != 0 || !armed { s.pid = pid; }
         if !name.is_empty() { s.name = name.to_lowercase(); }
         s.until = Some(Instant::now() + time);
         lock_front();
         self.0 .1.notify_one();
     }
-    fn stand_down(&self) { self.0 .0.lock().unwrap().until = None; }
+    /// From now on `key` is in front: for an agent, or given back to the user.
+    fn stand_down(&self, key: isize) {
+        let mut s = self.0 .0.lock().unwrap();
+        s.until = None;
+        (s.front, s.back) = if key == s.back { (0, 0) } else { (key, unsafe { GetForegroundWindow() }.0 as isize) };
+    }
 }
 impl Drop for Guard { fn drop(&mut self) { self.0 .0.lock().unwrap().quit = true; self.0 .1.notify_one(); } }
 
@@ -450,6 +457,8 @@ fn role(s: &Seen, web: bool) -> &'static str {
         UIA_ButtonControlTypeId if can(UIA_IsTogglePatternAvailablePropertyId) => "CheckBox",
         UIA_ButtonControlTypeId | UIA_HeaderItemControlTypeId => "Button",
         UIA_SplitButtonControlTypeId => "MenuButton", UIA_CheckBoxControlTypeId => "CheckBox", UIA_RadioButtonControlTypeId => "RadioButton", UIA_ComboBoxControlTypeId => "PopUpButton",
+        // Some words of a page are given out as a box: one that is not to be written in, nor takes the caret.
+        UIA_EditControlTypeId if matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") && can(UIA_IsEnabledPropertyId) && !can(UIA_IsKeyboardFocusablePropertyId) && (can(UIA_ValueIsReadOnlyPropertyId) || !can(UIA_IsValuePatternAvailablePropertyId)) => "Text",
         UIA_EditControlTypeId => if can(UIA_IsValuePatternAvailablePropertyId) || can(UIA_IsTextPatternAvailablePropertyId) { if multiline(s) { "TextArea" } else { "TextField" } } else { "Text" },
         UIA_DocumentControlTypeId => if web || matches!(&*s.text(UIA_FrameworkIdPropertyId), "Chrome" | "Gecko") { "WebArea" } else { "TextArea" },
         UIA_HyperlinkControlTypeId => "Link", UIA_ImageControlTypeId => "Image", UIA_ListControlTypeId | UIA_TreeControlTypeId => "List", UIA_DataGridControlTypeId | UIA_TableControlTypeId => "Table",
@@ -695,7 +704,19 @@ impl Windows {
         }
     }
 
-    fn real(&self, w: &Window<El>) -> bool { self.front == Some(w.key as isize) && unsafe { GetForegroundWindow() } == window_of(w.key) }
+    fn real(&self, w: &Window<El>) -> bool {
+        if self.front != Some(w.key as isize) { return false; }
+        let h = window_of(w.key);
+        // It is still the one a person sees in front, but the keys would go astray.
+        if self.hidden_front() == Some(h) { to_front(h); }
+        unsafe { GetForegroundWindow() == h }
+    }
+    /// Windows Forms keeps controls it has taken off a window in a hidden one. If one of them had the keyboard, that window is in front
+    /// for Windows, and nobody sees it. Gives the window that was brought to the front, if this has happened to it.
+    fn hidden_front(&self) -> Option<HWND> {
+        let (ours, now) = (HWND(self.front? as *mut _), unsafe { GetForegroundWindow() });
+        (now != ours && !now.is_invalid() && thread(now).1 == thread(ours).1 && !unsafe { IsWindowVisible(now) }.as_bool()).then_some(ours)
+    }
 
     fn real_mouse(&self, at: Point, what: Mouse) -> Res<()> {
         unsafe {
@@ -841,13 +862,14 @@ impl Windows {
         let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
         // What opens may close when it loses the caret.
         if !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s != ExpandCollapseState_LeafNode)) { return true; }
+        // The browser's own buttons, such as OK in a question of the page, are drawn the same way and are on no page.
+        let mut up = x.clone();
+        loop {
+            let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return unsafe { x.CurrentControlType() }.is_ok() };
+            up = p;
+            if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break; }
+        }
         if yes(unsafe { x.CurrentHasKeyboardFocus() }) {
-            let mut up = x.clone();
-            loop {
-                let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return false };
-                up = p;
-                if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break; }
-            }
             if !self.take_keys(top, &up) || !self.wait(top, 400, &|| !yes(unsafe { x.CurrentHasKeyboardFocus() })) { return true; }
         }
         // If it is there after all that time, it only does not want the caret.
@@ -936,6 +958,32 @@ impl Windows {
         true
     }
 
+    /// A window with a scroll bar of its own is moved line by line, as with the arrows of that bar, until this is in view.
+    fn scroll_window(&self, el: &El) {
+        let middle = || unsafe { el.e.as_ref()?.CurrentBoundingRectangle() }.ok().map(rect).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center().y);
+        let mut up = self.holder(el).filter(|h| style(*h).0 & WS_CHILD.0 != 0);
+        for _ in 0..30 {
+            up = up.and_then(|h| unsafe { GetParent(h) }.ok()).filter(|h| !h.is_invalid());
+            let Some(h) = up else { return };
+            let mut r = RECT::default();
+            if style(h).0 & WS_VSCROLL.0 == 0 || unsafe { GetWindowRect(h, &mut r) }.is_err() { if style(h).0 & WS_CHILD.0 == 0 { return; } continue; }
+            let view = rect(r);
+            // How far one line goes is only seen by going one.
+            let mut line = 0.0;
+            for _ in 0..12 {
+                let Some(at) = middle() else { return };
+                if at > view.y + (view.h / 4.0).min(40.0) && at < view.y + view.h - (view.h / 4.0).min(25.0) { break; }
+                let away = at - view.center().y;
+                let n = if line > 0.0 { ((away.abs() / line) as usize).clamp(1, 1000) } else { 1 };
+                for _ in 0..n { if send(h, WM_VSCROLL, if away > 0.0 { SB_LINEDOWN } else { SB_LINEUP }.0 as usize, 0).is_none() { return; } }
+                let gone = middle().map_or(0.0, |now| (now - at).abs());
+                if gone < 0.5 { break; }
+                line = gone / n as f64;
+            }
+            if style(h).0 & WS_CHILD.0 == 0 { return; }
+        }
+    }
+
     /// The parts of a date box, if this is one.
     fn date_parts(&self, el: &El) -> Vec<Part<El>> {
         let parts = |all: &[(&str, u32)]| all.iter().map(|(n, v)| Part { el: el.clone(), name: n.to_string(), text: v.to_string(), range: None }).collect::<Vec<_>>();
@@ -1021,7 +1069,7 @@ struct Lent { p: HANDLE, at: *mut core::ffi::c_void }
 impl Lent {
     fn new(h: HWND) -> Option<Lent> { unsafe {
         let p = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, thread(h).1).ok()?;
-        let at = VirtualAllocEx(p, None, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let at = VirtualAllocEx(p, None, 128, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if at.is_null() { let _ = CloseHandle(p); return None; }
         Some(Lent { p, at })
     } }
@@ -1063,6 +1111,26 @@ fn plain_name(s: &str) -> String {
 }
 /// What is chosen in a drop-down that says it no other way.
 fn chosen(el: &El) -> Option<String> { unsafe { el.pattern::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId)?.GetCurrentSelection().ok()?.GetElement(0).ok()?.CurrentName().ok().map(|n| n.to_string()) } }
+
+/// Put this in the place of what is selected in a standard text box. In a rich one it would look like what it replaces, a link too, and
+/// a link that is none any more makes UI Automation go round in circles within the app, for good. So that is taken off first.
+fn write_over(h: HWND, text: &[u16]) -> bool {
+    if class(h).to_lowercase().contains("richedit") {
+        if let Some(m) = Lent::new(h) {
+            let (get, set, picked, link) = (WM_USER + 58, WM_USER + 68, 1, 0x20); // EM_GETCHARFORMAT, EM_SETCHARFORMAT, SCF_SELECTION, CFM_LINK
+            // CHARFORMATW: its size, which parts of it count, what is on.
+            let mut look = [0u32; 23];
+            look[0] = 92;
+            let put = |look: &[u32; 23]| unsafe { WriteProcessMemory(m.p, m.at, look.as_ptr() as *const _, 92, None) }.is_ok();
+            if put(&look) && send(h, get, picked, m.at as isize).is_some() && unsafe { ReadProcessMemory(m.p, m.at, look.as_mut_ptr() as *mut _, 92, None) }.is_ok() && (look[1] & link == 0 || look[2] & link != 0) {
+                look = [0; 23];
+                (look[0], look[1]) = (92, link);
+                if put(&look) { send(h, set, picked, m.at as isize); }
+            }
+        }
+    }
+    send(h, EM_REPLACESEL, 1, text.as_ptr() as isize).is_some()
+}
 
 /// A standard text box: takes text messages.
 fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
@@ -1341,6 +1409,8 @@ impl Platform for Windows {
         unsafe {
             let Some(x) = &el.e else { return false };
             if el.framework() == "WPF" { return self.scroll_around(x); }
+            // What is in a control of its own can be in view there, and that control not in its window.
+            if !on_page(el) { self.scroll_window(el); }
             if !x.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()) { return true; }
             if !el.pattern::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId).is_some_and(|p| p.ScrollIntoView().is_ok()) { return false; }
         }
@@ -1378,7 +1448,7 @@ impl Platform for Windows {
             if style(h).0 & ES_READONLY as u32 != 0 { return false; }
             // As if typed: it can be undone, and the app hears of the change.
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-            return send(h, EM_SETSEL, 0, -1).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
+            return send(h, EM_SETSEL, 0, -1).is_some() && write_over(h, &t);
         }
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
@@ -1410,7 +1480,7 @@ impl Platform for Windows {
             // A single line ends the typing with a key press the app may be waiting for.
             if text.contains('\n') && style(to).0 & ES_MULTILINE as u32 == 0 { return false; }
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-            return send(to, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some();
+            return write_over(to, &t);
         }
         let Some(el) = self.focus.get(&app_pid(h)).cloned() else { return false };
         self.splice(&el, text) == Some(true)
@@ -1428,7 +1498,7 @@ impl Platform for Windows {
         let Some(h) = el.hwnd().filter(|h| edits(*h) && style(*h).0 & ES_READONLY as u32 == 0) else { return false };
         let (a, b) = self.units(el, h, start, len);
         let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-        send(h, EM_SETSEL, a, b as isize).is_some() && send(h, EM_REPLACESEL, 1, t.as_ptr() as isize).is_some()
+        send(h, EM_SETSEL, a, b as isize).is_some() && write_over(h, &t)
     }
 
     fn checked(&mut self, el: &El) -> Option<bool> { if let Some(h) = el.plain() { return send(h, BM_GETCHECK, 0, 0).map(|v| v == 1); } mark(el) }
@@ -1561,6 +1631,10 @@ impl Platform for Windows {
             for p in ends { if let Some(who) = covered(top, p) { return Err(format!("{who} covers that place; nothing was pressed")); } }
             return with_real_keys(mods, || self.real_mouse(at, what));
         }
+        // An open menu takes the mouse only where it is, and a click beside the window would reach nobody.
+        let has = |h: HWND| { let r = frame(h); at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h };
+        let top = if w.popup && !has(top) { let pid = app_pid(top); tops().into_iter().find(|t| t.pid == pid && has(t.h)).map_or(top, |t| t.h) } else { top };
+        if matches!(what, Mouse::Click { .. }) && !has(top) { return Err("it is out of view; nothing was pressed".into()); }
         let (h, p) = self.under(top, at);
         let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
         let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
@@ -1632,8 +1706,8 @@ impl Platform for Windows {
     }
 
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
-    fn front(&mut self) -> Option<u64> { Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).map(key_of) }
-    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); unlock_front(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
+    fn front(&mut self) -> Option<u64> { Some(self.hidden_front().unwrap_or_else(|| unsafe { GetForegroundWindow() })).filter(|h| !h.is_invalid()).map(key_of) }
+    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(key as isize); unlock_front(); let ok = to_front(window_of(key)); self.front = ok.then_some(key as isize); ok }
     fn close(&mut self, w: &Window<El>) -> bool { post(window_of(w.key), WM_CLOSE, 0, 0).is_ok() }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool {
         let (p, s) = (at.unwrap_or_default(), size.unwrap_or_default());
@@ -1648,6 +1722,8 @@ impl Platform for Windows {
         };
         let h = window_of(w.key);
         if unsafe { IsIconic(h).as_bool() } { self.begin_input(w)?; }
+        // One that hangs would hold us up for as long.
+        if send(h, WM_NULL, 0, 0).is_none() { return Err("the app does not answer".into()); }
         let mut p = window_photo(h)?;
         // With the app's open menus on it, as a person would see it.
         let pid = app_pid(h);
