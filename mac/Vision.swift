@@ -2,6 +2,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 import Vision
 
 typealias AppWindow = (id: CGWindowID, bounds: CGRect, parked: Bool)
@@ -54,20 +55,38 @@ func windowInfo(_ pid: pid_t) -> AppWindow? {
     return mine.first { $0.id == focused } ?? mine.first { $0.bounds.height > 40 } ?? mine.first
 }
 
-/// The app's on-screen window containing a point (for routing background clicks).
-func windowAt(_ point: CGPoint, _ pid: pid_t) -> AppWindow? { appWindows(pid).first { $0.bounds.contains(point) } }
-
 typealias CreateImageFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
 /// In-process capture (~10 ms). Hidden from recent SDKs but still exported; `screencapture` is the fallback.
 let createImage: CreateImageFn? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage").map { unsafeBitCast($0, to: CreateImageFn.self) }
 
+/// macOS keeps one connection for pictures per program file. Two daemons run from the same file take it from each other for as long
+/// as both run: every picture then takes 30 s, and both use the processor all the time. So one that comes second goes the other way.
+private nonisolated(unsafe) var connected = false, directAgain = CFTimeInterval(0)
+private func hasTwin() -> Bool {
+    func path(_ pid: pid_t) -> String { var b = [CChar](repeating: 0, count: 4096); return proc_pidpath(pid, &b, 4096) > 0 ? String(cString: b) : "" }
+    var pids = [pid_t](repeating: 0, count: 4096)
+    let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)), me = getpid(), own = path(me)
+    return pids.prefix(max(0, Int(n))).contains { $0 > 0 && $0 != me && path($0) == own }
+}
+
+/// Nil if macOS gives none within 2 s; it is not asked again for a minute then.
+private func directImage(_ windowID: CGWindowID?) -> CGImage? {
+    guard let createImage, sharedLock.withLock({
+        guard CACurrentMediaTime() > directAgain else { return false }
+        if !connected { connected = !hasTwin() }
+        return connected
+    }) else { return nil }
+    final class Shot: @unchecked Sendable { var image: CGImage? }
+    let shot = Shot(), done = DispatchSemaphore(value: 0)
+    // One window without its shadow, or everything on screen.
+    Thread.detachNewThread { shot.image = (windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0))?.takeRetainedValue(); done.signal() }
+    guard done.wait(timeout: .now() + 2) == .success else { sharedLock.withLock { directAgain = CACurrentMediaTime() + 60 }; return nil }
+    return shot.image.flatMap { $0.width > 1 ? $0 : nil }
+}
+
 func captureImage(_ windowID: CGWindowID?) throws -> CGImage {
     guard CGPreflightScreenCaptureAccess() else { throw CUError("screen capture needs Screen Recording permission for CuCore (System Settings > Privacy & Security)") }
-    if let createImage {
-        // One window without its shadow, or everything on screen.
-        let image = windowID.map { createImage(.null, 8, $0, 1) } ?? createImage(.infinite, 1, 0, 0)
-        if let image = image?.takeRetainedValue(), image.width > 1 { return image }
-    }
+    if let image = directImage(windowID) { return image }
     let path = NSTemporaryDirectory() + "cu-\(UInt32.random(in: 0...UInt32.max)).png"
     defer { try? FileManager.default.removeItem(atPath: path) }
     // posix_spawn + waitpid: Foundation's Process.waitUntilExit hangs on a GCD thread with no run loop.
@@ -119,6 +138,7 @@ func picture(_ pid: pid_t?, longest: CGFloat = 1280) throws -> Picture {
     guard let scaled = ctx.makeImage(),
           let data = NSBitmapImageRep(cgImage: scaled).representation(using: .jpeg, properties: [.compressionFactor: 0.75]) else { throw CUError("cannot encode picture") }
     if let pid { memory(pid).shotScale = (id ?? 0, origin, 1 / scale) }
+    Session.current.screenPixel = pid == nil ? 1 / scale : nil
     return Picture(jpeg: data, width: w, height: h)
 }
 private func pictureScale(_ points: CGSize, _ longest: CGFloat = 1280) -> CGFloat { min(1, longest / max(points.width, points.height, 1)) }
@@ -140,9 +160,9 @@ func thumbnail(_ pid: pid_t) -> [UInt8]? {
     return ctx.data.map { Array(UnsafeRawBufferPointer(start: $0, count: 160 * 120)) }
 }
 
-/// A sizeable part of the window that no element covers, but where something is drawn (a canvas, a game, a map).
-func drawnArea(_ pid: pid_t, _ snap: Snapshot) -> CGRect? {
-    guard let win = windowInfo(pid), win.bounds.width > 200, win.bounds.height > 150 else { return nil }
+/// Is something drawn (a canvas, a game, a map) in a sizeable part of the window that no element covers?
+func hasDrawing(_ pid: pid_t, _ snap: Snapshot) -> Bool {
+    guard let win = windowInfo(pid), win.bounds.width > 200, win.bounds.height > 150 else { return false }
     let elements = snap.entries.filter { !layoutRoles.contains($0.role) && $0.role != "WebArea" }.prefix(300).compactMap { e -> AXUIElement? in if case .element(let x)? = e.target { return x }; return nil }
     var frames = [CGRect](repeating: .null, count: elements.count)
     frames.withUnsafeMutableBufferPointer { out in
@@ -164,14 +184,13 @@ func drawnArea(_ pid: pid_t, _ snap: Snapshot) -> CGRect? {
         for x in 0..<columns { var h = heights[x]; for end in x..<columns { h = min(h, heights[end]); if h == 0 { break }; let area = h * (end - x + 1); if area > best.area { best = (area, x, y - h + 1, end - x + 1, h) } } }
     }
     guard best.area >= columns * rows / 6, best.w >= 4, best.h >= 2, CGPreflightScreenCaptureAccess(), createImage != nil, let image = try? captureImage(win.id),
-          let ctx = CGContext(data: nil, width: 240, height: 160, bitsPerComponent: 8, bytesPerRow: 240, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+          let ctx = CGContext(data: nil, width: 240, height: 160, bitsPerComponent: 8, bytesPerRow: 240, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
     ctx.draw(image, in: CGRect(x: 0, y: 0, width: 240, height: 160))
-    guard let data = ctx.data else { return nil }
+    guard let data = ctx.data else { return false }
     var tones = [Int](repeating: 0, count: 32), n = 0
     for y in (best.y * 10 + 3)..<((best.y + best.h) * 10 - 3) { for x in (best.x * 10 + 3)..<((best.x + best.w) * 10 - 3) { tones[Int(data.load(fromByteOffset: y * 240 + x, as: UInt8.self)) / 8] += 1; n += 1 } }
     // Empty background is one tone, or two where a line runs through.
-    guard n - tones.sorted().suffix(2).reduce(0, +) > n / 50 else { return nil }
-    return CGRect(x: win.bounds.minX + CGFloat(best.x) * cell.width, y: win.bounds.minY + CGFloat(best.y) * cell.height, width: CGFloat(best.w) * cell.width, height: CGFloat(best.h) * cell.height)
+    return n - tones.sorted().suffix(2).reduce(0, +) > n / 50
 }
 
 /// More than a blinking caret changed.

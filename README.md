@@ -35,13 +35,13 @@ Whole tasks done by small models on a Mac mini. Work is scored by what ended up 
 | Claude Haiku 5.5 | 6 passed, 79 s and 29 calls each | **13 passed, 17 s and 6 calls each** |
 | GPT-6 Luna | 4 passed, 29 s and 8 calls each | **12 passed, 15 s and 3 calls each** |
 
-Three more runs of the last build: 75 of 78. Linux: 12 of 12. Next to Codex's own computer use, with GPT-6 Luna: both 12 of 13,
+Three more runs of that build: 75 of 78. Linux: 12 of 12. Next to Codex's own computer use, with GPT-6 Luna: both 12 of 13,
 at 13.5 s a task against 24.9 s (one run). On twenty other tasks 3.1 passed 55 of 56 runs; on first contact with the
 last eight it was 12 of 16: that is the number to expect on something new. What it stumbled over is fixed. Details and limits: [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Install
 
-**macOS** (13 or later)
+**macOS** (13 or later, with Apple's command line tools: `xcode-select --install`)
 
 ```bash
 git clone https://github.com/SrihariPHS/cu-core && cd cu-core
@@ -49,8 +49,10 @@ make install          # CuCore.app into ~/Applications, `cu` into ~/.local/bin
 claude mcp add cu -- ~/.local/bin/cu mcp
 ```
 
-The first call starts CuCore. macOS asks for **Accessibility** (to read and press) and **Screen Recording** (for pictures and
-the words in them; the rest works without). Both belong to CuCore itself, not to each terminal or agent.
+To type `cu` yourself, put `~/.local/bin` on your `PATH`. The first call starts CuCore. macOS asks for **Accessibility** (to read and press) and **Screen Recording** (for pictures and
+the words in them; the rest works without). Both belong to CuCore itself, not to each terminal or agent. So every program that
+runs as you can ask CuCore to press and read, without a permission of its own; no other user of the computer can. To switch that
+off, quit CuCore and take its Accessibility permission away.
 
 Coming from 2.0: restart your agents after installing, because the old `cu` they still run does not find the new CuCore by itself.
 The answers read differently too, so a program that takes them apart has to be adapted; see [Inside your own app](#inside-your-own-app).
@@ -79,13 +81,13 @@ Other MCP clients: run `cu mcp` as a stdio server.
 |---|---|
 | `apps` | running apps |
 | `open(app, file?)` | start an app in the background, or open a file or url in it; returns its state |
-| `state(app, find?, read?, window?)` | the app's UI, one line per element. `find` filters and searches rows out of view; `read` gives the full text of an element |
+| `state(app, find?, read?, window?)` | the app's UI, one line per element. `find` filters and searches rows out of view; `read` gives the full text of an element, `"e5+40000"` a very long one from there on |
 | `act(app, steps, foreground?, screenshot?)` | run steps, return what changed |
 | `screenshot(app?)` | picture of a window, covered or not; its pixels can be used as targets |
 
 Steps take an id, a label, or `[x,y]` in the last screenshot:
 
-`click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
+`click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, a branch that opens, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
 `replace`+`find`+`with` (+`all:true`) · `select`+`find` (words, to format or copy) · `menu:"Format > Bold"` · `scroll` `scroll_to` · `wait_for` `wait_gone` · `expect` `expect_gone` ·
 `window` `app` `move` `size` `focus` `quit`
 
@@ -93,8 +95,9 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 
 ## Background, foreground, many agents
 
-- **Background is the default.** The app never comes to the front and the user's keys keep going to their own window.
-  On macOS an app that puts itself in front while it is being opened is sent back at once, unless you went to it yourself.
+- **Background is the default.** cu-core never brings an app to the front by itself, and the user's keys keep going to their own window.
+  Some apps do it on their own, while they open or when a browser shows a question of a page. On macOS such an app is sent back
+  within a fraction of a second, unless you went to it yourself.
   On Windows and Linux a dialog can come up in front for a blink; your window has the front back at once, also when the dialog
   opens up to six seconds after the agent's call.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
@@ -153,22 +156,27 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 
 | | how |
 |---|---|
-| macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; web forms with dates, drop-downs and cards; four agents at once; real models |
+| macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; two kinds of document app, a window full of controls and a WebKit page built to be unfamiliar, with no English in their menus; web forms with dates, drop-downs and cards; four agents at once; real models |
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
-| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. WPF, WinUI and browsers have not been tried yet |
+| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
 
 Cards on web pages and files can only be dragged with `foreground: true`: the system carries them and follows the real pointer,
 which is borrowed for about a second. Safari and Intel Macs have not been tried.
 
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an
 app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).
-`cu --space` avoids both: the agent then has a screen of its own. The macOS Save
-panel accepts its Save button only in front, so the app comes up for about a second there. Stage Manager keeps only a thumbnail of
-windows it has parked, so those can be read and used but not photographed.
+`cu --space` avoids both: the agent then has a screen of its own. Stage Manager on the Mac keeps only a thumbnail of
+windows it has parked, so those can be read and used but not photographed; their Save panel takes its Save button only in front, so the app comes up for a
+moment there; and a Chrome page that was hidden before cu-core first read
+it stays unseen until its window has been shown once (`{"focus":true}`).
+
+A browser gives all windows of one profile a single keyboard focus. On Windows, while the user works in another window of the same
+browser, an agent can press buttons, `set` and `type` into fields of one line, and is told so when it asks for more (keys, real clicks, drop-downs).
+On Linux Chromium does not hear the user at all while an agent works. Give the agent a profile of its own there (on Linux also `cu --space`).
 
 ## Develop
 
-`make test` (macOS), `make cross` (Linux tests and the Windows build, in Docker). [DESIGN.md](DESIGN.md) explains how it works.
+`make test` and `make fuzz` (macOS), `make cross` (Linux tests and the Windows build, in Docker). [DESIGN.md](DESIGN.md) explains how it works.
 `mac/` is the Swift engine, `cu.c` its client, `cross/` the Rust engine for Linux and Windows.
 
 `coreuse/` is the older, separate implementation with 19 small tools. It still builds, but new work goes into cu-core.

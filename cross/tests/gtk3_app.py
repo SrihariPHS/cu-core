@@ -25,7 +25,7 @@ def menu(parent, name, items):
     for i in items:
         if isinstance(i, tuple): menu(sub, *i)
         else: m = Gtk.MenuItem(label=i); m.connect("activate", lambda _, i=i: say("Menu " + i)); sub.append(m)
-menu(bar, "File", ["New", "Save As…"]); menu(bar, "Format", ["Bold", ("Table", ["Insert Row", "Delete Row"])])
+menu(bar, "File", ["New", "Save As…"]); menu(bar, "Format", ["Bold", ("Table", ["Insert Row", "Insert Column", "Delete Row"])])
 
 def field(name, key, **k):
     box = Gtk.Box(spacing=6); e = Gtk.Entry(**k); l = Gtk.Label(label=name + ":"); l.set_mnemonic_widget(e); box.pack_start(l, False, False, 0); box.pack_start(e, True, True, 0)

@@ -40,8 +40,14 @@ func resolveMenu(_ pid: pid_t, _ path: String) throws -> AXUIElement {
     var node = bar as! AXUIElement
     for part in path.split(separator: ">").map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) where !part.isEmpty {
         let items = menuChildren(node)
-        let titles = items.map { ((attr($0, kAXTitleAttribute) as? String) ?? "").lowercased() }
-        guard let i = titles.firstIndex(of: part) ?? titles.firstIndex(where: { $0.hasPrefix(part) }) ?? titles.firstIndex(where: { $0.contains(part) }) else {
+        let names = items.map { (attr($0, kAXTitleAttribute) as? String) ?? "" }, titles = names.map { $0.lowercased() }
+        // The dots only say that a question follows. A part of a name will do if it fits one command and no other.
+        func bare(_ s: String) -> String { s.replacingOccurrences(of: "...", with: "…").trimmingCharacters(in: CharacterSet(charactersIn: " …")) }
+        let fits = [{ (t: String) in t.hasPrefix(part) }, { $0.contains(part) }].lazy.map { f in titles.indices.filter { f(titles[$0]) } }.first { !$0.isEmpty } ?? []
+        if titles.firstIndex(of: part) == nil, !titles.contains(where: { bare($0) == bare(part) }), Set(fits.map { titles[$0] }).count > 1 {
+            throw CUError("\"\(part)\" fits several menu items, give the whole name: \(fits.prefix(12).map { names[$0] }.joined(separator: ", "))")
+        }
+        guard let i = titles.firstIndex(of: part) ?? titles.firstIndex(where: { bare($0) == bare(part) }) ?? fits.first else {
             throw CUError("no menu item \"\(part)\"; have: \(titles.filter { !$0.isEmpty }.prefix(30).joined(separator: ", "))")
         }
         node = items[i]
@@ -89,13 +95,19 @@ private func menuLines(_ pid: pid_t, _ path: String) throws -> String {
 /// looked through again, not when an item is asked, so `find` looks for it afresh each time. macOS calls pressing a
 /// disabled item a success although nothing happens. False if it stays disabled.
 func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
-    let stop = CACurrentMediaTime() + 0.8
+    // An app in the background greys its menus out, and once it has the keys again it looks at them anew only about once a
+    // second: a disabled item means nothing before that. On a busy computer one look can take most of a second: so many looks,
+    // not only so much time.
+    let began = CACurrentMediaTime()
+    var looks = 0
+    var over: Bool { let t = CACurrentMediaTime() - began; return t > 1.4 && looks >= 12 || t > 3 }
     while true {
+        looks += 1
         do {
             guard let item = try find() else { return false }
             if (attr(item, kAXEnabledAttribute) as? Bool) != false { return perform(item, kAXPressAction) }
-            if CACurrentMediaTime() > stop { return false }
-        } catch { if error is NeedsYes || CACurrentMediaTime() > stop { throw error } }
+            if over { return false }
+        } catch { if error is NeedsYes || over { throw error } }
         Thread.sleep(forTimeInterval: 0.04)
     }
 }
@@ -146,8 +158,9 @@ func quitItem(_ pid: pid_t) throws -> AXUIElement {
     let top = menuChildren(bar as! AXUIElement)
     guard top.count > 1 else { throw CUError("app menu not found") }
     // Index 0 is the Apple menu, 1 is the app's own menu.
-    guard let item = menuChildren(top[1]).first(where: { ((attr($0, kAXTitleAttribute) as? String) ?? "").hasPrefix("Quit") }) else {
-        throw CUError("no Quit item")
-    }
+    let items = menuChildren(top[1])
+    // By its shortcut, which is the same in every language, and by its English name for an app that has given it none.
+    guard let item = items.first(where: { attr($0, "AXMenuItemCmdChar") as? String == "Q" && (attr($0, "AXMenuItemCmdModifiers") as? Int ?? 0) == 0 })
+            ?? items.first(where: { ((attr($0, kAXTitleAttribute) as? String) ?? "").hasPrefix("Quit") }) else { throw CUError("no Quit item") }
     return item
 }

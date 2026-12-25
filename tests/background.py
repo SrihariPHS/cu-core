@@ -5,7 +5,7 @@
 
 Documents are tested in a private copy of TextEdit, never next to real ones.
 """
-import json, os, re, shutil, socket, subprocess, sys, tempfile, time
+import glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
@@ -18,6 +18,14 @@ def tool(name, **args):
     t = time.perf_counter(); r = json.loads(f.readline())["result"]
     return r["content"][0]["text"], r["isError"], (time.perf_counter() - t) * 1000
 def act(app, *steps): return tool("act", app=app, steps=list(steps))
+def agent():
+    """Another agent: a connection of its own."""
+    c = socket.socket(socket.AF_UNIX); c.connect(SOCK); g = c.makefile("rw")
+    def call(name, **args):
+        g.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}) + "\n"); g.flush()
+        r = json.loads(g.readline())["result"]; return r["content"][0]["text"], r["isError"]
+    call.keep = c
+    return call
 def front(): return next((l.split(" [")[0] for l in tool("apps")[0].splitlines() if l.endswith(" front")), "?")
 def read(p): return subprocess.run(["textutil", "-convert", "txt", "-stdout", p], capture_output=True, text=True).stdout if os.path.exists(p) else None
 def check(ok, what, detail=""):
@@ -25,6 +33,8 @@ def check(ok, what, detail=""):
     print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     " + str(detail)[:900])); failed += not ok
 
 subprocess.run(["pkill", "-f", "CuTextEdit.app"]); time.sleep(0.4)
+# What an interrupted run left unsaved in this private copy would come up again as a pile of windows, and a question on quitting.
+for left in glob.glob(os.path.expanduser("~/Library/Containers/dev.cu-core.textedit/Data/Library/Autosave Information/Unsaved CuTextEdit *")): os.remove(left)
 subprocess.run(["open", "-g", "-F", "-a", os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/build/CuTextEdit.app"], check=True); time.sleep(1)
 open(DIR + "/doc.txt", "w").write("alpha beta gamma\n"); open(DIR + "/a.txt", "w").write("a")
 subprocess.run(["open", "-a", "Finder"]); time.sleep(0.8); check(front() == "Finder", "Finder is in front")
@@ -44,6 +54,45 @@ o = tool("state", app="CuTextEdit", menu="File"); check("Export as PDF…\n" in 
 o = act("CuTextEdit", {"click": "Format > Make Rich Text"}); check(not o[1] and "is a menu" not in o[0], "a menu path given to click is a menu command", o); act("CuTextEdit", {"click": "Format > Make Plain Text"}, {"wait": 200}); act("CuTextEdit", {"click": "OK"})
 o = act("CuTextEdit", {"click": "Format"}); check(o[1] and '{menu:"Format > ...' in o[0], "a menu's name alone says how to use it", o)
 act("CuTextEdit", {"key": "cmd+w"})
+# What was just typed counts as a change: closing asks about it.
+kept = []
+for i in range(6):
+    o = act("CuTextEdit", {"key": "cmd+n"}, {"type": f"note {i}"}, {"key": "cmd+w"}); t = tool("state", app="CuTextEdit")[0]; kept.append("Delete" in t and "Save" in t)
+    if kept[-1]: act("CuTextEdit", {"click": "Delete"}, {"wait": 200})
+check(all(kept), "a new document closed right after typing asks whether to save it", kept)
+# Another agent left its Save panel open.
+other = socket.socket(socket.AF_UNIX); other.connect(SOCK); g = other.makefile("rw")
+def theirs(*steps):
+    g.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "act", "arguments": {"app": "CuTextEdit", "steps": list(steps)}}}) + "\n"); g.flush(); return json.loads(g.readline())["result"]["content"][0]["text"]
+theirs({"key": "cmd+n"}, {"type": "their text"}, {"key": "cmd+s"}, {"wait_for": "Save As"})
+o = act("CuTextEdit", {"key": "cmd+n"}, {"type": "my text"}, {"key": "cmd+s"}, {"set": "Save As:", "value": f"{DIR}/inner/mine"}, {"click": "Save"}); time.sleep(0.6); mine = read(f"{DIR}/inner/mine.rtf")
+check(mine is None and o[1] or mine and mine.strip() == "my text", "another agent's Save panel is never filled in for one's own document", (o, mine))
+theirs({"click": "Cancel"}, {"wait": 300}, {"key": "cmd+w"}, {"wait": 300}); theirs({"click": "Delete"})
+if mine: act("CuTextEdit", {"key": "cmd+w"})
+# A folder with far more files than are in view, in a list, by names that say nothing about where they are.
+many = DIR + "/many"; os.mkdir(many); words = "amber birch cedar delta ember fjord grove hazel iris jade kelp lilac maple north ocean pearl quartz river stone tulip".split()
+names = sorted(f"{a} {b} {c}.txt" for a in words for b in words for c in words[:4]); [open(f"{many}/{x}", "w").close() for x in names]
+tool("open", app="Finder", file=many); act("Finder", {"key": "cmd+2"}, {"wait": 1500}); took = []
+for i in (200, 900, 1500): o = act("Finder", {"click": names[i]}); took.append(o[2]); check(not o[1] and f'"{names[i]} |' in o[0] and "*selected" in o[0], f"file {i} of {len(names)} by its name ({o[2]:.0f} ms)", o)
+check(sorted(took)[1] < 1000, "without looking at every one of them", took)
+o = act("Finder", {"wait_for": names[1100]}, {"click": names[1100]}, {"click": names[400], "mods": "cmd"}); check(not o[1] and "2 of 1,600 selected" in o[0].replace("1600", "1,600") and o[2] < 4000, f"wait for one, choose it and add another ({o[2]:.0f} ms)", o)
+o = act("Finder", {"click": "stone tulip"}); check(o[1] and "fits" in o[0] and "stone tulip amber" in o[0], "a name that fits several is still an error that lists them", o)
+act("Finder", {"key": "cmd+w"})
+yard = DIR + "/yard"; os.makedirs(yard + "/bin"); [open(f"{yard}/{x}.txt", "w").close() for x in ("one", "two", "three")]
+tool("open", app="Finder", file=yard); act("Finder", {"key": "cmd+2"}, {"wait": 900})
+o = tool("act", app="Finder", foreground=True, steps=[{"drag": "two.txt", "to": "bin"}]); time.sleep(0.8); check(os.listdir(yard + "/bin") == ["two.txt"], f"a file dragged into a folder in list view ({o[2]:.0f} ms)", (o, os.listdir(yard), os.listdir(yard + "/bin")))
+o = act("Finder", {"key": "cmd+shift+n"}, {"type": "party 🎉\n"}); time.sleep(0.8); check("party 🎉" in os.listdir(yard), "a folder with an emoji in its name", (o, os.listdir(yard)))
+act("Finder", {"key": "cmd+w"})
+# A command that asks something ("Go to Folder…") hangs its question on the app's top window: it has to be this agent's, also when
+# another agent has opened one over it since. And the box has to be there for keys that follow at once, and for the next act.
+for x in ("mine", "theirs"): os.makedirs(f"{DIR}/{x}"); open(f"{DIR}/{x}/letter.txt", "w").close(); os.makedirs(f"{DIR}/{x}/in {x}")
+at = lambda w, a=tool: a("state", app="Finder")[0].count(f'"in {w} |') == 1
+o = tool("open", app="Finder", file=DIR + "/mine/letter.txt"); act("Finder", {"key": "cmd+2"}, {"wait": 400}); check(at("mine") and "*selected" in "".join(l for l in tool("state", app="Finder")[0].splitlines() if '"letter.txt |' in l), "a file opened in Finder is shown, and chosen, in its folder", o)
+other = agent(); other("open", app="Finder", file=DIR + "/theirs"); time.sleep(0.6)
+o = act("Finder", {"key": "cmd+shift+g"}, {"key": "cmd+a"}, {"type": DIR + "/yard"}, {"key": "enter"}, {"wait_for": "party 🎉"}); check(not o[1] and at("theirs", other), f"Go to Folder in a window that lies under another agent's ({o[2]:.0f} ms)", (o, other("state", app="Finder")[0][:300]))
+o = act("Finder", {"key": "cmd+shift+g"}); time.sleep(1.5); p = act("Finder", {"type": DIR + "/mine"}, {"key": "enter"}, {"wait_for": "in mine"}); check(not p[1] and at("theirs", other), f"the same in two acts, with a pause ({o[2]:.0f} + {p[2]:.0f} ms)", (o, p))
+o = act("Finder", {"key": "cmd+shift+g"}, {"wait_for": "Go to Folder"}, {"key": "escape"}); check(not o[1] and o[2] < 3000, f"waiting for a question by the name of its command ({o[2]:.0f} ms)", o)
+other("act", app="Finder", steps=[{"key": "cmd+w"}]); act("Finder", {"key": "cmd+w"})
 # Twice: the panel opens collapsed or expanded, and remembers which.
 for i, name in enumerate(("one", "two")):
     o = act("CuTextEdit", {"key": "cmd+n"}, {"type": f"saved {name}"}, {"key": "cmd+s"}, {"set": "Save As:", "value": f"{DIR}/inner/{name}"}, {"click": "Save"}, {"wait_gone": "Save As"}); time.sleep(0.4)

@@ -15,7 +15,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
-    pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL,
+    pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
         _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, }
 }
 
@@ -25,7 +25,7 @@ pub struct XWindow { pub id: u32, pub pid: u32, pub title: String, pub class: St
 struct Device { pointer: u16, keyboard: u16, keys: u16, own: bool }
 
 pub struct X {
-    c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, pings: u32, redirected: HashSet<u32>,
+    c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
 }
 
@@ -42,7 +42,7 @@ impl X {
         let user_pointer = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_POINTER && !d.name.starts_with(b"cu ")).map_or(2, |d| d.deviceid);
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
-        Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7 })
+        Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7 })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -72,6 +72,10 @@ impl X {
         let _ = self.c.xinput_xi_select_events(self.root, &[mask]);
         let _ = self.c.sync();
     }
+    /// Is the user holding a button or a key like Alt? The window manager may be moving a window or switching between them for the user.
+    pub fn user_holds(&self) -> bool {
+        self.c.xinput_xi_query_pointer(self.root, self.user_pointer).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.buttons.iter().any(|b| *b != 0) || r.mods.base & u32::from(u16::from(ModMask::M1 | ModMask::M4 | ModMask::CONTROL)) != 0)
+    }
     /// Has the user done anything since the last call that could move their keyboard to another window?
     pub fn user_acted(&self) -> bool {
         let mut acted = false;
@@ -91,6 +95,9 @@ impl X {
     /// Return the user's keyboard to `user`. A window that just appeared is also tucked in behind theirs.
     pub fn give_back(&self, user: u32, taker: u32, new: bool) {
         let _ = self.c.xinput_xi_set_focus(user, x11rb::CURRENT_TIME, self.user_keyboard);
+        self.keep_back(user, taker, new);
+    }
+    pub fn keep_back(&self, user: u32, taker: u32, new: bool) {
         if !new { self.remind_manager(); let _ = self.c.sync(); return; }
         let (theirs, taker) = (self.top(user), self.top(taker));
         let _ = self.c.change_window_attributes(taker, &ChangeWindowAttributesAux::new().override_redirect(1));
@@ -129,9 +136,9 @@ impl X {
             self.c.get_window_attributes(w), self.c.get_geometry(w), self.c.translate_coordinates(w, self.root, 0, 0),
             self.c.get_property(false, w, a._NET_WM_PID, AtomEnum::CARDINAL, 0, 1), self.c.get_property(false, w, a._NET_WM_NAME, a.UTF8_STRING, 0, 256),
             self.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256), self.c.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256),
-            self.c.get_property(false, w, a._NET_WM_STATE, AtomEnum::ATOM, 0, 32))).collect();
+            self.c.get_property(false, w, a._NET_WM_STATE, AtomEnum::ATOM, 0, 32), self.c.get_property(false, w, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 8))).collect();
         let mut out = vec![];
-        for (id, attributes, geometry, origin, pid, name, old_name, class, state) in asked {
+        for (id, attributes, geometry, origin, pid, name, old_name, class, state, kind) in asked {
             let (Some(at), Some(g), Some(o)) = (attributes.ok().and_then(|r| r.reply().ok()), geometry.ok().and_then(|r| r.reply().ok()), origin.ok().and_then(|r| r.reply().ok())) else { continue };
             let bytes = |r: Result<x11rb::cookie::Cookie<'_, _, GetPropertyReply>, _>| r.ok().and_then(|r| r.reply().ok()).map(|r| r.value).unwrap_or_default();
             let pid = pid.ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().and_then(|mut v| v.next())).unwrap_or(0);
@@ -140,6 +147,8 @@ impl X {
             let ours = known.contains(&id) || (bare && !at.override_redirect && !class.is_empty());
             if at.map_state != MapState::VIEWABLE && !ours { continue; }
             if !ours && !(at.override_redirect && pid != 0) { continue; }
+            // The hint that shows up under a resting pointer is no window to work in.
+            if kind.ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().map(|mut v| v.any(|k| k == a._NET_WM_WINDOW_TYPE_TOOLTIP))).unwrap_or(false) { continue; }
             if bare && ours && at.map_state != MapState::VIEWABLE { continue; }
             let title = String::from_utf8_lossy(if name.is_empty() { &old_name } else { &name }).into_owned();
             let class = class.split(|b| *b == 0).nth(1).map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();
@@ -197,29 +206,17 @@ impl X {
     /// Our own pointer and keyboard, made on first use. Where the server refuses, the shared ones are used.
     fn device(&mut self) -> Res<(u16, u16)> {
         if let Some(d) = &self.device { return Ok((d.pointer, d.keyboard)); }
-        let name = format!("cu {}", std::process::id());
-        let list = |x: &X| x.c.xinput_xi_query_device(xinput::Device::ALL).ok().and_then(|r| r.reply().ok()).map(|r| r.infos).unwrap_or_default();
-        // Ones left behind by an agent that was killed.
-        for d in list(self) {
-            let n = String::from_utf8_lossy(&d.name).into_owned();
-            if let Some(pid) = n.strip_prefix("cu ").and_then(|n| n.strip_suffix(" pointer")).filter(|_| d.type_ == xinput::DeviceType::MASTER_POINTER).and_then(|n| n.parse::<u32>().ok()) {
-                if !std::path::Path::new(&format!("/proc/{pid}")).exists() { self.remove(d.deviceid); }
-            }
-        }
-        let add = HierarchyChange { len: 2 + name.len().div_ceil(4) as u16, data: HierarchyChangeData::AddMaster(HierarchyChangeDataAddMaster { send_core: true, enable: true, name: name.clone().into_bytes() }) };
-        let made = self.c.xinput_xi_change_hierarchy(&[add]).map(|r| r.check().is_ok()).unwrap_or(false);
-        let find = |infos: &[xinput::XIDeviceInfo], suffix: &str| infos.iter().find(|d| d.name == format!("{name} {suffix}").into_bytes()).map(|d| d.deviceid);
-        let infos = list(self);
-        let d = match (made, find(&infos, "pointer"), find(&infos, "keyboard")) {
-            (true, Some(pointer), Some(keyboard)) => {
+        self.tidy_up(|pid| !std::path::Path::new(&format!("/proc/{pid}")).exists());
+        let d = match self.make(&format!("cu {}", std::process::id())) {
+            Some(d) => {
                 // From here on our XTEST events come from these devices.
-                x(x(self.c.xinput_xi_set_client_pointer(x11rb::NONE, pointer))?.check())?;
-                let keys = find(&infos, "XTEST keyboard").unwrap_or(keyboard);
-                Device { pointer, keyboard, keys, own: true }
+                x(x(self.c.xinput_xi_set_client_pointer(x11rb::NONE, d.pointer))?.check())?;
+                d
             }
             // The user's own keyboard and pointer would do instead, but only where there is no user.
             _ if std::env::var_os("CU_SPACE").is_none() => return Err("this screen does not let me have a keyboard and pointer of my own, and I will not take the user's: run on a private screen instead (cu --space ...). Buttons, menus and fields that can be used without them still work".into()),
             _ => {
+                let infos = self.devices();
                 let master = |t| infos.iter().find(|d| d.type_ == t).map(|d| d.deviceid);
                 let keyboard = master(xinput::DeviceType::MASTER_KEYBOARD).unwrap_or(3);
                 Device { pointer: master(xinput::DeviceType::MASTER_POINTER).unwrap_or(2), keyboard, keys: keyboard, own: false }
@@ -230,6 +227,50 @@ impl X {
         self.read_keys()?;
         Ok(ids)
     }
+
+    fn devices(&self) -> Vec<xinput::XIDeviceInfo> { self.c.xinput_xi_query_device(xinput::Device::ALL).ok().and_then(|r| r.reply().ok()).map(|r| r.infos).unwrap_or_default() }
+
+    /// Take away the pointers of agents that are gone.
+    pub fn tidy_up(&self, gone: impl Fn(u32) -> bool) {
+        for d in self.devices().iter().filter(|d| d.type_ == xinput::DeviceType::MASTER_POINTER) {
+            let name = String::from_utf8_lossy(&d.name).into_owned();
+            if name.strip_prefix("cu ").and_then(|n| n.split(' ').next()?.parse().ok()).is_some_and(&gone) { self.manager_uses(self.user_pointer); self.remove(d.deviceid); }
+        }
+    }
+
+    fn make(&self, name: &str) -> Option<Device> {
+        outlive();
+        let add = HierarchyChange { len: 2 + name.len().div_ceil(4) as u16, data: HierarchyChangeData::AddMaster(HierarchyChangeDataAddMaster { send_core: true, enable: true, name: name.as_bytes().to_vec() }) };
+        let made = self.c.xinput_xi_change_hierarchy(&[add]).map(|r| r.check().is_ok()).unwrap_or(false);
+        let find = |infos: &[xinput::XIDeviceInfo], suffix: &str| infos.iter().find(|d| d.name == format!("{name} {suffix}").into_bytes()).map(|d| d.deviceid);
+        let infos = self.devices();
+        let (pointer, keyboard) = (find(&infos, "pointer").filter(|_| made)?, find(&infos, "keyboard")?);
+        Some(Device { pointer, keyboard, keys: find(&infos, "XTEST keyboard").unwrap_or(keyboard), own: true })
+    }
+
+    // A window manager gives "the" keyboard to a new window when its app insists, and to another one when a window closes. Which
+    // keyboard that is depends on the pointer the manager is assigned. While an agent acts it is one that nobody uses, so that
+    // the user's stays where it is, and ours too.
+    fn manager_uses(&self, pointer: u16) {
+        if let Some(w) = self.words(self.root, self.atoms._NET_SUPPORTING_WM_CHECK).first() { let _ = self.c.xinput_xi_set_client_pointer(*w, pointer).map(|r| r.check()); }
+    }
+    /// Give the manager the idle one, made on first use. False if there is none to be had.
+    pub fn send_manager_away(&mut self) -> bool {
+        if self.device.is_none() {
+            let Some(d) = self.make(&format!("cu {} idle", std::process::id())) else { return false };
+            // A new keyboard's focus is on whatever lies under its pointer. The server then takes that window for one that has the focus
+            // already and does not tell it when it really gets it, and Chromium drops the keys that follow.
+            if let Some(rest) = self.resting() { let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.keyboard); }
+            self.device = Some(d);
+        }
+        let Some(d) = &self.device else { return false };
+        self.manager_uses(d.pointer);
+        true
+    }
+    pub fn call_manager_back(&self) { self.manager_uses(self.user_pointer); }
+    /// The window the manager has given its idle keyboard to.
+    pub fn manager_at(&self) -> u32 { self.device.as_ref().and_then(|d| self.c.xinput_xi_get_focus(d.keyboard).ok()?.reply().ok()).map_or(0, |r| r.focus) }
+    pub fn give_user(&self, w: u32) { let _ = self.c.xinput_xi_set_focus(w, x11rb::CURRENT_TIME, self.user_keyboard); let _ = self.c.sync(); }
 
     fn remove(&self, pointer: u16) {
         let gone = HierarchyChange { len: 3, data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: pointer, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) };
@@ -254,7 +295,19 @@ impl X {
     pub fn adopt(&mut self, w: u32, on: bool) {
         if on && self.device().is_err() { return; }
         let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
+        self.adopted.retain(|a| *a != w);
+        if on { self.adopted.push(w); }
         let _ = self.c.xinput_xi_set_client_pointer(w, if on { d.pointer } else { self.user_pointer }).map(|r| r.check());
+    }
+
+    /// Chromium listens to one keyboard only, the one made last. When another agent has made its own since, ours is made anew.
+    pub fn be_heard(&mut self) {
+        let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
+        let (pointer, keyboard) = (d.pointer, d.keyboard);
+        if self.devices().iter().rfind(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD).is_none_or(|d| d.deviceid == keyboard) { return; }
+        self.remove(pointer);
+        self.device = None;
+        if self.device().is_ok() { for w in self.adopted.clone() { self.adopt(w, true); } }
     }
 
     /// Point our keyboard at a window. The user's keyboard keeps pointing at theirs.
@@ -287,16 +340,21 @@ impl X {
     /// Take our keyboard away from whatever it points at.
     pub fn unfocus(&mut self) {
         let Some(keyboard) = self.device.as_ref().filter(|d| d.own).map(|d| d.keyboard) else { return };
-        // Onto a tiny window of our own: pointing it at nothing makes window managers look for something to focus.
-        if self.rest == 0 {
-            let Ok(id) = self.c.generate_id() else { return };
-            let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
-            let _ = self.c.map_window(id);
-            self.rest = id;
-        }
-        let _ = self.c.xinput_xi_set_focus(self.rest, x11rb::CURRENT_TIME, keyboard);
+        let Some(rest) = self.resting() else { return };
+        let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, keyboard);
         self.remind_manager();
         let _ = self.c.sync();
+    }
+    /// A tiny window of our own for a keyboard that is not in use: pointing it at nothing makes window managers look for something to focus.
+    fn resting(&mut self) -> Option<u32> {
+        if self.rest == 0 {
+            let id = self.c.generate_id().ok()?;
+            let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+            let _ = self.c.map_window(id);
+            let _ = self.c.sync();
+            self.rest = id;
+        }
+        Some(self.rest)
     }
 
     /// Window managers grab plain clicks to focus and raise the clicked window, for any pointer. While this unused
@@ -503,6 +561,17 @@ impl Drop for X {
         for code in std::mem::take(&mut self.borrowed) { let _ = self.map_key(code, 0); }
         if let Some(d) = &self.device { if d.own { self.remove(d.pointer); let _ = self.c.sync(); } }
     }
+}
+
+/// A killed agent cannot take its pointers away. A second process waits for the end of this one and does it then.
+fn outlive() {
+    use std::{os::unix::process::CommandExt, process::{Child, Command, Stdio}, sync::OnceLock};
+    static HELPER: OnceLock<Option<Child>> = OnceLock::new();
+    HELPER.get_or_init(|| Command::new(std::env::current_exe().ok()?).args(["--tidy-after", &std::process::id().to_string()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().ok());
+}
+pub fn tidy_after(pid: u32) {
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink()); // ends with that process
+    if let Ok(x) = X::connect() { x.tidy_up(|p| p == pid); let _ = x.c.sync(); }
 }
 
 fn char_sym(c: char) -> u32 { let n = c as u32; if (0x20..0x7f).contains(&n) || (0xa0..0x100).contains(&n) { n } else { 0x0100_0000 | n } }

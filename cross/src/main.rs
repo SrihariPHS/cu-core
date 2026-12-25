@@ -8,6 +8,7 @@
 #[cfg(target_os = "linux")] mod space;
 #[cfg(target_os = "linux")] mod x11;
 #[cfg(windows)] mod windows;
+mod dates;
 mod engine;
 mod files;
 mod platform;
@@ -34,7 +35,7 @@ const GUIDE: &str = "Computer use for this computer. Works in the background: th
 
 const ACT: &str = "Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the last screenshot. Steps:
 {click:T} (+times:n, mods:\"ctrl\") {double_click:T} {right_click:T} {hover:T} {drag:T,to:T}
-{set:T,value:V} text field (replaces all), checkbox (true/false), drop-down (option name), slider (number)
+{set:T,value:V} text field (replaces all), checkbox (true/false), a branch that opens and closes (true/false), drop-down (option name), slider (number)
 {type:\"text\"} at the caret (+into:T) {key:\"ctrl+s\"} (+times:n) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:\"words\"} select them, to format or copy
 {menu:\"Format > Bold\"} {scroll:T,dy:-10} {scroll:T,to:\"bottom\"} {scroll_to:T}
 {wait_for:\"text\"} {wait_gone:\"text\"} (+timeout seconds, default 5) {expect:\"text\"} or {expect:T,value:V} fail unless true, {expect_gone:\"text\"} {window:\"title\"} switch window {app:\"Name\"} continue in another app
@@ -158,6 +159,7 @@ fn main() {
         #[cfg(target_os = "linux")] match space::enter(&args) { Ok(code) => std::process::exit(code), Err(e) => { eprintln!("{e}"); std::process::exit(1) } }
         #[cfg(not(target_os = "linux"))] { eprintln!("--space needs Linux"); std::process::exit(2) }
     }
+    #[cfg(target_os = "linux")] if let [a, pid] = &args[..] { if let ("--tidy-after", Ok(pid)) = (a.as_str(), pid.parse()) { return x11::tidy_after(pid); } }
     let get = |i: usize| args.get(i).cloned().unwrap_or_default();
     let (tool, call) = match get(0).as_str() {
         "mcp" => return mcp(),

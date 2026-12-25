@@ -26,7 +26,28 @@ One daemon holds the permissions and the warm state; `cu` is a small C client th
 - `Sessions.swift`: one session per connection, with its own window per app. Agents take turns in an app; a turn is given up while
   waiting. Before any key, the caret must be in this agent's own window, or nothing is typed.
 - Save and Open panels of sandboxed apps belong to another process. Keys for them go to whoever really owns the window.
+- An app only takes note that a document has changed when it is done with an event. Text written through accessibility is none, so
+  an event that means nothing follows it; without one the document closes without a question and the text is lost.
+- Posted keys are on their way for a while, and a press through accessibility would overtake them. Typing ends when the field shows
+  the text, not when the keys are sent.
+- Rows out of view cost an app milliseconds each. What they said is remembered as a hint where to look, never as an answer: a hit is
+  read again, and a search that ran out of time goes on where it stopped. "Gone" says so when not every row was looked at.
+- Nothing goes by an app's name. What a control is follows from what it can do (it has an on and an off, it opens, it holds text),
+  and `tests/strange.py` drives apps built to be unfamiliar. What cannot be told that way is per toolkit, not per app: Chromium
+  describes its pages only when asked, and has to be asked again when another program switched that off.
+- An open native menu takes the whole keyboard, whoever opened it. While an agent works, a tap on real key presses hands them to the
+  app in front (`UserKeys` in `KeyFocus.swift`), so the user can go on writing with an agent's menu open.
+- Many boxes are only taken note of when they are left. After writing in one, the caret goes somewhere else before the next press or
+  at the end of the act, and comes back. A page may draw itself anew for that, so what is pressed next is looked up again: a press on
+  a control that has just been replaced succeeds and nobody hears of it.
+- Saying yes is no proof. A web slider in Chromium accepts a value and stays where it is, a number box says it gave up the caret and
+  keeps it, and the option that is chosen already is un-chosen by a press. So what a step was to change is looked at afterwards.
+- Buttons that open and close say `open` or `closed`, and a cell of a table is found as "row, column".
 - Parts of a window that no element covers are compared with the picture once, so a canvas is pointed out instead of missed.
+
+`tests/fuzz.py` looks for the faults nobody thought of: it makes up windows and pages, with controls, names, moods (slow, frozen for
+moments, drawing themselves anew) and orders of steps from a seed, and compares what cu reports with what the app itself says it was
+told. The same seeds run on every system; see `tests/fuzz/README.md`.
 
 ## Linux and Windows (`cross/`)
 

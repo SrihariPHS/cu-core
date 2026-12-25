@@ -23,7 +23,7 @@ let tools: [[String: Any]] = [
     ["name": "act", "description": """
         Run steps on an app in order, in the background, then return what changed; that is your verification. Batch every step you can predict. A target is an id, a label (found when its step runs, so it may appear during the batch), or [x,y] in the window's picture (screenshot). Steps:
         {click:T} (+times:n, mods:"cmd" or "shift" to choose several rows) {double_click:T} {right_click:T} {hover:T} {drag:T,to:T} (a card on a web page, or a file: with foreground:true)
-        {set:T,value:V} text field (replaces all), checkbox (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
+        {set:T,value:V} text field (replaces all), checkbox (true/false), a branch that opens and closes (true/false), popup (option name), slider (number), date or time (2027-03-14, 14:30), file or table row (renames it)
         Save or Export panel: {key:"cmd+s"},{set:"Save As:",value:"/full/folder/name"},{click:"Save"} picks the folder too
         {type:"text"} at the caret (+into:T) {key:"cmd+s"} (+times:n; files are moved with cmd+c, then alt+cmd+v in the other folder, which uses the user's clipboard) {replace:T,find,with} edit part of a text (+all:true every place) {select:T,find:"words"} select them, to format or copy
         {menu:"Format > Bold"} {scroll:T,dy:-10} {scroll:T,to:"bottom"} {scroll_to:T}
@@ -36,8 +36,8 @@ let tools: [[String: Any]] = [
         "foreground": ["type": "boolean", "description": "bring the app to the front for this act, then give the screen back. Default is background"], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "Picture of an app's window (or the whole screen). Use [x,y] pixels of it as targets in act. Only needed for things state cannot show.",
      "inputSchema": ["type": "object", "properties": ["app": ["type": "string"]]]],
-    ["name": "open", "description": "Start an app in the background, or open a file or url in it (quicker and surer than its Open dialog), and return its state.",
-     "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "file": ["type": "string", "description": "path or url to open in the app"]]]],
+    ["name": "open", "description": "Start an app in the background, or open a file or url in it (quicker and surer than its Open dialog), and return its state. Finder with a folder shows it, with a file it shows and selects that file: no need to go there by keys.",
+     "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "file": ["type": "string", "description": "full path or url to open in the app"]]]],
 ]
 
 func mcp(_ msg: [String: Any]) -> String? {
@@ -49,7 +49,7 @@ func mcp(_ msg: [String: Any]) -> String? {
     case "initialize":
         let version = (msg["params"] as? [String: Any])?["protocolVersion"] as? String ?? "2025-06-18"
         result = ["protocolVersion": version, "capabilities": ["tools": [:] as [String: Any]],
-                  "serverInfo": ["name": "cu-core", "version": "3.1.0"], "instructions": guide]
+                  "serverInfo": ["name": "cu-core", "version": "3.2.0"], "instructions": guide]
     case "tools/list":
         result = ["tools": tools]
     case "tools/call":

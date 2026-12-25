@@ -2,10 +2,14 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 
 struct CUError: Error, CustomStringConvertible {
     let description: String
-    init(_ message: String) { description = message }
+    /// What came of the step, which says whether it may be done again: see `carryOut`.
+    enum Miss { case final, unfound, unopened, several, effect }
+    let miss: Miss
+    init(_ message: String, _ miss: Miss = .final) { description = message; self.miss = miss }
 }
 
 func json(_ object: Any) -> String {
@@ -45,7 +49,11 @@ func liveApps() -> [NSRunningApplication] {
 var appCache: [String: NSRunningApplication] = [:]
 
 func runningApp(_ query: String) -> NSRunningApplication? {
-    if let pid = Int32(query) { return NSRunningApplication(processIdentifier: pid) }
+    if let pid = Int32(query) {
+        // On a busy Mac the system can have no answer for a moment about an app that is running.
+        for _ in 0..<20 { if let app = NSRunningApplication(processIdentifier: pid) { return app }; if kill(pid, 0) != 0 { break }; Thread.sleep(forTimeInterval: 0.025) }
+        return nil
+    }
     sharedLock.lock(); defer { sharedLock.unlock() }
     // Same name again (the common case): ~0 ms instead of a ~15 ms pid scan.
     if let cached = appCache[query], !cached.isTerminated { return cached }
@@ -112,6 +120,14 @@ func orMain(_ listed: [AXUIElement], _ app: AXUIElement) -> [AXUIElement] {
 
 func attrString(_ element: AXUIElement, _ name: String) -> String? { attr(element, name) as? String }
 func attrBool(_ element: AXUIElement, _ name: String) -> Bool { (attr(element, name) as? Bool) == true }
+/// Still a part of its app. A view that was taken out of its window goes on answering, but hangs on nothing.
+func attached(_ e: AXUIElement) -> Bool {
+    guard let role = attrString(e, kAXRoleAttribute) else { return false }
+    if attrElement(e, kAXWindowAttribute) != nil || ["AXWindow", "AXSheet", "AXApplication", "AXMenuBar"].contains(role) { return true }
+    var node = e
+    for _ in 0..<60 { guard let up = attrElement(node, kAXParentAttribute) else { return ["Application", "Window", "Sheet", "Drawer"].contains(roleOf(node)) }; node = up }
+    return true
+}
 func roleOf(_ element: AXUIElement) -> String { (attrString(element, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "") }
 func canSet(_ e: AXUIElement, _ name: String) -> Bool {
     var settable = DarwinBoolean(false)
@@ -128,13 +144,50 @@ func actions(_ element: AXUIElement) -> [String] {
 
 /// Perform an action. "Cannot complete" means the app took the message but is now busy inside it (a modal
 /// dialog or an open menu does exactly this), so it counts as done: repeating it would press twice.
+/// Known at once: the list of running apps is brought up to date a little later.
+func hasQuit(_ app: NSRunningApplication) -> Bool { app.isTerminated || kill(app.processIdentifier, 0) != 0 && errno == ESRCH }
+
 func perform(_ element: AXUIElement, _ action: String) -> Bool {
     let r = AXUIElementPerformAction(element, action as CFString)
-    return r == .success || r == .cannotComplete
+    if r != .success, tracing { fputs("   \(action) on \(roleOf(element)): \(r.rawValue)\n", stderr) }
+    if r == .success || r == .cannotComplete { return true }
+    // One that was gone before says so (invalid). This one was there, and what it did took it away before it could answer.
+    guard r == .failure || r == .attributeUnsupported, action == kAXPressAction else { return false }
+    for _ in 0..<25 { if !attached(element) { return true }; usleep(20000) }
+    return false
 }
 
 func appElement(_ pid: pid_t) -> AXUIElement { AXUIElementCreateApplication(pid) }
-func focusedElement(_ pid: pid_t) -> AXUIElement? { attrElement(appElement(pid), kAXFocusedUIElementAttribute) }
+func focusedElement(_ pid: pid_t) -> AXUIElement? {
+    let app = appElement(pid)
+    if let e = attrElement(app, kAXFocusedUIElementAttribute) { return e }
+    // An app that is not in front often says nothing about a page it shows. The box on the page knows whether the caret is in it.
+    guard let e = caretLock.withLock({ carets[pid] }), attrBool(e, kAXFocusedAttribute) else { return nil }
+    let there = topWindow(attrElement(e, kAXWindowAttribute)), here = topWindow(attrElement(app, kAXFocusedWindowAttribute))
+    return here == nil || same(there, here) ? e : nil
+}
+/// The same two for someone who is about to type: an app that is frozen for a moment gives no answer, and that is not an answer.
+func patiently(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    let stop = CACurrentMediaTime() + 3
+    while true {
+        var value: CFTypeRef?
+        let r = AXUIElementCopyAttributeValue(e, name as CFString, &value)
+        if r == .success { return value }
+        guard r == .cannotComplete, CACurrentMediaTime() < stop else { return nil }
+        usleep(20000)
+    }
+}
+func textNow(_ e: AXUIElement) -> String? { patiently(e, kAXValueAttribute) as? String }
+func caretBox(_ pid: pid_t) -> AXUIElement? {
+    if let e = focusedElement(pid) { return e }
+    _ = patiently(appElement(pid), kAXFocusedUIElementAttribute)
+    if let e = caretLock.withLock({ carets[pid] }) { _ = patiently(e, kAXFocusedAttribute) }
+    return focusedElement(pid)
+}
+private let caretLock = NSLock()
+private nonisolated(unsafe) var carets: [pid_t: AXUIElement] = [:]
+/// The box that was given the caret last, or was seen to have it.
+func caretWent(to e: AXUIElement, _ pid: pid_t) { caretLock.withLock { carets[pid] = e } }
 
 /// What a person would call the element.
 func nameOf(_ e: AXUIElement) -> String {

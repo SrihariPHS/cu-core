@@ -42,16 +42,22 @@ install: app build/cu
 # and works only in its own two apps, in its own folder, and in Calculator and Finder.
 export CU_SOCK ?= $(HOME)/.cu/test.sock
 test: all
-	sh tests/fixture/build.sh && sh tests/textedit.sh
-	build/cu-core & pid=$$!; sleep 1; for t in client fixture host background agents web; do python3 tests/$$t.py || bad=1; done; kill $$pid; test -z "$$bad"
+	sh tests/fixture/build.sh && sh tests/strange/build.sh && sh tests/textedit.sh
+	build/cu-core & pid=$$!; sleep 1; for t in client fixture host background panels strange agents web; do python3 tests/$$t.py || bad=1; done; kill $$pid; test -z "$$bad"
+
+# Windows and pages made up from a seed. SEED=n makes others, PAGES=n more of them.
+SEED ?= 1000
+PAGES ?= 6
+fuzz: all
+	build/cu-core & pid=$$!; sleep 1; for look in chrome webkit swiftui appkit; do sh tests/fuzz/mac.sh $$look --seed $(SEED) --pages $(PAGES) || bad=1; done; kill $$pid; test -z "$$bad"
 
 # Linux and Windows builds and the Linux tests, in a container.
 cross:
 	docker build -t cu-cross cross/docker
 	docker run --rm --init -v "$(CURDIR)":/repo cu-cross sh -c 'export CU=/repo/cross/target/release/cu; cargo test --release && cargo build --release && cargo build --release --target x86_64-pc-windows-gnu \
-		&& for t in "gtk.py" "gtk.py gtk4" agents.py "web.py chromium" "web.py firefox-esr"; do $$CU --space -- python3 tests/$$t || exit 1; done'
+		&& for t in "gtk.py" "gtk.py gtk4" tree.py agents.py "web.py chromium" "web.py firefox-esr"; do $$CU --space -- python3 tests/$$t || exit 1; done'
 
 clean:
 	rm -rf build
 
-.PHONY: all app install test cross clean
+.PHONY: all app install test fuzz cross clean
