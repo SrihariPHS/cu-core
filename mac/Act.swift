@@ -49,6 +49,7 @@ final class Act {
     private var filledWith: String?
     private var offered = Set<String>()  // what was on screen when it was filled, by kind and name, and by id
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
+    private var justLeft = false  // a box on a page, on the way to what is pressed now
     private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
@@ -1014,7 +1015,11 @@ final class Act {
             box = now
         }
         guard hasCaret(box) else { return }
-        if isWeb(box) { guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return } }
+        if isWeb(box) {
+            // Chromium says yes to this for a box with a number and does nothing: the page itself takes the caret from any.
+            guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
+            if !settledFor(0.1, { !hasCaret(box) }), let page = webArea(of: box) { _ = setAttr(page, kAXFocusedAttribute, kCFBooleanTrue) }
+        }
         else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.7) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
         _ = settledFor(0.3) { !hasCaret(box) }
@@ -1092,7 +1097,14 @@ final class Act {
     private func clickOnce(_ target: Target, right: Bool, count: Int, mods: CGEventFlags) throws {
         guard case .element(var e) = target else { if right { try menuNext() }; return try press(target, right: right, count: count, flags: mods) }
         // Not for what turned up since, such as a town offered for what was written: it would go away.
-        if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil { leaveBox(); e = successor(e) }
+        if filled != nil, let id = mem.idOf[ElementKey(e)], start[id] != nil {
+            let was = CACurrentMediaTime(), page = isWeb(e)
+            leaveBox()
+            // What was written is taken note of now, and the page may draw itself anew for it: a press on what stood there is lost.
+            if page { pressedOnPage = was; letPageAnswer(); justLeft = true }
+            e = successor(e)
+        }
+        defer { justLeft = false }
         let target = Target.element(e)
         if right {
             try menuNext()
@@ -1167,7 +1179,11 @@ final class Act {
                 return
             }
         }
-        if perform(e, kAXPressAction) || selectRow(e) { return }
+        if perform(e, kAXPressAction) || selectRow(e) {
+            // The page was slower than that. To choose the same one of several again does no harm.
+            if justLeft, roleOf(e) == "RadioButton", !settledFor(0.3, { text(attr(successor(e), kAXValueAttribute)) == "1" }), !attached(e) { _ = perform(successor(e), kAXPressAction) }
+            return
+        }
         // Drawn anew between looking and pressing.
         if !attached(e), case let now = successor(e), !same(now, e), perform(now, kAXPressAction) { return }
         try press(target)
@@ -1653,10 +1669,11 @@ final class Act {
 
     // MARK: What web pages have of their own
 
-    private func isWeb(_ e: AXUIElement) -> Bool {
+    private func isWeb(_ e: AXUIElement) -> Bool { webArea(of: e) != nil }
+    private func webArea(of e: AXUIElement) -> AXUIElement? {
         var node: AXUIElement? = e
-        for _ in 0..<60 { guard let n = node else { break }; let r = roleOf(n); if r == "WebArea" { return true }; if r == "Window" { break }; node = attrElement(n, kAXParentAttribute) }
-        return false
+        for _ in 0..<60 { guard let n = node else { break }; let r = roleOf(n); if r == "WebArea" { return n }; if r == "Window" { break }; node = attrElement(n, kAXParentAttribute) }
+        return nil
     }
     /// Chromium shows the chosen one of the options under a list that is closed.
     private func listIsOpen(_ e: AXUIElement) -> Bool { attr(e, kAXExpandedAttribute) == nil || attrBool(e, kAXExpandedAttribute) || openMenu(of: e) != nil }
@@ -1687,6 +1704,7 @@ final class Act {
     private func pick(_ option: String, from e: AXUIElement) throws {
         var e = e
         let shows = { e = self.successor(e); return text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
+        if shows() { return try closeList(e) }  // Chromium takes the choice back when the chosen one is pressed again
         if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) { return try closeList(e) }
         if !shows() {
             try closeList(e)
