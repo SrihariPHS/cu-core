@@ -14,7 +14,7 @@ jobs:
       - run: |
           gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
           cargo build --release && cp target/release/cu.exe new.exe
-          git checkout -q origin/rows-first -- src Cargo.toml Cargo.lock; touch src/*.rs; cargo build --release && cp target/release/cu.exe base.exe
+          git checkout -q origin/main -- src Cargo.toml Cargo.lock; touch src/*.rs; cargo build --release && cp target/release/cu.exe base.exe
           sha1sum *.exe
       - uses: actions/upload-artifact@v4
         with: { name: built, path: "cross/*.exe" }
@@ -24,11 +24,11 @@ jobs:
     env: { CU_TRACE: 1 }
     strategy:
       fail-fast: false
-      matrix: { v: [new, base], how: ["wpf --kind menu --mood slow --seed 90000", "wpf --kind menu --mood slow --seed 91000", "wpf --seed 92000", "winforms --kind menu --seed 93000", "edge --seed 94000"] }
+      matrix: { v: [new, base], how: ["edge --seed 153610 --front", "edge --seed 153610 --front --covered", "edge --seed 153600 --front", "edge --seed 153620 --front"] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: built, path: cross }
-      - run: CU="$(cygpath -w "$PWD/${{ matrix.v }}.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.how }} --pages 500 --seconds 240 -v 2>&1
+      - run: CU="$(cygpath -w "$PWD/${{ matrix.v }}.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.how }} --pages 500 --seconds 60 -v 2>&1
