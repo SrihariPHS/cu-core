@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         v: [new]
-        how: ["winforms --seed 149600 --front --mood slow", "winforms --seed 149611 --front", "winforms --seed 156616 --front", "winforms --seed 21 --kind number --mood slow", "winforms --seed 730000 --kind number --mood slow", "winforms --seed 730000 --mood slow", "winforms --seed 750000 --mood slow --front", "winforms --seed 760000 --front", "winforms --seed 770000", "edge --seed 740000 --mood slow", "edge --seed 740006", "edge --seed 750000 --mood slow --front", "edge --seed 760000 --kind count --mood slow", "edge --seed 770000 --mood slow --covered", "wpf --seed 750000 --mood slow", "wpf --seed 760000 --front"]
+        how: ["edge --seed 740006 --mood slow", "edge --seed 740006 --mood slow --covered", "edge --seed 760000 --kind count --mood slow", "edge --seed 810000 --kind count --mood slow", "edge --seed 158604 --mood shift --front", "edge --seed 158614 --mood shift --front --kind select", "edge --seed 820000 --kind select --mood slow", "winforms --seed 149600 --front --mood slow", "winforms --seed 158316 --kind number", "winforms --seed 158301 --mood slow --covered", "winforms --seed 760000 --front", "winforms --seed 830000 --kind area --mood slow", "winforms --seed 840000 --kind text --mood redraw", "winforms --seed 850000 --kind number --mood slow --front", "winforms --seed 860000 --mood redraw --front", "wpf --seed 870000 --mood slow"]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
