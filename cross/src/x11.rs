@@ -2,7 +2,8 @@
 //! clicks and keys never touch the user's, and several agents can type in different windows at the same moment.
 use crate::platform::{Mods, Mouse, Picture, Point, Rect, Res};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, HierarchyChange, HierarchyChangeData, HierarchyChangeDataAddMaster, HierarchyChangeDataRemoveMaster};
@@ -16,7 +17,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
-        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, }
+        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, }
 }
 
 #[derive(Clone, Debug)]
@@ -29,12 +30,25 @@ pub type Pair = (u16, String);
 pub struct X {
     c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
-    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: std::time::Instant, began: std::time::Instant, still: Vec<(u16, u32)>,
+    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, changes: u8, helper: bool, still: Vec<(u16, u32)>,
 }
 
 fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
 
+// Only requests to the server while it is ours. Apps cannot answer until we let go.
+struct Grab<'a>(&'a RustConnection);
+impl Drop for Grab<'_> {
+    fn drop(&mut self) { let _ = self.0.ungrab_server(); let _ = self.0.flush(); }
+}
+
 impl X {
+    fn grab(&self) -> Option<Grab<'_>> {
+        let request = self.c.grab_server().ok()?;
+        let guard = Grab(&self.c);
+        request.check().ok()?;
+        Some(guard)
+    }
+
     pub fn connect() -> Res<X> {
         let (c, n) = x(x11rb::connect(None))?;
         let root = c.setup().roots[n].root;
@@ -46,7 +60,7 @@ impl X {
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
         Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7,
-            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: std::time::Instant::now(), began: std::time::Instant::now(), still: vec![] })
+            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), changes: 0, helper: false, still: vec![] })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -295,15 +309,20 @@ impl X {
     /// It has been taken away.
     pub fn forget(&mut self) { self.device = None; }
 
-    /// Go on with taking away `free`, the old ones and the idle one of the window manager. True when there is nothing left to do.
+    /// Go on with taking away `free`, the old ones and the idle one of the window manager. True when we can sleep until the next act.
     pub fn part(&mut self, free: &mut Option<Pair>) -> bool {
-        if self.going.is_empty() {
-            self.going.append(&mut self.old);
-            self.going.extend(free.take());
-            self.going.extend(self.spare());
-            self.device = None;
-            if self.going.is_empty() { return true; }
-            self.park();
+        if self.rounds == 0 {
+            if free.is_some() || !self.old.is_empty() || self.device.is_some() {
+                self.going.append(&mut self.old);
+                self.going.extend(free.take());
+                self.going.extend(self.spare());
+                self.device = None;
+                self.changes = 0;
+            }
+            // A desktop that never settles can wait for the next act or the next agent.
+            if self.going.is_empty() || self.changes >= 8 { return true; }
+            if Instant::now() < self.retry { return false; }
+            if !self.park() { return self.try_later(); }
             self.rounds = 3;
             self.ask_all();
         }
@@ -316,27 +335,36 @@ impl X {
         if !self.left.is_empty() { return false; }
         // GTK answers when it reads the question, and has yet to do what it has read before. It reads on when that is done.
         self.rounds -= 1;
-        // All the last answers have to be fresh.
-        if self.rounds == 0 && self.began.elapsed() > Duration::from_millis(30) { self.rounds = 2; }
         if self.rounds == 2 { self.still = self.pointed(); }
         if self.rounds > 0 { self.ask_all(); return false; }
-        if !self.remove() { self.rounds = 3; self.ask_all(); return false; }
-        self.old.is_empty()
+        if !self.remove() { return self.try_later(); }
+        self.old.is_empty() && free.is_none() && self.device.is_none()
     }
 
-    fn park(&mut self) {
-        let (Some(rest), Ok(spot)) = (self.resting(), self.c.generate_id()) else { return };
-        // At the edge, but in no corner: those may do something for the user.
-        let x = self.c.get_geometry(self.root).ok().and_then(|r| r.reply().ok()).map_or(0, |g| g.width / 3) as i16;
-        let _ = self.c.create_window(0, spot, self.root, x, 0, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
-        let _ = self.c.configure_window(spot, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
-        let _ = self.c.map_window(spot);
+    fn try_later(&mut self) -> bool {
+        self.retry = Instant::now() + Duration::from_millis(50 << self.changes);
+        self.changes += 1;
+        false
+    }
+
+    fn park(&mut self) -> bool {
+        let Some(rest) = self.resting() else { return false };
+        if self.spot == 0 {
+            let Ok(spot) = self.c.generate_id() else { return false };
+            // At the edge, but in no corner: those may do something for the user.
+            let x = self.c.get_geometry(self.root).ok().and_then(|r| r.reply().ok()).map_or(0, |g| g.width / 3) as i16;
+            let made = self.c.create_window(0, spot, self.root, x, 0, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+            if !made.is_ok_and(|r| r.check().is_ok()) { return false; }
+            let _ = self.c.configure_window(spot, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+            let _ = self.c.map_window(spot);
+            self.spot = spot;
+        }
+        let Some(_grab) = self.grab() else { return false };
         for d in self.devices().iter().filter(|d| self.going.iter().any(|g| is(d, g))) {
-            let _ = self.c.xinput_xi_warp_pointer(x11rb::NONE, spot, 0, 0, 0, 0, 0, 0, d.deviceid);
+            let _ = self.c.xinput_xi_warp_pointer(x11rb::NONE, self.spot, 0, 0, 0, 0, 0, 0, d.deviceid);
             let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.attachment);
         }
-        let _ = self.c.sync();
-        self.spot = spot;
+        true
     }
 
     /// Ask every app whether it has read all it was told so far (made for "not responding" checks).
@@ -344,7 +372,7 @@ impl X {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1 << 20);
         self.asked = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.left.clear();
-        (self.looked, self.began) = (std::time::Instant::now(), std::time::Instant::now());
+        self.looked = Instant::now();
         let _ = self.c.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY));
         let mut all = self.words(self.root, self.atoms._NET_CLIENT_LIST);
         all.extend(self.all());
@@ -359,9 +387,13 @@ impl X {
     }
     /// Which connection a window was made by: what one of its windows answers goes for all of them.
     fn connection(&self, w: Window) -> u32 { w & !self.c.setup().resource_id_mask }
-    fn answered(&mut self, m: &ClientMessageEvent) {
+    fn reply_to(&self, m: &ClientMessageEvent, number: u32) -> Option<Window> {
         let d = m.data.as_data32();
-        if m.window == self.root && d[1] == self.asked { self.left.remove(&self.connection(d[2])); }
+        (m.window == self.root && m.type_ == self.atoms.WM_PROTOCOLS && m.format == 32 && d[0] == self.atoms._NET_WM_PING
+            && d[1] == number && d[3] == std::process::id()).then_some(d[2])
+    }
+    fn answered(&mut self, m: &ClientMessageEvent) {
+        if let Some(w) = self.reply_to(m, self.asked) { self.left.remove(&self.connection(w)); }
     }
 
     /// Where every keyboard points.
@@ -372,15 +404,15 @@ impl X {
     /// Not if any keyboard has moved since the apps were asked. A window of GTK 3 that gets one asks where each pointer is that it knows of,
     /// and ends if one of them is gone and it has not read that yet. Nobody can move one while the server is ours.
     fn remove(&mut self) -> bool {
-        let _ = self.c.grab_server();
-        if self.pointed() != self.still { let _ = self.c.ungrab_server(); let _ = self.c.sync(); return false; }
+        let Some(grab) = self.grab() else { return false };
+        if self.pointed() != self.still { return false; }
         // Another agent may be tidying up as well, and the number be somebody else's by now.
         let gone: Vec<_> = self.devices().iter().filter(|d| self.going.iter().any(|g| is(d, g))).map(|d| HierarchyChange { len: 3,
             data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: d.deviceid, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) }).collect();
-        if !gone.is_empty() { if let Ok(Err(e)) = self.c.xinput_xi_change_hierarchy(&gone).map(|r| r.check()) { eprintln!("could not remove {:?}: {e:?}", self.going); } }
-        let _ = self.c.ungrab_server();
+        if !gone.is_empty() && !self.c.xinput_xi_change_hierarchy(&gone).is_ok_and(|r| r.check().is_ok()) { return false; }
+        drop(grab);
         // Only now: they would fall on whatever is under it.
-        let _ = self.c.destroy_window(self.spot);
+        let _ = self.c.destroy_window(std::mem::take(&mut self.spot));
         // No more answers are awaited, and nobody reads along from here on.
         let _ = self.c.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT));
         let _ = self.c.sync();
@@ -461,11 +493,15 @@ impl X {
         if self.rest == 0 {
             let id = self.c.generate_id().ok()?;
             let _ = self.c.create_window(0, id, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
-            let _ = self.c.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, format!("cu {}", std::process::id()).as_bytes());
             let _ = self.c.map_window(id);
             // It has to outlast us, for as long as our keyboard is there: without it window managers look for something to focus, which
             // is the app we were in, and give it the user's keyboard. `tidy_after` takes it away.
-            let _ = self.c.set_close_down_mode(CloseDown::RETAIN_PERMANENT);
+            if !self.helper {
+                if let Some(mark) = remember(id) {
+                    self.c.change_property8(PropMode::REPLACE, id, self.atoms._CU_CORE_PARKED, AtomEnum::STRING, &mark).ok()?.check().ok()?;
+                    let _ = self.c.set_close_down_mode(CloseDown::RETAIN_PERMANENT);
+                }
+            }
             let _ = self.c.sync();
             self.rest = id;
         }
@@ -625,7 +661,7 @@ impl X {
         let end = std::time::Instant::now() + Duration::from_millis(250);
         while std::time::Instant::now() < end {
             while let Ok(Some(e)) = self.c.poll_for_event() {
-                if let Event::ClientMessage(m) = e { let d = m.data.as_data32(); if m.window == self.root && d[1] == self.pings && d[2] == w { return; } }
+                if let Event::ClientMessage(m) = e { if self.reply_to(&m, self.pings) == Some(w) { return; } }
             }
             std::thread::sleep(Duration::from_micros(200));
         }
@@ -683,26 +719,40 @@ impl Drop for X {
 fn is(d: &xinput::XIDeviceInfo, pair: &Pair) -> bool { d.deviceid == pair.0 && d.type_ == xinput::DeviceType::MASTER_POINTER && d.name == pair.1.as_bytes() }
 
 /// An agent that is done, or killed, cannot wait to take its pointers away. A second process waits for the end of this one and does it then.
-fn outlive() {
+fn outlive() -> Option<&'static std::process::Child> {
     use std::{os::unix::process::CommandExt, process::{Child, Command, Stdio}, sync::OnceLock};
     static HELPER: OnceLock<Option<Child>> = OnceLock::new();
-    HELPER.get_or_init(|| Command::new(std::env::current_exe().ok()?).args(["--tidy-after", &std::process::id().to_string()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().ok());
+    HELPER.get_or_init(|| Command::new(std::env::current_exe().ok()?).args(["--tidy-after", &std::process::id().to_string()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().ok()).as_ref()
+}
+
+// Tell the helper exactly which window to look for, and how to tell if its number has been used again.
+fn remember(id: Window) -> Option<[u8; 20]> {
+    let mut mark = [0; 20];
+    mark[..4].copy_from_slice(&id.to_ne_bytes());
+    std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut mark[4..]).ok()?;
+    outlive()?.stdin.as_ref()?.write_all(&mark).ok()?;
+    Some(mark)
 }
 pub fn tidy_after(pid: u32) {
-    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink()); // ends with that process
+    let mut marks = vec![];
+    let mut mark = [0; 20];
+    while std::io::stdin().read_exact(&mut mark).is_ok() { marks.push(mark); } // ends with that process
     // An app that hangs for longer than this is left to the next agent.
     if let Ok(mut x) = X::connect() {
+        x.helper = true; // Our own windows go with the connection, even if we give up.
         x.tidy_up(|p| p == pid);
         let end = std::time::Instant::now() + Duration::from_secs(600);
         while !x.part(&mut None) {
-            if std::time::Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { return; }
+            if Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { break; }
             std::thread::sleep(Duration::from_millis(5));
             x.user_acted();
         }
-        let name = format!("cu {pid}");
-        // Ours cannot be seen, so nobody's own window of that name is taken for one.
-        let unseen = |w: Window| x.c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.class == WindowClass::INPUT_ONLY && r.override_redirect);
-        for w in x.all() { if x.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 16).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.value == name.as_bytes()) && unseen(w) { let _ = x.c.kill_client(w); } }
+        for mark in marks {
+            let w = Window::from_ne_bytes(mark[..4].try_into().unwrap());
+            let Some(_grab) = x.grab() else { return };
+            if x.c.get_property(false, w, x.atoms._CU_CORE_PARKED, AtomEnum::STRING, 0, 5).ok().and_then(|r| r.reply().ok())
+                .is_some_and(|r| r.format == 8 && r.bytes_after == 0 && r.value == mark) { let _ = x.c.kill_client(w); }
+        }
         let _ = x.c.sync();
     }
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """An agent's own pointer and keyboard come and go without harm: while they are there Chromium does not hear the user's keys, and GTK ends
 if they go before it has read that they were over it.   cu --space -- python3 tests/devices.py"""
-import json, os, signal, subprocess, sys, tempfile, threading, time
+import ctypes, json, os, signal, subprocess, sys, tempfile, threading, time
 from client import Agent, check, done
 
 here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp(); USER = d + "/user.json"
@@ -24,6 +24,30 @@ steps = lambda i: ({"click": "Search items"}, {"key": "ctrl+a"}, {"type": f"x {i
 
 a = Agent(); o = a.act("Alpha", *steps(0)); check(not o[1] and until(lambda: ours() == 0, 2), "an agent that rests has no pointer and keyboard", (o[0], sh("xinput", "list")))
 o = a.act("Alpha", *steps(1)); check(not o[1], "the next act makes new ones", o[0]); a.close()
+
+# A popup of another app must not keep our pointer. Even one with the same name and kind as our old resting windows.
+x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
+display = ctypes.c_void_p(x.XOpenDisplay(None))
+class Attributes(ctypes.Structure):
+    _fields_ = [("pixels", ctypes.c_ulong * 4), ("gravity_and_backing", ctypes.c_int * 3), ("backing", ctypes.c_ulong * 2),
+                ("save_under", ctypes.c_int), ("masks", ctypes.c_long * 2), ("override_redirect", ctypes.c_int),
+                ("colormap", ctypes.c_ulong), ("cursor", ctypes.c_ulong)]
+attributes = Attributes(override_redirect=1)
+popup = x.XCreateWindow(display, x.XDefaultRootWindow(display), 5, 5, 1, 1, 0, 0, 2, None, 1 << 9, ctypes.byref(attributes))  # InputOnly
+a = Agent(); name = f"cu {a.p.pid}"
+x.XStoreName(display, popup, name.encode()); x.XMapWindow(display, popup); x.XSync(display, 0)
+def owner(pid): sh("xprop", "-id", str(popup), "-f", "_NET_WM_PID", "32c", "-set", "_NET_WM_PID", str(pid))
+owner(os.getpid())
+o = a.act("Alpha", *steps(2))
+check(not o[1] and until(lambda: ours() == 0, 2), "another app's popup does not keep our pointer", o[0])
+owner(apps["gtk3"].pid)
+o = a.act("Alpha", *steps(3)); time.sleep(1)
+check(not o[1] and ours() > 0, "our app's popup keeps the pointer", o[0])
+x.XUnmapWindow(display, popup); x.XSync(display, 0)
+check(until(lambda: ours() == 0, 2), "closing it frees the pointer without another act")
+a.close(); time.sleep(0.3)
+check(name in sh("xprop", "-id", str(popup), "WM_NAME"), "a matching window name does not make a window ours")
+x.XCloseDisplay(display)
 
 def ends(kind, times, stop):
     """Every act by a new agent, as a shell command is. `stop`: the app hangs when the agent goes, and hears of all of it later."""

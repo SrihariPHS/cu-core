@@ -849,8 +849,7 @@ impl Platform for Linux {
     fn leave(&mut self) {
         if let Some(x) = self.x.as_mut() {
             for w in self.adopted.drain(..) { x.adopt(w, false); }
-            // An open menu or suggestion list would close without the pointer it was opened with.
-            if !self.given && !x.windows().iter().any(|w| w.popup) { let spare = x.spare(); self.given = spare.is_some(); self.guard.give(spare, x.old()); }
+            if !self.given { let spare = x.spare(); self.given = spare.is_some(); self.guard.give(spare, x.old()); }
         }
         self.turn = None; self.guard.ease(); self.watch(false); }
 }

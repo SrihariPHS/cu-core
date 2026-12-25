@@ -7,8 +7,23 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, old: Vec<Pair> }
-impl State { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
+struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, owner: u32, look: Option<Instant>, old: Vec<Pair> }
+impl State {
+    fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) }
+
+    fn part(&mut self, x: &mut X) -> bool {
+        x.old().append(&mut self.old);
+        // An open menu or suggestion list would close without the pointer it was opened with.
+        if self.free.is_some() && !self.quit && self.owner != 0 {
+            if self.look.is_some_and(|t| Instant::now() < t) { return false; }
+            if x.windows().iter().any(|w| w.popup && w.pid == self.owner) {
+                self.look = Some(Instant::now() + Duration::from_millis(100));
+                return false;
+            }
+        }
+        x.part(&mut self.free)
+    }
+}
 
 pub struct Guard { shared: Arc<(Mutex<State>, Condvar)>, x: Option<X>, thread: Option<std::thread::JoinHandle<()>> }
 
@@ -46,7 +61,7 @@ impl Guard {
         self.shared.0.lock().unwrap().others = Some(Instant::now() + Duration::from_millis(400));
     }
     /// The act is over and this pointer of ours not needed: it can go, unless the next act comes first and takes it back.
-    pub fn give(&self, pair: Option<Pair>, old: &mut Vec<Pair>) { let mut s = self.shared.0.lock().unwrap(); s.free = pair; s.old.append(old); }
+    pub fn give(&self, pair: Option<Pair>, old: &mut Vec<Pair>) { let mut s = self.shared.0.lock().unwrap(); s.free = pair; s.owner = s.pid; s.look = None; s.old.append(old); self.shared.1.notify_one(); }
     /// False if it is gone.
     pub fn take_back(&self) -> bool { self.shared.0.lock().unwrap().free.take().is_some() }
     /// The agent was asked to change the front window itself.
@@ -98,15 +113,13 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             let mut s = shared.0.lock().unwrap();
             while !s.armed() && !s.quit {
                 if std::mem::take(&mut s.away) { x.call_manager_back(); }
-                x.old().append(&mut s.old);
-                s = if x.part(&mut s.free) { shared.1.wait(s).unwrap() } else { x.user_acted(); shared.1.wait_timeout(s, Duration::from_millis(5)).unwrap().0 };
+                s = if s.part(x) { shared.1.wait(s).unwrap() } else { x.user_acted(); shared.1.wait_timeout(s, Duration::from_millis(5)).unwrap().0 };
             }
             if s.quit {
                 if s.away { x.call_manager_back(); }
                 // Most apps answer at once. Whoever does not is waited for by `tidy_after`.
                 let end = Instant::now() + Duration::from_millis(100);
-                x.old().append(&mut s.old);
-                while !x.part(&mut s.free) && Instant::now() < end { std::thread::sleep(Duration::from_micros(500)); x.user_acted(); }
+                while !s.part(x) && Instant::now() < end { std::thread::sleep(Duration::from_micros(500)); x.user_acted(); }
                 return;
             }
             if x.user_acted() { acted = Some(Instant::now()); }
@@ -123,7 +136,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             }
             if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; }
             else if !s.away && busy && !by_user && s.user > 1 && !x.user_holds() && !lent() { s.away = x.send_manager_away(); there = x.manager_at(); }
-            if !busy && !s.away && !by_user { x.old().append(&mut s.old); x.part(&mut s.free); }
+            if !busy && !s.away && !by_user { s.part(x); }
             let now = x.keyboard_at();
             let had = s.user > 1 && x.shown(s.user);
             if now != s.user && nobodys(x, now) {
