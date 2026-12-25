@@ -43,11 +43,11 @@ jobs:
     env: { CU_TRACE: 1 }
     strategy:
       fail-fast: false
-      matrix: { app: [edge], v: [new, base], seed: [84000, 85000, 86000, 87000, 88000, 89000] }
+      matrix: { app: [edge, winforms], v: [new, base], seed: [101000, 102000, 103000, 104000] }
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: built, path: cross }
-      - run: CU="$(cygpath -w "$PWD/${{ matrix.v }}.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} --seed ${{ matrix.seed }} --pages 500 --seconds 240 -v 2>&1
+      - run: CU="$(cygpath -w "$PWD/${{ matrix.v }}.exe")" timeout 600 python tests/winfuzz.py win_app.exe ${{ matrix.app }} --seed ${{ matrix.seed }} --mood slow --pages 900 --seconds 420 -v 2>&1

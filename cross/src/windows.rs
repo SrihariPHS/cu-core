@@ -767,7 +767,11 @@ impl Windows {
     fn shared(&self, top: HWND) -> bool {
         let user = Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()).unwrap_or_else(|| HWND(self.guard.0 .0.lock().unwrap().user as *mut _));
         let family = |h: HWND| unsafe { GetAncestor(h, GA_ROOTOWNER) };
-        !user.is_invalid() && thread(user).0 == thread(top).0 && family(user) != family(top) && unsafe { IsWindowVisible(user) }.as_bool()
+        let began = Instant::now();
+        let yes = !user.is_invalid() && thread(user).0 == thread(top).0 && family(user) != family(top) && unsafe { IsWindowVisible(user) }.as_bool();
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed); TOOK.fetch_add(began.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        if yes { eprintln!("SHARED yes: user {:?} \"{}\", ours {:?}", user, said(user), top); }
+        yes
     }
     /// A box that can be written into without the keyboard. Not one of several lines on a page: see `set_text`.
     fn writable(&self, top: HWND, el: &El) -> bool {
@@ -780,7 +784,7 @@ impl Windows {
     }
     /// The user has gone elsewhere: a box on a page that was written into meanwhile gets the keyboard now.
     fn regain(&mut self, top: HWND) {
-        if let Some(el) = self.focus.get(&app_pid(top)).filter(|el| on_page(el)).cloned() { self.focus.remove(&app_pid(top)); self.keyboard(top, &el); }
+        if let Some(el) = self.focus.get(&app_pid(top)).filter(|el| on_page(el)).cloned() { eprintln!("REGAIN"); self.focus.remove(&app_pid(top)); self.keyboard(top, &el); }
     }
     /// Type into such a box: after what is in it, for where its caret stands cannot be told while it has none.
     fn append(&mut self, top: HWND, el: &El, text: &str) -> bool {
@@ -1800,6 +1804,7 @@ impl Platform for Windows {
         ok
     }
     fn users(&mut self, key: u64, own: u64) -> bool {
+        eprintln!("USERS asked");
         let (user, own) = (window_of(key), window_of(own));
         let there = unsafe { IsWindow(Some(own)).as_bool() && IsWindowVisible(own).as_bool() && GetForegroundWindow() == user };
         there && self.shared(own)
@@ -1862,7 +1867,7 @@ impl Platform for Windows {
         true
     }
     /// A busy app can open the window that was asked for, and put it in front, well after the act is over.
-    fn leave(&mut self) { self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
+    fn leave(&mut self) { eprintln!("CHECKS {} in {} us", ASKED.load(std::sync::atomic::Ordering::Relaxed), TOOK.load(std::sync::atomic::Ordering::Relaxed)); self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
 }
 
 // ---- keys
@@ -1993,6 +1998,8 @@ fn mark(el: &El) -> Option<bool> { unsafe {
     el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.CurrentIsSelected().ok()).map(|b| b.as_bool())
 } }
 /// What an act says that cannot be done while the user is in another window of the same app. See `shared`.
+pub static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static TOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const SHARED: &str = "the user is working in another window of this same app, and all its windows share one keyboard, so this was not done: {set} or {type} into a field of one line works, or use foreground:true, or open the page in a browser profile of its own";
 fn several_lines(el: &El) -> bool { el.e.as_ref().and_then(|x| unsafe { x.CurrentAriaProperties() }.ok()).is_some_and(|p| p.to_string().contains("multiline=true")) }
 fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
