@@ -50,6 +50,8 @@ jobs:
         if: always()
       - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe notepad calc
         if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/shared.py
+        if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "pictures", path: cross/*.jpg }
