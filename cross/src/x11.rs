@@ -241,7 +241,7 @@ impl X {
     fn make(&self, name: &str) -> Option<Device> {
         outlive();
         let add = HierarchyChange { len: 2 + name.len().div_ceil(4) as u16, data: HierarchyChangeData::AddMaster(HierarchyChangeDataAddMaster { send_core: true, enable: true, name: name.as_bytes().to_vec() }) };
-        let made = self.c.xinput_xi_change_hierarchy(&[add]).map(|r| r.check().is_ok()).unwrap_or(false);
+        let made = crate::prof::time("-make", || self.c.xinput_xi_change_hierarchy(&[add]).map(|r| r.check().is_ok()).unwrap_or(false));
         let find = |infos: &[xinput::XIDeviceInfo], suffix: &str| infos.iter().find(|d| d.name == format!("{name} {suffix}").into_bytes()).map(|d| d.deviceid);
         let infos = self.devices();
         let (pointer, keyboard) = (find(&infos, "pointer").filter(|_| made)?, find(&infos, "keyboard")?);
@@ -308,6 +308,12 @@ impl X {
         self.remove(pointer);
         self.device = None;
         if self.device().is_ok() { for w in self.adopted.clone() { self.adopt(w, true); } }
+    }
+
+    /// Take our pointer and keyboard away: while they exist, Chromium does not hear the user's. The next act makes new ones.
+    pub fn let_go(&mut self) {
+        let Some(d) = self.device.take_if(|d| d.own) else { return };
+        crate::prof::time("-remove", || { self.remove(d.pointer); let _ = self.c.sync(); });
     }
 
     /// Point our keyboard at a window. The user's keyboard keeps pointing at theirs.

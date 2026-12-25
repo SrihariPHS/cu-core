@@ -15,6 +15,8 @@ const MAX_LINES: usize = 300;
 /// Set by the reader thread when the client cancels a call or goes away; every wait looks at it.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 fn stopped() -> bool { STOP.load(Ordering::Relaxed) }
+/// Experiment: which of the fixes in CU_FIX are on.
+pub fn fixes(which: &str) -> bool { static ON: std::sync::OnceLock<String> = std::sync::OnceLock::new(); ON.get_or_init(|| std::env::var("CU_FIX").unwrap_or_default()).split(',').any(|x| x == which) }
 fn sleep(ms: u64) { crate::prof::time("sleep", || std::thread::sleep(Duration::from_millis(ms))) }
 
 pub struct Reply { pub text: String, pub jpeg: Option<Vec<u8>> }
@@ -638,7 +640,10 @@ impl<P: Platform> Engine<P> {
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
         // What the app has still to draw can push it to another place.
         if self.enter(act).is_ok_and(|w| self.p.caught_up(&w)) { act.stale = true; }
+        // The picture takes a while, in which the thing can move: it comes before the place is looked up, not after.
+        if fixes("look") && act.look.is_none() { act.look = self.look(&act.app.clone()); }
         let at = self.point(act, t)?;
+        self.p.aimed(if let (Target::El(e), true) = (t, fixes("home")) { Some(e) } else { None });
         let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
         // Something else was there: a page may have moved in that very moment.
         if r.is_err() { act.miss = Miss::Undone; }

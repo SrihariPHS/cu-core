@@ -125,6 +125,8 @@ pub trait Platform {
     fn begin_input(&mut self, w: &Window<Self::El>) -> Res<()>;
     fn end_input(&mut self);
     fn mouse(&mut self, w: &Window<Self::El>, at: Point, what: Mouse, mods: Mods) -> Res<()>;
+    /// The next click is meant for this, wherever it has gone by then.
+    fn aimed(&mut self, _e: Option<&Self::El>) {}
     /// Let the app get done with what is waiting for it already. True if that took so long that its screen may have changed.
     fn caught_up(&mut self, _w: &Window<Self::El>) -> bool { false }
     fn key(&mut self, w: &Window<Self::El>, key: &str, mods: Mods) -> Res<()>;

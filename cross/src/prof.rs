@@ -42,6 +42,7 @@ impl<P: Platform> Platform for Timed<P> {
     fn put_date(&mut self, w: &Window<Self::El>, e: &Self::El, when: &crate::dates::When) -> Option<bool> { let host = &mut self.0; time("put_date", || host.put_date(w, e, when)) }
     fn leave_box(&mut self, w: &Window<Self::El>, e: &Self::El) -> bool { let host = &mut self.0; time("leave_box", || host.leave_box(w, e)) }
     fn scroll_to(&mut self, e: &Self::El, fraction: f64) -> bool { let host = &mut self.0; time("scroll_to", || host.scroll_to(e, fraction)) }
+    fn aimed(&mut self, e: Option<&Self::El>) { self.0.aimed(e) }
     fn begin_input(&mut self, w: &Window<Self::El>) -> Res<()> { let host = &mut self.0; time("begin_input", || host.begin_input(w)) }
     fn end_input(&mut self) { let host = &mut self.0; time("end_input", || host.end_input()) }
     fn mouse(&mut self, w: &Window<Self::El>, at: Point, what: Mouse, mods: Mods) -> Res<()> { let host = &mut self.0; time("mouse", || host.mouse(w, at, what, mods)) }

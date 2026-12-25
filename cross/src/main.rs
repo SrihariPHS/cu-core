@@ -164,6 +164,7 @@ fn main() {
         #[cfg(not(target_os = "linux"))] { eprintln!("--space needs Linux"); std::process::exit(2) }
     }
     #[cfg(target_os = "linux")] if let [a, pid] = &args[..] { if let ("--tidy-after", Ok(pid)) = (a.as_str(), pid.parse()) { return x11::tidy_after(pid); } }
+    #[cfg(windows)] if args.first().is_some_and(|a| a == "measure") { if let Ok(mut w) = windows::Windows::new() { w.measure(&args[1..].join(" ")); } return; }
     let get = |i: usize| args.get(i).cloned().unwrap_or_default();
     let (tool, call) = match get(0).as_str() {
         "mcp" => return mcp(),

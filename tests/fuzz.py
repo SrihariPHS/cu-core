@@ -116,6 +116,7 @@ for seed in range(o.seed, o.seed + o.pages):
     if not until(lambda: known(), 25 if done else 60): print("the page did not come up", seed, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]) if o.v and not done["no page"] else ""); done["no page"] += 1; continue
     if not done: start = time.time()  # not from when the browser was started
     a.act(app, {"wait_for": f"Page {seed}", "timeout": 10})
+    if os.environ.get("MEASURE"): print("== page", seed, [c["kind"] for c in spec["controls"]], flush=True); subprocess.run([os.environ["CU"], "measure", app]); continue
     if o.user and not front: a.act(o.user, {"focus": True}); time.sleep(1); front = person()
     for turn in range(o.acts):
         if browser and app == str(browser.pid) and browser.poll() is not None: break

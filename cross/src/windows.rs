@@ -94,6 +94,8 @@ pub struct Windows {
     /// Browsers build their tree when first asked.
     woken: HashSet<u32>,
     work: RefCell<Work>, awake: Awake,
+    /// Where in the control it is drawn in the next click goes: the control can move until then.
+    aim: Option<(HWND, POINT, RECT)>,
 }
 
 fn e<T>(r: windows::core::Result<T>, what: &str) -> Res<T> { r.map_err(|x| format!("{what}: {}", x.message())) }
@@ -211,6 +213,7 @@ fn caught_up(h: HWND, ms: u64) -> bool {
     while marked() == Some(was) && Instant::now() < end { std::thread::sleep(Duration::from_millis(1)); }
     unsafe { IsWindow(Some(h)) }.as_bool()
 }
+#[allow(non_snake_case)] fn IsWindowUsable(h: HWND) -> bool { unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() && IsWindowEnabled(h).as_bool() } }
 fn post(h: HWND, m: u32, w: usize, l: isize) -> Res<()> { e(unsafe { PostMessageW(Some(h), m, WPARAM(w), LPARAM(l)) }, "the window does not take input (it may run as administrator)") }
 
 /// How hard an app works, from the processor time its processes use: a browser has one for every page.
@@ -526,7 +529,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), stirred: Cell::new(None), front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), stirred: Cell::new(None), front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new(), aim: None })
         }
     }
 
@@ -573,6 +576,41 @@ impl Windows {
         // One by one, as with the arrow keys.
         if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
         Ok(self.wait(window_of(w.key), 600, &took))
+    }
+
+    /// Probe only: what each part of the question for a window costs.
+    pub fn measure(&mut self, name: &str) {
+        let name = name.to_lowercase();
+        let Some(t) = tops().into_iter().find(|t| !t.popup && (t.title.to_lowercase().contains(&name) || t.pid.to_string() == name)) else { return println!("MEASURE no window {name}") };
+        let Ok(top) = (unsafe { self.uia.ElementFromHandle(t.h) }) else { return println!("MEASURE says nothing") };
+        let _ = self.awake.call();
+        fn count(e: &IUIAutomationElement) -> usize { unsafe { 1 + e.GetCachedChildren().map(|a| (0..a.Length().unwrap_or(0)).filter_map(|i| a.GetElement(i).ok()).map(|x| count(&x)).sum()).unwrap_or(0) } }
+        let control = || unsafe { self.uia.CreatePropertyCondition(UIA_IsControlElementPropertyId, &VARIANT::from(true)) }.unwrap();
+        let ask = |props: &[UIA_PROPERTY_ID], filter: Option<IUIAutomationCondition>, light: bool| unsafe { let r = self.uia.CreateCacheRequest().unwrap(); for p in props { let _ = r.AddProperty(*p); } let _ = r.SetTreeScope(TreeScope_Subtree); if let Some(f) = filter { let _ = r.SetTreeFilter(&f); } if light { let _ = r.SetAutomationElementMode(AutomationElementMode_None); } r };
+        let run = |what: &str, r: &IUIAutomationCacheRequest, times: usize| {
+            let mut ms = vec![]; let mut n = 0; let mut bad = 0;
+            for _ in 0..times { let t = Instant::now(); match unsafe { top.BuildUpdatedCache(r) } { Ok(x) => { ms.push(t.elapsed().as_secs_f64() * 1000.0); n = count(&x); } Err(e) => { bad += 1; ms.push(t.elapsed().as_secs_f64() * 1000.0); if bad == 1 { println!("MEASURE {what}: {}", e.message()); } if t.elapsed().as_secs() > 1 { break; } } } }
+            ms.sort_by(|a, b| a.total_cmp(b));
+            println!("MEASURE {what:34} min {:8.1} median {:8.1} max {:8.1}  {n} elements{}", ms[0], ms[ms.len() / 2], ms[ms.len() - 1], if bad > 0 { format!(", {bad} failed") } else { String::new() });
+        };
+        let filter = |r: &Option<IUIAutomationCacheRequest>| r.as_ref().and_then(|r| unsafe { r.TreeFilter() }.ok());
+        let (view, all) = (self.view.clone(), self.all.clone());
+        run("as it is now", view.as_ref().unwrap(), 5);
+        run("all rows", all.as_ref().unwrap(), 5);
+        run("as now, elements without a handle", &ask(&PROPERTIES, filter(&view), true), 5);
+        run("as now, one property", &ask(&[UIA_RuntimeIdPropertyId], filter(&view), false), 5);
+        run("all rows, one property", &ask(&[UIA_RuntimeIdPropertyId], Some(control()), false), 5);
+        run("no filter at all, one property", &ask(&[UIA_RuntimeIdPropertyId], unsafe { self.uia.CreateTrueCondition() }.ok(), false), 5);
+        run("default filter, one property", &ask(&[UIA_RuntimeIdPropertyId], None, false), 5);
+        run("default filter, every property", &ask(&PROPERTIES, None, false), 5);
+        let not_offscreen = unsafe { self.uia.CreateAndCondition(&control(), &self.uia.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &VARIANT::from(false)).unwrap()) }.ok();
+        run("only what is on screen", &ask(&PROPERTIES, not_offscreen, false), 5);
+        let t0 = Instant::now(); for _ in 0..200 { let _ = unsafe { top.CurrentControlType() }; } println!("MEASURE one small question {:.3} ms", t0.elapsed().as_secs_f64() * 5.0);
+        for p in PROPERTIES { run(&format!("all rows, only {}", p.0), &ask(&[p], Some(control()), false), 3); }
+        // Window by window, each control on its own.
+        let t0 = Instant::now(); let kids = each_window(Some(t.h)); println!("MEASURE {} windows in it, found in {:.2} ms", kids.len(), t0.elapsed().as_secs_f64() * 1000.0);
+        let one = unsafe { let r = self.uia.CreateCacheRequest().unwrap(); for p in PROPERTIES { let _ = r.AddProperty(p); } r };
+        for _ in 0..2 { let t0 = Instant::now(); let mut by: HashMap<String, (usize, f64)> = HashMap::new(); for k in &kids { let t1 = Instant::now(); let _ = unsafe { self.uia.ElementFromHandleBuildCache(*k, &one) }; let e = by.entry(class(*k)).or_default(); e.0 += 1; e.1 += t1.elapsed().as_secs_f64() * 1000.0; } println!("MEASURE each window by itself {:.1} ms: {by:.1?}", t0.elapsed().as_secs_f64() * 1000.0); }
     }
 
     fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
@@ -849,7 +887,15 @@ impl Windows {
         let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
         if has() && mine() { return true; }
         if !self.take_keys(top, x) { return false; }
-        self.wait(top, 400, &|| has() && mine())
+        let t = Instant::now();
+        let ok = self.wait(top, 400, &|| has() && mine());
+        if std::env::var_os("CU_LATE").is_some() && t.elapsed() > Duration::from_millis(60) {
+            let at = t.elapsed().as_millis();
+            let (mut h, mut m) = (0, 0);
+            while t.elapsed() < Duration::from_secs(4) && (h == 0 || m == 0) { if h == 0 && has() { h = t.elapsed().as_millis(); } if m == 0 && mine() { m = t.elapsed().as_millis(); } std::thread::sleep(Duration::from_millis(3)); }
+            eprintln!("LATE {ok} after {at} ms; it had the caret at {h}, its window at {m} (0: never)");
+        }
+        ok
     }
 
     /// Wait up to `ms` for something. Time in which the app did not answer is no time it had for it.
@@ -1630,6 +1676,14 @@ impl Platform for Windows {
         }
     }
 
+    fn aimed(&mut self, e: Option<&El>) {
+        self.aim = e.filter(|e| !on_page(e)).and_then(|e| {
+            let h = self.holder(e).filter(|h| style(*h).0 & WS_CHILD.0 != 0)?;
+            let (mut r, mut o) = (RECT::default(), POINT::default());
+            unsafe { GetWindowRect(h, &mut r).ok()?; let _ = ClientToScreen(h, &mut o); }
+            Some((h, o, r))
+        });
+    }
     fn begin_input(&mut self, w: &Window<El>) -> Res<()> {
         let h = window_of(w.key);
         unsafe {
@@ -1659,7 +1713,15 @@ impl Platform for Windows {
         let has = |h: HWND| { let r = frame(h); at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h };
         let top = if w.popup && !has(top) { let pid = app_pid(top); tops().into_iter().find(|t| t.pid == pid && has(t.h)).map_or(top, |t| t.h) } else { top };
         if matches!(what, Mouse::Click { .. }) && !has(top) { return Err("it is out of view; nothing was pressed".into()); }
-        let (h, p) = self.under(top, at);
+        let (mut h, mut p) = self.under(top, at);
+        // It was at `at` when its control was where `was` says.
+        if let (Some((home, was, r)), Mouse::Click { .. }) = (self.aim.take(), &what) {
+            let mut now = RECT::default();
+            if unsafe { GetWindowRect(home, &mut now) }.is_ok() && now != r && IsWindowUsable(home) {
+                if std::env::var_os("CU_TRACE").is_some() { eprintln!("it moved by {}, {} on the way", now.left - r.left, now.top - r.top); }
+                (h, p) = (home, POINT { x: at.x.round() as i32 - was.x, y: at.y.round() as i32 - was.y });
+            }
+        }
         let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
         let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
         if class(h).starts_with("WindowsForms") && !caught_up(h, 1000) { return Err("the app has just put something else there; nothing was pressed".into()); }

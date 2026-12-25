@@ -71,6 +71,15 @@ def many():
         def work(g, p):
             for i in range(10): o = g.act(str(p.pid), {"set": "Title", "value": f"n {i}"}, {"click": "Count"}); took.append(o[2]); bad.append(o[1] or f"count {i + 1}" not in g.tool("state", app=str(p.pid))[0])
         t = time.time(); ts = [threading.Thread(target=work, args=x) for x in zip(agents, apps)]; [x.start() for x in ts]; [x.join() for x in ts]; row(f"{n} agents, set and click", took, f"{sum(bad)} wrong, {time.time() - t:.1f} s"); [g.close() for g in agents]; [p.kill() for p in apps]
+def measure(app): sys.stdout.flush(); subprocess.run([CU, "measure", app], timeout=170)
+def parts():
+    for kind, n in (("forms", 200), ("tree", 1000), ("forms", 2000)): print("== parts of", kind, n, flush=True); p = begin(probe, kind, str(n)); time.sleep(3); measure(str(p.pid)); started.pop().kill(); time.sleep(0.5)
+def wparts():
+    for kind, n in (("wpfmany", 150), ("wpfgrid", 2000)): print("== parts of", kind, n, flush=True); p = begin(probe, kind, str(n)); time.sleep(4); measure(str(p.pid)); started.pop().kill(); time.sleep(0.5)
+def pparts():
+    edge = next(p for p in (os.path.expandvars(v + r"\Microsoft\Edge\Application\msedge.exe") for v in ("%ProgramFiles(x86)%", "%ProgramFiles%")) if os.path.exists(p)); body = "".join(f"<p>Line {i} with <a href=#>a link {i}</a> and <b>bold</b> words" for i in range(500))
+    begin(edge, f"--user-data-dir={d}\\edge", "--no-first-run", "--no-default-browser-check", "--new-window", page("text500", body)); until(lambda: "Count" in state("msedge")[0], 40); print("== parts of a page", flush=True); measure("text500")
+def xparts(): a.tool("open", app="explorer", file=os.path.expandvars(r"%WINDIR%\System32")); print("== parts of explorer", flush=True); measure("System32")
 def typing():
     """Keys sent to the front window all at once: does every letter arrive? (Notepad of Windows 11 repeats some for others.)"""
     begin("notepad.exe"); until(lambda: "notepad" in a.tool("apps")[0].lower()); text = "Send the report to the team today, x-y.z_1 Hello World 123!"; bad = 0

@@ -54,6 +54,9 @@ impl Guard {
 }
 impl Drop for Guard { fn drop(&mut self) { self.shared.0.lock().unwrap().quit = true; self.shared.1.notify_one(); if let Some(t) = self.thread.take() { let _ = t.join(); } } }
 
+/// Experiment: take our devices away when they are not in use. "m": the agent's own, "g": the idle one for the window manager.
+pub fn drops(which: char) -> bool { static ON: std::sync::OnceLock<String> = std::sync::OnceLock::new(); ON.get_or_init(|| std::env::var("CU_DROP").unwrap_or_default()).contains(which) }
+
 /// What `launch` marks the apps it starts with; everything they start inherits it.
 pub fn mark() -> String { format!("cu-{}_TIME0", std::process::id()) }
 
@@ -92,7 +95,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
     loop {
         {
             let mut s = shared.0.lock().unwrap();
-            while !s.armed() && !s.quit { if std::mem::take(&mut s.away) { x.call_manager_back(); } s = shared.1.wait(s).unwrap(); }
+            while !s.armed() && !s.quit { if std::mem::take(&mut s.away) { x.call_manager_back(); } if drops('g') { x.let_go(); } s = shared.1.wait(s).unwrap(); }
             if s.quit { if s.away { x.call_manager_back(); } return; }
             if x.user_acted() { acted = Some(Instant::now()); }
             let by_user = acted.is_some_and(|t| t.elapsed() <= Duration::from_millis(400));
@@ -106,7 +109,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
                 }
                 there = at;
             }
-            if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; }
+            if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; if drops('g') { x.let_go(); } }
             else if !s.away && busy && !by_user && s.user > 1 && !x.user_holds() && !lent() { s.away = x.send_manager_away(); there = x.manager_at(); }
             let now = x.keyboard_at();
             let had = s.user > 1 && x.shown(s.user);

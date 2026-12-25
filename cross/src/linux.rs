@@ -843,7 +843,9 @@ impl Platform for Linux {
         true
     }
     fn leave(&mut self) {
-        if let Some(x) = self.x.as_mut() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
+        if let Some(x) = self.x.as_mut() { for w in self.adopted.drain(..) { x.adopt(w, false); }
+            // An open menu would close with them.
+            if crate::guard::drops('m') && !x.windows().iter().any(|w| w.popup) { x.unfocus(); x.let_go(); } }
         self.turn = None; self.guard.ease(); self.watch(false); }
 }
 
