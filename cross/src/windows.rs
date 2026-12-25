@@ -843,20 +843,6 @@ impl Windows {
     }
     fn said_in(&self, el: &El) -> String { el.pattern::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|p| unsafe { p.CurrentValue() }.ok()).map(|v| v.to_string()).unwrap_or_default() }
 
-    /// The items of a drop-down that makes them only when it is unfolded.
-    fn held(&self, el: &El) -> Vec<(El, String)> {
-        let Some(p) = el.pattern::<IUIAutomationItemContainerPattern>(UIA_ItemContainerPatternId) else { return vec![] };
-        let mut out: Vec<(El, String)> = vec![];
-        let mut last: Option<IUIAutomationElement> = None;
-        while out.len() < 500 {
-            let Ok(x) = (unsafe { p.FindItemByProperty(last.as_ref(), UIA_PROPERTY_ID(0), &VARIANT::default()) }) else { break };
-            let name = unsafe { x.CurrentName() }.map(|s| s.to_string()).unwrap_or_default();
-            last = Some(x.clone());
-            out.push((El::of(x), name));
-        }
-        out
-    }
-
     /// Everything that can be picked under an element.
     fn options(&self, from: &IUIAutomationElement) -> Vec<(El, String)> {
         unsafe {
@@ -1126,14 +1112,20 @@ impl Platform for Windows {
         }
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let Some(x) = el.e.clone().filter(|x| has(x)) else { return false };
-        // Drawn by the app: the page takes the keyboard, or the window.
-        let mut up = x.clone();
-        loop {
-            let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return false };
-            up = p;
-            let kind = unsafe { up.CurrentControlType() }.unwrap_or_default();
-            if kind == UIA_DocumentControlTypeId || kind == UIA_WindowControlTypeId { break; }
-        }
+        // The page takes the keyboard. In a window drawn by its app another control does, for the window itself would come to the front.
+        let next = if on_page(el) {
+            let mut up = x.clone();
+            loop {
+                let Ok(p) = (unsafe { self.step.walk.GetParentElement(&up) }) else { return false };
+                up = p;
+                if unsafe { up.CurrentControlType() }.is_ok_and(|k| k == UIA_DocumentControlTypeId) { break Some(up); }
+            }
+        } else {
+            let able = |x: &IUIAutomationElement| unsafe { x.CurrentIsEnabled() }.is_ok_and(|b| b.as_bool()) && matches!(unsafe { x.CurrentControlType() }.unwrap_or_default(), UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId | UIA_EditControlTypeId | UIA_RadioButtonControlTypeId | UIA_ComboBoxControlTypeId | UIA_SliderControlTypeId | UIA_ListControlTypeId);
+            let all = unsafe { self.uia.ElementFromHandle(top).and_then(|t| t.FindAll(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_IsKeyboardFocusablePropertyId, &VARIANT::from(true))?)) };
+            all.ok().and_then(|a| (0..unsafe { a.Length() }.unwrap_or(0)).filter_map(|i| unsafe { a.GetElement(i) }.ok()).find(|o| able(o) && !unsafe { self.uia.CompareElements(o, &x) }.is_ok_and(|b| b.as_bool())))
+        };
+        let Some(up) = next else { return false };
         if !self.take_keys(top, &up) { return false; }
         let end = Instant::now() + Duration::from_millis(400);
         while has(&x) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
@@ -1298,9 +1290,6 @@ impl Platform for Windows {
         } else if let Some(done) = self.type_into_combo(w, el, option) { return done; }
         let x = el.e.clone().ok_or("this drop-down has no list")?;
         if matches!(&*el.framework(), "Chrome" | "Gecko") && self.choose_on_page(w, el, &x, &q)? { return Ok(()); }
-        // Without unfolding it over the user's windows, where that can be done.
-        let held = self.held(el);
-        if let Some(i) = held.iter().position(|(_, n)| n.to_lowercase() == q).or_else(|| held.iter().position(|(_, n)| n.to_lowercase().contains(&q))) { if self.select(&held[i].0) { return Ok(()); } }
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let opened = list.as_ref().is_some_and(|p| unsafe { p.Expand().is_ok() }) || self.press(el)?;
         if !opened { let at = self.rect(el).ok_or("it has no place on screen")?.center(); self.mouse(w, at, Mouse::Click { right: false, count: 1 }, Mods::default())?; }
@@ -1324,7 +1313,7 @@ impl Platform for Windows {
     fn offers(&mut self, el: &El) -> Vec<String> {
         let names = match el.hwnd().filter(|h| class(*h).to_lowercase().contains("combobox")) {
             Some(h) => combo_items(h),
-            None => el.e.as_ref().filter(|_| on_page(el)).map(|x| self.options(x)).unwrap_or_else(|| self.held(el)).into_iter().map(|o| o.1).collect(),
+            None => el.e.as_ref().filter(|_| on_page(el)).map(|x| self.options(x)).unwrap_or_default().into_iter().map(|o| o.1).collect(),
         };
         names.into_iter().filter(|n| !n.is_empty()).collect()
     }
