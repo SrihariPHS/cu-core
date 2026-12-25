@@ -427,9 +427,11 @@ fn tick() -> u32 { unsafe { windows::Win32::System::SystemInformation::GetTickCo
 fn to_front(h: HWND) -> bool {
     unsafe {
         if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+        let before = GetForegroundWindow();
         if SetForegroundWindow(h).as_bool() {
             // Granted, but nobody has the front until an app that is busy gets to it. To insist meanwhile gives it back to the window before.
-            for i in 0..140 { let now = GetForegroundWindow(); if now == h { return true; } if i >= 20 && !now.is_invalid() { break; } std::thread::sleep(Duration::from_millis(5)); }
+            // And if a third one is there now, somebody has chosen that.
+            for i in 0..140 { let now = GetForegroundWindow(); if now == h { return true; } if now != before && !now.is_invalid() && thread(now).1 != thread(h).1 { return false; } if i >= 20 && !now.is_invalid() { break; } std::thread::sleep(Duration::from_millis(5)); }
         }
         // Windows lets a process choose the front window if it has the input of the one that is there, or made the last input.
         let (me, there) = (GetCurrentThreadId(), thread(GetForegroundWindow()).0);
@@ -569,23 +571,29 @@ impl Windows {
         // Pressed once more, the option that is chosen would be taken back.
         if reads() == q { return Ok(true); }
         if self.shared(window_of(w.key)) { return Err(SHARED.into()); }
+        let trace = |what: &str| if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} drop-down: {what}", tick()) };
+        trace("caret");
         self.keyboard(window_of(w.key), el);
+        trace("open");
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let open = || list.as_ref().is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s == ExpandCollapseState_Expanded));
         let shut = || if let Some(p) = list.as_ref().filter(|_| open()) { let _ = unsafe { p.Collapse() }; };
         if let Some(p) = list.as_ref().filter(|_| !open()) { let _ = unsafe { p.Expand() }; }
         wait(1500, &|| !self.options(x).is_empty());
         let all = self.options(x);
+        trace(&format!("{} options, still there: {}", all.len(), unsafe { x.CurrentControlType() }.is_ok()));
         if all.is_empty() { shut(); return Ok(false); }
         let names: Vec<String> = all.iter().map(|(_, n)| n.trim().to_lowercase()).collect();
         let Some(at) = names.iter().position(|n| n == q).or_else(|| names.iter().position(|n| n.contains(q))) else { shut(); return Err(format!("no option \"{q}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))) };
         // Drawn anew: it was taken. The caller looks at what stands there now.
         let took = || unsafe { x.CurrentControlType() }.is_err() || reads() == names[at];
         let done = took() || act_on(&all[at].0) && wait(1500, &took);
+        trace(&format!("chosen: {done}"));
         shut();
+        trace("shut");
         if done || !self.keyboard(window_of(w.key), el) { return Ok(done); }
         // One by one, as with the arrow keys.
-        if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
+        if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { if !unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool()) { trace("it has lost the caret"); return Ok(took()); } self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
         Ok(self.wait(window_of(w.key), 600, &took))
     }
 
@@ -929,8 +937,9 @@ impl Windows {
     fn still_there(&self, el: &El) -> bool {
         let (Some(x), Some(top)) = (&el.e, self.holder(el).map(|h| unsafe { GetAncestor(h, GA_ROOT) })) else { return true };
         let yes = |r: windows::core::Result<BOOL>| r.is_ok_and(|b| b.as_bool());
+        let Ok(able) = (unsafe { x.CurrentIsKeyboardFocusable() }) else { return false };
         // What opens may close when it loses the caret.
-        if !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || opens(el) { return true; }
+        if !able.as_bool() || opens(el) { return true; }
         // The browser's own buttons, such as OK in a question of the page.
         let Some(up) = self.page_of(x) else { return unsafe { x.CurrentControlType() }.is_ok() };
         if yes(unsafe { x.CurrentHasKeyboardFocus() }) {
@@ -951,6 +960,7 @@ impl Windows {
         if self.shared(top) || !yes(unsafe { x.CurrentIsKeyboardFocusable() }) || opens(el) { return None; }
         let page = self.page_of(x)?;
         let same = |a: &IUIAutomationElement, b: &IUIAutomationElement| yes(unsafe { self.uia.CompareElements(a, b) });
+        let name = |x: &IUIAutomationElement| unsafe { x.CurrentName() }.map(|n| n.to_string()).unwrap_or_default();
         let is = |p: UIA_PROPERTY_ID, v: VARIANT| unsafe { self.uia.CreatePropertyCondition(p, &v) };
         let walk = unsafe {
             let kinds = self.uia.CreateOrCondition(&self.uia.CreateOrCondition(&is(UIA_ControlTypePropertyId, VARIANT::from(UIA_ButtonControlTypeId.0)).ok()?, &is(UIA_ControlTypePropertyId, VARIANT::from(UIA_CheckBoxControlTypeId.0)).ok()?).ok()?, &is(UIA_ControlTypePropertyId, VARIANT::from(UIA_HyperlinkControlTypeId.0)).ok()?).ok()?;
@@ -964,11 +974,20 @@ impl Windows {
                 at = next;
                 if !self.page_of(&at).is_some_and(|p| same(&p, &page)) { break; }
                 if last.and_then(|l| l.e.as_ref()).is_some_and(|l| same(l, &at)) || same(x, &at) || opens(&El::of(at.clone())) { continue; }
+                // After one of a list is removed, a page may put the caret on the button for the next: that has the same name.
+                if name(&at) == name(x) { continue; }
                 if !self.take_keys(top, &at) { return None; }
                 return self.wait(top, 400, &|| yes(unsafe { at.CurrentHasKeyboardFocus() })).then_some((top, at));
             }
         }
         None
+    }
+    /// How many things on its page are called the same and are of the same kind.
+    fn alike(&self, page: &IUIAutomationElement, name: &BSTR, kind: UIA_CONTROLTYPE_ID) -> Option<i32> {
+        unsafe {
+            let is = |p: UIA_PROPERTY_ID, v: VARIANT| self.uia.CreatePropertyCondition(p, &v);
+            page.FindAll(TreeScope_Descendants, &self.uia.CreateAndCondition(&is(UIA_NamePropertyId, VARIANT::from(name.clone())).ok()?, &is(UIA_ControlTypePropertyId, VARIANT::from(kind.0)).ok()?).ok()?).ok()?.Length().ok()
+        }
     }
     /// Has a press reached it, with the caret put aside before?
     fn arrived(&self, el: &El, (top, aside): &(HWND, IUIAutomationElement)) -> bool {
@@ -983,6 +1002,7 @@ impl Windows {
             lost.set(gone && still);
             gone || !still && unsafe { aside.CurrentControlType() }.is_ok()
         });
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} pressed: caret on it {}, it is there {}, caret still aside {}, lost {}", tick(), has(x), unsafe { x.CurrentControlType() }.is_ok(), has(aside), lost.get()); }
         !lost.get()
     }
     /// The page something is on. None for the browser's own buttons, which are drawn the same way.
@@ -1388,15 +1408,20 @@ impl Platform for Windows {
             // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
             // itself can give something the caret, so what gets it is there.
             const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
-            let mut aside = None;
+            let (mut aside, mut alike) = (None, None);
             if on_page(el) && matches!(x_kind(el), UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId) {
                 let last = self.pressed.replace(Some(el.clone()));
                 if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                     aside = self.step_aside(el, last.as_ref());
+                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let kind = x_kind(el); let n = self.alike(&page, &name, kind)?; Some((page, name, kind, n)) }); }
+                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
                     if !(if aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
                 }
             }
-            let sent = |x: &Self| if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { Ok(true) } else { Err(REPLACED.to_string()) };
+            // It is only pressed again if it was certainly put in place anew: as many are called the same as before. If one is missing, that
+            // one can be what was pressed, and another has taken its place.
+            const DOUBT: &str = "the page has drawn itself anew while this was pressed, and it cannot be told if the press counted: look before you press it again";
+            let sent = |x: &Self| if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { Ok(true) } else if alike.as_ref().is_some_and(|(page, name, kind, n)| x.alike(page, name, *kind) == Some(*n)) { Err(REPLACED.to_string()) } else { Err(DOUBT.to_string()) };
             // The list of a drop-down closes at once if the page does not have the keyboard.
             if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
             if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
@@ -1881,7 +1906,8 @@ impl Platform for Windows {
         unlock_front();
         let ok = to_front(window_of(key));
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} front {} \"{}\"{}", tick(), if back { "given back to" } else { "given to" }, title(window_of(key)), if ok { "" } else { ", which did not take it" }); }
-        self.front = ok.then_some(key as isize);
+        // Only the window an agent was given may get real keys and the real mouse, not the one the user has back.
+        self.front = (ok && !back).then_some(key as isize);
         // An app that is only now done with what it was told in front may put itself there once more.
         if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
         ok

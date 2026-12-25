@@ -362,7 +362,7 @@ impl<P: Platform> Engine<P> {
         let Some(now) = self.now(act, &e) else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         if self.p.text(&now) != old || same(&old, &said) { return false; }
-        if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew: {}", clip(&said, 40)); }
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
         if let Err(why) = self.set(act, &now, &v) { act.notes.push(format!("the app drew a box anew that had been set, and it could not be set again: {why}")); }
         true
     }
@@ -374,8 +374,8 @@ impl<P: Platform> Engine<P> {
         let begun = Instant::now();
         loop {
             self.written_still(act);
-            if !self.leave_box(act, back) { break; }
-            left = true;
+            if self.leave_box(act, back) { left = true; }
+            // Also if it was not left: the app can have drawn it anew, without the caret, just before that.
             if !self.written_still(act) { break; }
             if out_of_time(act, begun) { act.notes.push("the app keeps drawing the box anew while it is being set: look at what it says now".into()); break; }
         }
@@ -669,7 +669,7 @@ impl<P: Platform> Engine<P> {
                     if entry.role == "Row" && self.p.select(e) { return Ok(()); }
                 }
                 // An error says that it was not pressed.
-                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") { Miss::Final } else { Miss::Undone })?;
+                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") || x.contains("cannot be told") { Miss::Final } else { Miss::Undone })?;
                 if pressed || self.p.select(e) { return Ok(()); }
             }
         }
@@ -840,13 +840,14 @@ impl<P: Platform> Engine<P> {
                     }
                 }
                 for i in 0..*times {
+                    act.miss = Miss::Final;
+                    let mut r = Ok(());
                     if i > 0 {
                         self.p.quiet(&act.app, 300);
                         act.stale = true;
-                        if let Target::El(e) = &t { t = match self.now(act, e) { Some(e) => Target::El(e), None => self.resolve(act, on, Need::Any)? }; }
+                        if let Target::El(e) = &t { match self.now(act, e).map_or_else(|| self.resolve(act, on, Need::Any), |e| Ok(Target::El(e))) { Ok(now) => t = now, Err(why) => r = Err(why) } }
                     }
-                    act.miss = Miss::Final;
-                    let mut r = self.click(act, &t, *right, *count, *mods);
+                    if r.is_ok() { act.miss = Miss::Final; r = self.click(act, &t, *right, *count, *mods); }
                     // Pressed twice of three times is not to be begun again: only the one that did not come about is.
                     if i > 0 {
                         let begun = Instant::now();
@@ -897,15 +898,32 @@ impl<P: Platform> Engine<P> {
                     let now = self.p.text(&e);
                     if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
                 } }
-                if let Some((e, old)) = was.filter(|x| self.p.alive(&x.0)) {
+                if let Some((e, old)) = was {
                     let now = self.p.text(&e);
-                    if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
+                    if !self.p.alive(&e) {
+                        // Drawn anew already, before anybody could look at it: what it said then is known if it was all of it.
+                        if (all || old.is_empty()) && !s.is_empty() && !s.contains(['\n', '\t']) { self.wrote = Some((e, Value::from(s.as_str()), old)); }
+                    } else if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
                 }
             }
             Step::Key(keys, times) => {
                 self.caret_back(act);
-                self.wrote = None; // from here on the app may send it off or tidy it up
+                let wrote = self.wrote.take(); // from here on the app may send it off or tidy it up
                 for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } }
+                // Tab only leaves the box. The app can have drawn that anew just before, and then an empty one was left.
+                if let ([(k, m)], 1, Some(_)) = (&keys[..], *times, &wrote) { if k == "tab" && !(m.ctrl || m.alt || m.meta) {
+                    self.wrote = wrote;
+                    let begun = Instant::now();
+                    self.p.quiet(&act.app, 150);
+                    while self.written_still(act) && !out_of_time(act, begun) {
+                        let (Some((e, ..)), Ok(w)) = (self.wrote.clone(), self.enter(act)) else { break };
+                        if !self.p.focus(&w, &e) { break; }
+                        self.with_input(act, |x, w| x.p.key(w, k, *m))?;
+                        self.filled = None;
+                        self.p.quiet(&act.app, 150);
+                    }
+                    self.wrote = None;
+                } }
                 if keys.iter().any(|(k, _)| matches!(k.as_str(), "tab" | "return" | "enter" | "escape" | "esc")) { self.writing = None; }
                 self.all = self.writing.is_some() && keys.last().is_some_and(|(k, m)| k == "a" && *m == Mods { ctrl: true, ..Mods::default() });
             }
@@ -1460,15 +1478,18 @@ impl<P: Platform> Engine<P> {
             done.push(said);
         }
         if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) {
+            // What was written counts only once the box is left.
+            if self.wrote.is_some() || self.filled.as_ref().is_some_and(|f| f.1) { let _ = self.settle(act, None); }
             let notes: String = act.notes.iter().map(|n| format!("note: {n}\n")).collect();
             return if failed { Err(out + &notes) } else { Ok(if notes.is_empty() { "ok".to_string() } else { format!("ok\n{notes}") }.into()) };
         }
         match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
-        for n in &act.notes { out += &format!("note: {n}\n"); }
-
         let mut wants_picture = flag(a, "screenshot");
         let same_app = act.app.pid == first;
-        match self.settle(act, if same_app { Some(before) } else { None }) {
+        // It has its own to say about a box that is left only now.
+        let after = self.settle(act, if same_app { Some(before) } else { None });
+        for n in &act.notes { out += &format!("note: {n}\n"); }
+        match after {
             Err(_) => out += &format!("{} has closed", act.app.name),
             Ok(after) => {
                 let change = if same_app { diff(before, &after) } else { format!("(now in {})\n{}", act.app.name, after.entries.iter().take(120).map(|e| e.line()).collect::<Vec<_>>().join("\n")) };
@@ -1497,7 +1518,10 @@ impl<P: Platform> Engine<P> {
         let mut s = self.reread(act, None)?;
         self.written_still(act);
         // Leave the box that was written into last, unless something turned up for it, such as towns to choose from.
-        if self.filled.as_ref().is_some_and(|f| f.1) && !self.anything_new(act, &s) && self.leave_written(act, true) {
+        let mut new = self.anything_new(act, &s);
+        // While an app draws its page anew, half of it is there without its names, which looks like something new.
+        if new && self.filled.as_ref().is_some_and(|f| f.1) { sleep(60); self.p.quiet(&act.app, 200); s = self.reread(act, None)?; new = self.anything_new(act, &s); }
+        if self.filled.as_ref().is_some_and(|f| f.1) && !new && self.leave_written(act, true) {
             self.p.quiet(&act.app, 300);
             s = self.reread(act, None)?;
         }
