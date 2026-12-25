@@ -71,6 +71,54 @@ def many():
         def work(g, p):
             for i in range(10): o = g.act(str(p.pid), {"set": "Title", "value": f"n {i}"}, {"click": "Count"}); took.append(o[2]); bad.append(o[1] or f"count {i + 1}" not in g.tool("state", app=str(p.pid))[0])
         t = time.time(); ts = [threading.Thread(target=work, args=x) for x in zip(agents, apps)]; [x.start() for x in ts]; [x.join() for x in ts]; row(f"{n} agents, set and click", took, f"{sum(bad)} wrong, {time.time() - t:.1f} s"); [g.close() for g in agents]; [p.kill() for p in apps]
+def own(apart=False):
+    """The user writes in one window of Edge while an agent works in another window of the same Edge. Which letters arrive, and who is in front?"""
+    import http.server; got = [""]; came = []; u = ctypes.windll.user32; u.GetForegroundWindow.restype = ctypes.c_void_p
+    PAGE = b"<title>Mine</title><textarea id=a autofocus style='width:90%;height:300px'></textarea><script>a.focus();a.oninput=()=>fetch('/',{method:'POST',body:a.value})</script>"
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self): self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(PAGE))); self.end_headers(); self.wfile.write(PAGE)
+        def do_POST(self): v = self.rfile.read(int(self.headers["Content-Length"])).decode(); now = time.time(); came.extend((now, c) for c in v[len(got[0]):]); got[0] = v if len(v) > len(got[0]) else got[0]; self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+        def log_message(self, *a): pass
+    port = 8952 + apart; server = http.server.ThreadingHTTPServer(("127.0.0.1", port), H); threading.Thread(target=server.serve_forever, daemon=True).start()
+    edge = next(p for p in (os.path.expandvars(v + r"\Microsoft\Edge\Application\msedge.exe") for v in ("%ProgramFiles(x86)%", "%ProgramFiles%")) if os.path.exists(p)); go = lambda where, url: begin(edge, f"--user-data-dir={d}\\{where}", "--no-first-run", "--no-default-browser-check", "--new-window", url)
+    m, w = f"mine{apart}", f"work{apart}"
+    first = go(m, f"http://127.0.0.1:{port}/"); time.sleep(6); second = go(w if apart else m, page("work", "<input aria-label=Other>")); time.sleep(4)
+    g = Agent(); app = str(second.pid) if apart else str(first.pid); user = str(first.pid); o = g.tool("state", app=app, window="work"); print("OWN", "another Edge process" if apart else "the same Edge", o[0].splitlines()[:3], flush=True)
+    h = Agent(); print("OWN user's window in front:", h.act(user, {"window": "Mine"}, {"focus": True})[0].splitlines()[:1]); h.close(); time.sleep(1.5); there = u.GetForegroundWindow(); typed = []; run = [True]; away = []; title = lambda h: (lambda b: (u.GetWindowTextW(ctypes.c_void_p(h), b, 100), b.value)[1])(ctypes.create_unicode_buffer(100)); print("OWN in front now:", title(there), flush=True)
+    class K(ctypes.Structure): _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_void_p)]
+    class I(ctypes.Structure):
+        class U(ctypes.Union): _fields_ = [("ki", K), ("pad", ctypes.c_byte * 32)]
+        _fields_ = [("type", ctypes.c_ulong), ("u", U)]
+    def key(c):
+        for up in (0, 2): i = I(); i.type = 1; i.u.ki = K(ord(c.upper()), 0, up, 0, None); u.SendInput(1, ctypes.byref(i), ctypes.sizeof(I))
+    def person():
+        n = 0
+        while run[0]: c = "abcdefghijklmnopqrstuvwxyz"[n % 26]; typed.append((time.time(), c)); key(c); n += 1; time.sleep(0.05)
+    def look():
+        while run[0]:
+            f = u.GetForegroundWindow()
+            if f != there and (not away or away[-1][1] != f): away.append((time.time(), f, title(f)))
+            time.sleep(0.004)
+    ts = [threading.Thread(target=x) for x in (person, look)]; [t.start() for t in ts]; time.sleep(2); marks = [("before", time.time())]; time.sleep(1); wrong = []
+    acts = [("click", [{"click": "Count"}]), ("set", [{"set": "Title", "value": "from the agent"}]), ("type", [{"click": "Other"}, {"type": "typed by the agent"}]), ("key", [{"click": "Title"}, {"key": "end"}, {"key": "backspace"}])]
+    for turn in range(3):
+        for name, steps in acts: marks.append((name, time.time())); o = g.act(app, *steps); print(f"OWN    {name}: {o[2]:.0f} ms, error {o[1]} {o[0].splitlines()[1:4]}", flush=True); marks.append(("after " + name, time.time())); time.sleep(0.8)
+    marks.append(("end", time.time())); time.sleep(1); run[0] = False; [t.join() for t in ts]; time.sleep(0.5); hit = [False] * len(typed); stray = 0
+    for at, c in came:
+        i = next((i for i in range(len(typed) - 1, -1, -1) if typed[i][1] == c and typed[i][0] <= at and not hit[i]), None)
+        if i is None or at - typed[i][0] > 1.2: stray += 1
+        else: hit[i] = True
+    sums = {}
+    for (name, a_), b in zip(marks, [m_[1] for m_ in marks[1:]] + [time.time()]): x = [h_ for (at, _), h_ in zip(typed, hit) if a_ <= at < b]; q = sums.setdefault(name, [0, 0]); q[0] += sum(x); q[1] += len(x)
+    print(f"ROW the user's letters: {sum(hit)} of {len(typed)} arrived ({stray} unmatched); " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sums.items())); print(f"ROW another window was in front {len(away)}x: {[x[2] for x in away][:6]}"); print("ROW the agent's page:", [l for l in g.tool("state", app=app)[0].splitlines() if "Title" in l or "Other" in l or "Count" in l], flush=True); g.close()
+def apart(): own(True)
+def two():
+    """One page, with no other window of Edge, and with one."""
+    edge = next(p for p in (os.path.expandvars(v + r"\Microsoft\Edge\Application\msedge.exe") for v in ("%ProgramFiles(x86)%", "%ProgramFiles%")) if os.path.exists(p)); go = lambda url: begin(edge, f"--user-data-dir={d}\\two", "--no-first-run", "--no-default-browser-check", "--new-window", url)
+    p = go(page("work", "")); app = str(p.pid); until(lambda: "Count" in state(app)[0], 40); time.sleep(2)
+    for name in ("one window", "two windows"):
+        for what, step in (("click", lambda i: {"click": "Count"}), ("set", lambda i: {"set": "Title", "value": f"new {i}"})): o = [a.act(app, step(i)) for i in range(10)]; row(f"{name}: {what}", [x[2] for x in o], f"{sum(x[1] for x in o)} errors")
+        go(page("another", "")); time.sleep(4); state(app, window="work"); a.act("person", {"focus": True}); time.sleep(1)
 def measure(app): sys.stdout.flush(); subprocess.run([CU, "measure", app], timeout=170)
 def parts():
     for kind, n in (("forms", 200), ("tree", 1000), ("forms", 2000)): print("== parts of", kind, n, flush=True); p = begin(probe, kind, str(n)); time.sleep(3); measure(str(p.pid)); started.pop().kill(); time.sleep(0.5)
