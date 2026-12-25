@@ -335,18 +335,34 @@ impl<P: Platform> Engine<P> {
         let (to, from) = (id(self, e), id(self, filled));
         // A cell is known by its row: "e12c3" is in e12.
         if to == from || !to.is_some_and(|id| act.start.contains(id.split('c').next().unwrap_or(&id))) { return Ok(t); }
-        self.written_still(act);
-        if self.leave_box(act, false) { self.resolve(act, r, need) } else { Ok(t) }
+        if self.leave_written(act, false) { self.resolve(act, r, need) } else { Ok(t) }
     }
 
     /// The app may have drawn a box anew after it was set and before it was left, from what it knew until then. Then it is set again.
-    fn written_still(&mut self, act: &mut Act) {
-        let Some((e, v, old)) = self.wrote.take() else { return };
-        if self.p.alive(&e) { return; }
-        let Some(now) = self.now(act, &e) else { return };
+    /// True if it was.
+    fn written_still(&mut self, act: &mut Act) -> bool {
+        let Some((e, v, old)) = self.wrote.clone() else { return false };
+        if self.p.alive(&e) { return false; }
+        self.wrote = None;
+        let Some(now) = self.now(act, &e) else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-        if self.p.text(&now) != old || same(&old, &said) { return; }
+        if self.p.text(&now) != old || same(&old, &said) { return false; }
         if let Err(why) = self.set(act, &now, &v) { act.notes.push(format!("the app drew a box anew that had been set, and it could not be set again: {why}")); }
+        true
+    }
+
+    /// Leave the box that was written into with that in it. The app can draw it anew at any moment until it has been left, also between
+    /// a look at it and the leaving, and then what was left was an empty one. So it is looked at again after that.
+    fn leave_written(&mut self, act: &mut Act, back: bool) -> bool {
+        let mut left = false;
+        for _ in 0..2 {
+            self.written_still(act);
+            if !self.leave_box(act, back) { break; }
+            left = true;
+            if !self.written_still(act) { break; }
+        }
+        self.wrote = None;
+        left
     }
 
     /// What is there before a box is written into: whatever comes up later may be an answer to that.
@@ -648,7 +664,9 @@ impl<P: Platform> Engine<P> {
         // The picture takes a while, in which the thing can move: it comes before the place is looked up, not after.
         if act.look.is_none() { act.look = self.look(&act.app.clone()); }
         let at = self.point(act, t)?;
+        self.p.aim(if let Target::El(e) = t { Some(e) } else { None });
         let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
+        self.p.aim(None);
         // Something else was there: a page may have moved in that very moment.
         if r.is_err() { act.miss = Miss::Undone; }
         r
@@ -924,7 +942,7 @@ impl<P: Platform> Engine<P> {
             Step::ScrollTo(on) => { let e = self.element(act, on, Need::Any)?; if !self.p.scroll_into_view(&e) { return Err("this element cannot scroll into view by itself: use scroll".into()); } }
             Step::Move(p) => { let w = self.window(&act.app.clone())?.0; self.p.place(&w, Some(*p), None); }
             Step::Size(p) => { let w = self.window(&act.app.clone())?.0; self.p.place(&w, None, Some(*p)); }
-            Step::Focus => { let w = self.window(&act.app.clone())?.0; if !self.p.bring_to_front(w.key) { return Err("could not bring it to the front".into()); } }
+            Step::Focus => { let w = self.window(&act.app.clone())?.0; if !self.p.bring_to_front(w.key, false) { return Err("could not bring it to the front".into()); } }
             Step::Quit => { for w in self.p.windows(&act.app)? { if !w.popup && !self.p.close(&w) { return Err("could not close its window".into()); } } }
             _ => unreachable!("handled in run"),
         }
@@ -1356,7 +1374,7 @@ impl<P: Platform> Engine<P> {
         let before_front = if flag(a, "foreground") {
             let front = self.p.front();
             let w = self.window(&app)?.0;
-            if !self.p.bring_to_front(w.key) { return Err(format!("could not bring {} to the front", app.name)); }
+            if !self.p.bring_to_front(w.key, false) { return Err(format!("could not bring {} to the front", app.name)); }
             Some((front, w.key))
         } else { None };
         let first = app.pid;
@@ -1374,7 +1392,7 @@ impl<P: Platform> Engine<P> {
         let mut back = true;
         for _ in 0..3 {
             if was_theirs || !still_ours(self) { break; }
-            back = self.p.bring_to_front(front);
+            back = self.p.bring_to_front(front, true);
             sleep(60);
         }
         if back && (was_theirs || self.p.front() == Some(front) || !still_ours(self)) { return result; }
@@ -1436,7 +1454,7 @@ impl<P: Platform> Engine<P> {
         let mut s = self.reread(act, None)?;
         self.written_still(act);
         // Leave the box that was written into last, unless something turned up for it, such as towns to choose from.
-        if self.filled.as_ref().is_some_and(|f| f.1) && !self.anything_new(act, &s) && self.leave_box(act, true) {
+        if self.filled.as_ref().is_some_and(|f| f.1) && !self.anything_new(act, &s) && self.leave_written(act, true) {
             self.p.quiet(&act.app, 300);
             s = self.reread(act, None)?;
         }
