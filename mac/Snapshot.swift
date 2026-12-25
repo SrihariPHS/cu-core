@@ -64,6 +64,7 @@ final class AppMemory {
     var nextId = 0
     var spinning = false                 // a spinner here goes on and on: no reason to wait for it each time
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
+    var menu: (of: AXUIElement, options: [String])?  // the same for the menu of a button in an app
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
@@ -85,7 +86,7 @@ let subroleNames = ["IncrementArrow": "increment", "DecrementArrow": "decrement"
                     "MinimizeButton": "minimize window", "ZoomButton": "zoom window", "FullScreenButton": "full screen"]
 
 private enum A: Int, CaseIterable {
-    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index
+    case role, subrole, title, description, value, placeholder, enabled, children, min, max, selected, help, identifier, titleElement, disclosing, index, expanded
     var name: String {
         switch self {
         case .role: return kAXRoleAttribute
@@ -104,6 +105,7 @@ private enum A: Int, CaseIterable {
         case .titleElement: return kAXTitleUIElementAttribute
         case .disclosing: return kAXDisclosingAttribute
         case .index: return kAXIndexAttribute
+        case .expanded: return kAXExpandedAttribute
         }
     }
 }
@@ -157,6 +159,7 @@ private final class Node {
     var table: (columns: [String], total: Int)?
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
+    var lost: Bool { values.isEmpty }
     var titleElement: AXUIElement? {
         guard let t = self[.titleElement], CFGetTypeID(t) == AXUIElementGetTypeID() else { return nil }
         return (t as! AXUIElement)
@@ -333,7 +336,18 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
         level = level.flatMap(\.children)
         depth += 1
     }
+    var again = 60
+    regain(root, options, deadline, &again)
     return true
+}
+
+/// SwiftUI makes a row that is out of view only for as long as somebody reads it, and lets go of the one before. Read side by side,
+/// some are gone by the time their words are asked for. What was lost that way is read once more, one after the other.
+private func regain(_ node: Node, _ options: ReadOptions, _ deadline: CFTimeInterval, _ left: inout Int) {
+    func whole(_ n: Node, _ depth: Int) { n.load(options); if depth < 12, CACurrentMediaTime() < deadline { for c in n.children { whole(c, depth + 1) } } }
+    for child in node.children where left > 0 {
+        if child.children.contains(where: \.lost) || child.lost { left -= 1; whole(child, 0) } else { regain(child, options, deadline, &left) }
+    }
 }
 
 let maxLines = 300
@@ -356,6 +370,8 @@ struct ReadOptions {
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
     var snap = readOnce(pid, options)
+    // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
+    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
     if snap.unanswered || !isChromium(pid) { return snap }
     let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
     let due = sharedLock.withLock {
@@ -406,7 +422,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         snap.entries = [Entry(id: nil, text: "(the app is not answering)")]
         return snap
     }
-    let focused = attrElement(app, kAXFocusedUIElementAttribute)
+    let focused = focusedElement(pid)
     var lastLabel = "", windowTitle = ""
     var chosenBefore: [Int] = []  // lines marked in the columns further left of a file browser
 
@@ -500,6 +516,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             if toggles.contains(shownRole) {
                 key += value == "1" ? " on" : (value == "0" ? " off" : (value == "2" ? " mixed" : ""))
             } else if role == "DisclosureTriangle" { key += value == "1" ? " open" : " closed"
+            } else if role == "Button", let open = node[.expanded] as? Bool { key += open ? " open" : isChromium(pid) ? "" : " closed"  // Chromium says "closed" of every button
             } else if !value.isEmpty { key += " = \"\(clip(value, 300))\"" }
             if ["Slider", "Stepper"].contains(role) {
                 let lo = text(node[.min]), hi = text(node[.max])

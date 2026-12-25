@@ -1,6 +1,6 @@
 {
   "server": "agent-desktop",
-  "binary": "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop",
+  "binary": "~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop",
   "version": "1.4.0",
   "version_verbatim": "agent-desktop 1.4.0",
   "status_verbatim": {
@@ -23,7 +23,7 @@
       "ref_count": 113,
       "session_id": null,
       "snapshot_id": "s2vex0vr6v7k4s",
-      "state_root": "/Users/srihari/.agent-desktop",
+      "state_root": "~/.agent-desktop",
       "state_root_privacy": {
         "ok": true
       },
@@ -62,7 +62,7 @@
       "ref_count": 113,
       "session_id": null,
       "snapshot_id": "s2vex0vr6v7k4s",
-      "state_root": "/Users/srihari/.agent-desktop",
+      "state_root": "~/.agent-desktop",
       "state_root_privacy": {
         "ok": true
       },
@@ -535,7 +535,7 @@
     "name": "agent-desktop",
     "version": "1.4.0",
     "protocolVersion": "2024-11-05",
-    "binary": "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"
+    "binary": "~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"
   },
   "handshakes": [
     {
@@ -669,7 +669,7 @@
       "name": "Terminal",
       "pass": true,
       "error": null,
-      "detail": "launch ok=True; windows=1; shell ref=@s3t0ukfkeeuwta:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=28/28 elapsed_ms=2268; marker_verified=True shell_tail='Last login: Wed Dec  9 18:45:19 on ttys000\\nYou have new mail.\\nsrihari@Sriharis-Mac-mini ~ % echo AGENTDESKTOP_V3_MARKER\\nAGENTDESKTOP_V3_MARKER\\nsrihari@Sriharis-Mac-mini ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=27/27; close_app ok=True"
+      "detail": "launch ok=True; windows=1; shell ref=@s3t0ukfkeeuwta:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=28/28 elapsed_ms=2268; marker_verified=True shell_tail='Last login: Wed Dec  9 18:45:19 on ttys000\\nYou have new mail.\\nuser@mac ~ % echo AGENTDESKTOP_V3_MARKER\\nAGENTDESKTOP_V3_MARKER\\nuser@mac ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=27/27; close_app ok=True"
     },
     {
       "app": "Calendar",
@@ -765,7 +765,7 @@
       "app": "Terminal",
       "name": "Terminal",
       "pass": true,
-      "detail": "launch ok=True; windows=1; shell ref=@s3lz3uvkxoqfxw:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=28/28 elapsed_ms=2967; marker_verified=True shell_tail='Last login: Wed Dec  9 18:47:56 on ttys000\\nYou have new mail.\\nsrihari@Sriharis-Mac-mini ~ % echo AGENTDESKTOP_V3_MARKER\\nAGENTDESKTOP_V3_MARKER\\nsrihari@Sriharis-Mac-mini ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=27/27; close_app ok=True",
+      "detail": "launch ok=True; windows=1; shell ref=@s3lz3uvkxoqfxw:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=28/28 elapsed_ms=2967; marker_verified=True shell_tail='Last login: Wed Dec  9 18:47:56 on ttys000\\nYou have new mail.\\nuser@mac ~ % echo AGENTDESKTOP_V3_MARKER\\nAGENTDESKTOP_V3_MARKER\\nuser@mac ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=27/27; close_app ok=True",
       "error": null,
       "wall_ms": 9399,
       "calls": 9,

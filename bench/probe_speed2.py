@@ -1,9 +1,10 @@
+import os
 import sys; sys.path.insert(0, "bench")
 import importlib.util, time, subprocess
-spec = importlib.util.spec_from_file_location("benchmod", "/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/bench/bench.py")
+spec = importlib.util.spec_from_file_location("benchmod", os.path.expanduser("~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/cu-core/bench/bench.py"))
 B = importlib.util.module_from_spec(spec); spec.loader.exec_module(B)
 subprocess.run(["pkill","-x","Calculator"]); subprocess.run(["pkill","-x","Clock"]); time.sleep(0.6)
-srv = B.Server("coreuse", "/Users/srihari/.local/bin/coreuse")
+srv = B.Server("coreuse", os.path.expanduser("~/.local/bin/coreuse"))
 A = B.Coreuse(srv)
 def timed(label, fn):
     t0=time.monotonic(); r=fn(); print(f"{label}: {(time.monotonic()-t0)*1000:.0f}ms -> {str(r)[:90]}"); return r

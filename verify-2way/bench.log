@@ -107,5 +107,5 @@
   Dictionary: pass=True wall_ms=7834.92 calls=6
   System Settings: pass=True wall_ms=7998.68 calls=5
   Reminders: pass=True wall_ms=7138.44 calls=6
-[bench] results: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/coreuse-results.json
-[bench] driver: /Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/bench_coreuse.py
+[bench] results: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/coreuse-results.json
+[bench] driver: ~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-2way/bench_coreuse.py

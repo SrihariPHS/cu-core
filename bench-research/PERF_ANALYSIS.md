@@ -1,9 +1,9 @@
 # coreuse vs munim-computer-use — performance analysis (read-only)
 
 Date: 2026-12-09. Scope: static, read-only analysis of `coreuse` (1911 lines Swift,
-`/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/coreuse/Sources/Coreuse/`)
+`~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/coreuse/Sources/Coreuse/`)
 against the documented incumbent behaviour in
-[REVERSE_MUNIM.md](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/coreuse-research/munim/REVERSE_MUNIM.md)
+[REVERSE_MUNIM.md](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/coreuse-research/munim/REVERSE_MUNIM.md)
 and `munim-tools.json`. No GUI app or MCP computer-use tool was driven for this
 analysis (the main agent is benchmarking the shared desktop serially); no live
 timings were taken. All coreuse facts are **[src]** with file:line; munim facts are

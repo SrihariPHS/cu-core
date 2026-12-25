@@ -1,6 +1,6 @@
 import json, subprocess, threading, queue, time, os
 env = dict(os.environ); env["COREUSE_TIMING"]="1"
-p = subprocess.Popen(["/Users/srihari/.local/bin/coreuse"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
+p = subprocess.Popen([os.path.expanduser("~/.local/bin/coreuse")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
 q = queue.Queue()
 threading.Thread(target=lambda: [q.put(l) for l in p.stdout], daemon=True).start()
 threading.Thread(target=lambda: [print("SRVERR:", l.rstrip()) for l in p.stderr], daemon=True).start()

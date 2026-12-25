@@ -403,9 +403,9 @@ if __name__ == "__main__":
     only = set(args.apps.split(",")) if args.apps else None
     servers = []
     if args.server in ("munim", "both"):
-        servers.append(run("munim", "/Users/srihari/.local/bin/munim-computer-use", "baseline", only))
+        servers.append(run("munim", os.path.expanduser("~/.local/bin/munim-computer-use"), "baseline", only))
     if args.server in ("coreuse", "both"):
-        servers.append(run("coreuse", "/Users/srihari/.local/bin/coreuse", args.mode, only))
+        servers.append(run("coreuse", os.path.expanduser("~/.local/bin/coreuse"), args.mode, only))
     out = f"bench/results-{args.server}-{args.mode}{args.label}.json"
     json.dump(servers, open(out, "w"), indent=1)
     print("wrote", out)

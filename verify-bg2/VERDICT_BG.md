@@ -16,16 +16,16 @@ Verdict: **coreuse operates fully in background on 16/20 apps — PARTLY**
 | App | task_pass | background_pass | Steal evidence | Detail (tester) |
 |---|---|---|---|---|
 | Calculator | yes | yes | none in window | clicked ["7='7'", "Add='Add'", "8='8'", "Equals='Equals'"]; display15=True (None); quit_ok=True [press_key cmd+q ok; quit via coreuse] |
-| TextEdit | yes | no | TextEdit steal 2026-12-09T04:15:07.386160Z ([frame](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041507386160Z.png)) | marker=bg2-cvpx typed_ok=True verified=True quit_ok=False [press_key cmd+q ok; close_window err:{"details":{"title":"Untitled 5","window_index":0},"error":"ACTION_UNSUPPORTED","message":"Window 0 of TextEdit did not ; os |
+| TextEdit | yes | no | TextEdit steal 2026-12-09T04:15:07.386160Z ([frame](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041507386160Z.png)) | marker=bg2-cvpx typed_ok=True verified=True quit_ok=False [press_key cmd+q ok; close_window err:{"details":{"title":"Untitled 5","window_index":0},"error":"ACTION_UNSUPPORTED","message":"Window 0 of TextEdit did not ; os |
 | Finder | yes | yes | none in window | windows1=4 hover_target=Group hover_ok=True snapshot2_ok=True |
 | Safari | yes | yes | none in window | set_value addr id=e23 ok=True; Example_found=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
-| Terminal | yes | no | Terminal steal 2026-12-09T04:15:20.508317Z ([frame](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041520508317Z.png)) | marker=bg2-a6pe cmd+n_ok=True type 'echo bg2-a6pe' ok=True return_ok=True snapshot_ok=True marker_seen=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
+| Terminal | yes | no | Terminal steal 2026-12-09T04:15:20.508317Z ([frame](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041520508317Z.png)) | marker=bg2-a6pe cmd+n_ok=True type 'echo bg2-a6pe' ok=True return_ok=True snapshot_ok=True marker_seen=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
 | Calendar | yes | yes | none in window | Today clicked=True label=Today err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
 | Clock | yes | yes | none in window | World Clock clicked=True label=World Clock err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
 | Dictionary | yes | yes | none in window | set_value search id=e26 ok=True; apple_outside_field=True post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
 | System Settings | yes | yes | none in window | read-only snapshot ok=True windows=1 quit_ok=True [press_key cmd+q err:{"details":{"bundle_id":"com.apple.systempreferences"},"error":"SAFETY_DENIED_APP","message":"Refusing to drive 'com.app; quit via coreuse] |
 | Reminders | yes | yes | none in window | Today clicked=True label=Today  err=; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
-| Notes | yes | no | Notes steal 2026-12-09T04:15:51.925818Z ([frame](/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041551925818Z.png)) | title=bg2-note-4edi marker=bg2-674y type_title_ok=True type_marker_ok=True created=True marker_seen=True; delete[row click ok=True id=e28; cmd+delete ok=True] del_ok=True title_after=True marker_after=False; quit_ok=True |
+| Notes | yes | no | Notes steal 2026-12-09T04:15:51.925818Z ([frame](~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/frame-20261209T041551925818Z.png)) | title=bg2-note-4edi marker=bg2-674y type_title_ok=True type_marker_ok=True created=True marker_seen=True; delete[row click ok=True id=e28; cmd+delete ok=True] del_ok=True title_after=True marker_after=False; quit_ok=True |
 | Stickies | no | no | none in window | marker=bg2-eadw cmd+n ok=True; type ok=True; verified=True windows_before=13 windows_typed=14 marker_window_idx=0; close_window[0] ok=False err:{"message":"Window 0 of Stickies did not close: AXClose\/close-button presse |
 | Weather | yes | yes | none in window | city/control clicked=True label=Pemulwuy, My Location, Home, 33°, Severe weather, Fire Weather, Low: 14°, High: ; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
 | Stocks | yes | yes | none in window | watchlist/item clicked=False label=None; post_snapshot_ok=True quit_ok=True [press_key cmd+q ok; quit via coreuse] |
@@ -72,11 +72,11 @@ Totals: 134 calls, summed tool wall 54,151 ms, run elapsed 107,174 ms over 20 ap
 - **Notes deletion**: body marker gone after delete; title still present (presumably Recently Deleted) — counted pass by tester.
 
 ## Evidence files
-- Results: `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/coreuse-bg-results.json`
-- Tester progress (start+done+frontmost_at_start per app): `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/tester-progress.jsonl`
-- Per-call timings: `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/tester-calls.jsonl` (134 calls)
-- Watcher log/summary/frames: `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/watcher-log.jsonl`, `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/watcher-summary.json`, `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/` (78 frames)
-- Scripts: `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/tester.py`, `/Users/srihari/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/watcher.py`
+- Results: `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/coreuse-bg-results.json`
+- Tester progress (start+done+frontmost_at_start per app): `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/tester-progress.jsonl`
+- Per-call timings: `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/tester-calls.jsonl` (134 calls)
+- Watcher log/summary/frames: `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/watcher-log.jsonl`, `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/watcher-summary.json`, `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/frames/` (78 frames)
+- Scripts: `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/tester.py`, `~/.t3/scratch/2026-12-08-i-have-a-task-usig-863dc975/verify-bg2/watcher.py`
 
 ## Explicit verdict
 **"coreuse operates fully in background on 16/20 apps" — PARTLY CONFIRMED.** The universal claim (20/20) is refuted: TextEdit, Terminal, and Notes each stole frontmost exactly once during their tester windows (correlates above), and Stickies failed its close_window objective (without stealing). For the other 16 apps — including element clicks, typing, search/set_value, navigation (Safari/Maps), and most quit-via-cmd+q paths — coreuse completed the full long task with zero frontmost steals, Chrome sentinel undisturbed.

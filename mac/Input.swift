@@ -128,10 +128,22 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool, command: ((AXUIElement)
         throw CUError("an Open or Save panel is open in this window and has the keys, so \(combo) would not reach the app; nothing was pressed. Answer the panel or cancel it first, or go to another window with {window:\"title\"}")
     }
     var greyed: String?
+    // A page tells the menu late that there is something to select, so whether it is selected is seen in the box itself.
+    let box = flags == .maskCommand && keyName == "a" ? focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) && attrString($0, kAXValueAttribute)?.isEmpty == false ? $0 : nil } : nil
+    func selected(_ e: AXUIElement) -> Bool {
+        for i in 0..<30 { if i > 0 { Thread.sleep(forTimeInterval: 0.01) }; if attrString(e, kAXSelectedTextAttribute)?.isEmpty == false { return true } }
+        return false
+    }
+    defer {
+        if let box, !selected(box) {
+            var all = CFRange(location: 0, length: ((attrString(box, kAXValueAttribute) ?? "") as NSString).length)
+            _ = setAttr(box, kAXSelectedTextRangeAttribute, AXValueCreate(.cfRange, &all)!)
+        }
+    }
     if to.pid == pid || new, let item = menuItemFor(combo, pid) {
         command?(item)
         if try pressMenuItem({ menuItemFor(combo, pid) }) { return nil }
-        if (attr(item, kAXEnabledAttribute) as? Bool) == false { greyed = attrString(item, kAXTitleAttribute) }
+        if (attr(item, kAXEnabledAttribute) as? Bool) == false, box == nil { greyed = attrString(item, kAXTitleAttribute) }
     }
     // 2. When key events cannot reach the app: the focused element's own confirm/cancel action. Only then,
     //    because confirming a field ends its editing without pressing the dialog's default button as Return does.
@@ -183,11 +195,13 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
 private func arrived(_ string: String, in field: AXUIElement, after before: String, replacing picked: Int) {
     let want = (before as NSString).length - picked + (string as NSString).length, began = CACurrentMediaTime()
     var last = before, since = began
-    while CACurrentMediaTime() - began < 2 {
+    while CACurrentMediaTime() - began < 4 {
+        let asked = CACurrentMediaTime()
         guard let now = attrString(field, kAXValueAttribute) else { return }
+        since += CACurrentMediaTime() - asked  // an app that is busy answers late, and has not got to the keys yet either
         if now != last { last = now; since = CACurrentMediaTime() }
         if now != before, (now as NSString).length >= want { return }
-        if CACurrentMediaTime() - since > 0.4 { return }
+        if CACurrentMediaTime() - since > (now == before ? 0.6 : 1) { return }
         Thread.sleep(forTimeInterval: 0.01)
     }
 }
@@ -195,7 +209,7 @@ private func arrived(_ string: String, in field: AXUIElement, after before: Stri
 func typeKeys(_ string: String, _ pid: pid_t) {
     let to = keyTarget(pid), field = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
     let before = field.flatMap { attrString($0, kAXValueAttribute) }, picked = field.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
-    defer { if let field, let before, !string.contains(where: \.isNewline) { arrived(string, in: field, after: before, replacing: (picked as NSString).length) } }
+    defer { if let field, let before, !string.contains(where: \.isNewline) || roleOf(field) == "TextArea" { arrived(string, in: field, after: before, replacing: (picked as NSString).length) } }
     for (i, ch) in string.enumerated() {
         if ch.isNewline { postKey(36, [], to, chars: "\r") }
         else if ch == "\t" { postKey(48, [], to, chars: "\t") }

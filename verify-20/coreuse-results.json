@@ -1,5 +1,5 @@
 {
- "server": "/Users/srihari/.local/bin/coreuse",
+ "server": "~/.local/bin/coreuse",
  "started_at": "2026-12-09T03:31:49.300770+00:00",
  "ended_at": "2026-12-09T03:33:52.919384+00:00",
  "complete": true,

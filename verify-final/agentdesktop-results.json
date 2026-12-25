@@ -1,6 +1,6 @@
 {
   "server": "agent-desktop",
-  "binary": "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop",
+  "binary": "~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop",
   "version": "1.4.0",
   "protocol": "warmup+restart+recorded",
   "revision_note": "rev3: micro launch activate=True removed (rev1 micro invalid: activate launch ok=False, Calculator/TextEdit never started); micro (v) desktop_type now does untimed desktop_focus prep (rev2 type reps were POLICY_DENIED fast fails: TypeText action appears only after focus). Superseded: rev1 under verify-final/superseded-run2/, rev2 under verify-final/superseded-run3/.",
@@ -10,7 +10,7 @@
     "name": "agent-desktop",
     "version": "1.4.0",
     "protocolVersion": "2024-11-05",
-    "binary": "/Users/srihari/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"
+    "binary": "~/.local/node-v22.18.0-darwin-arm64/bin/agent-desktop"
   },
   "handshakes": [
     {
@@ -134,7 +134,7 @@
     {
       "name": "Terminal",
       "pass": true,
-      "detail": "launch ok=True; windows=1; shell ref=@s2tpp93eczeli:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=18/18 elapsed_ms=1813; marker_verified=True shell_tail='Last login: Wed Dec  9 17:51:36 on ttys002\\nYou have new mail.\\nsrihari@Sriharis-Mac-mini ~ % echo final-marker\\nfinal-marker\\nsrihari@Sriharis-Mac-mini ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=17/17; close_app ok=True"
+      "detail": "launch ok=True; windows=1; shell ref=@s2tpp93eczeli:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=18/18 elapsed_ms=1813; marker_verified=True shell_tail='Last login: Wed Dec  9 17:51:36 on ttys002\\nYou have new mail.\\nuser@mac ~ % echo final-marker\\nfinal-marker\\nuser@mac ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=17/17; close_app ok=True"
     },
     {
       "name": "Calendar",
@@ -211,7 +211,7 @@
     {
       "name": "Terminal",
       "pass": true,
-      "detail": "launch ok=True; windows=1; shell ref=@s33ojzxb3s8w2x:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=18/18 elapsed_ms=1685; marker_verified=True shell_tail='Last login: Wed Dec  9 17:53:45 on ttys002\\nYou have new mail.\\nsrihari@Sriharis-Mac-mini ~ % echo final-marker\\nfinal-marker\\nsrihari@Sriharis-Mac-mini ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=17/17; close_app ok=True",
+      "detail": "launch ok=True; windows=1; shell ref=@s33ojzxb3s8w2x:e2 actions=['SetFocus']; ctrl+c ok=False code=ACTION_FAILED snippet={\"command\": \"press\", \"error\": {\"code\": \"ACTION_FAILED\", \"details\": {\"cause\": \"background_chord\", \"check\": \"process_focus\", \"physical_delivery_started\": false}, \"disposition\": {\"delivery\": \"not_deliver; type ok=False code=POLICY_DENIED snippet={\"command\": \"type\", \"error\": {\"code\": \"POLICY_DENIED\", \"details\": {\"actionable\": false, \"checks\": [{\"check\": \"visible\", \"status\": \"pass\"}, {\"check\": \"enabled\", \"status\": \"pass\"}, {\"check\": \"editable\",; set_value ok=False code=ACTION_NOT_SUPPORTED; batch press ok completed=18/18 elapsed_ms=1685; marker_verified=True shell_tail='Last login: Wed Dec  9 17:53:45 on ttys002\\nYou have new mail.\\nuser@mac ~ % echo final-marker\\nfinal-marker\\nuser@mac ~ % \\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n'; typed_chars_ok=17/17; close_app ok=True",
       "wall_ms": 7635,
       "calls": 9,
       "mechanisms": [

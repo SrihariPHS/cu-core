@@ -23,7 +23,7 @@
     "run_steps"
   ],
   "permissions": {
-    "binary": "/Users/srihari/.local/bin/coreuse",
+    "binary": "~/.local/bin/coreuse",
     "accessibility_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     "screen_recording_settings_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
     "note": "Grants bind to this binary's code signature; ad-hoc rebuilds change the CDHash and require re-granting.",

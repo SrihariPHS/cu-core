@@ -677,9 +677,9 @@ impl<P: Platform> Engine<P> {
                     if !is_text(role) && !self.p.set_text(&e, &want) { return Err("this text cannot be edited in place: click it and type".into()); }
                     if is_text(role) { self.write(act, &mut e, &want)?; }
                 }
-                // What is typed next belongs in this text.
+                // What is typed next belongs in this text, and only a box that has the caret can be left, which is when many apps take note.
                 let w = self.enter(act)?;
-                self.p.focus(&w, &e);
+                if !self.p.focus(&w, &e) && is_text(self.role(act, &e)) { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
                 self.filled = Some((e, true));
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
