@@ -71,33 +71,60 @@ def click(e, h=None):
     l = q.y << 16 | q.x; u.PostMessageW(h, 0x200, 0, l); u.PostMessageW(h, 0x201, 1, l); u.PostMessageW(h, 0x202, 0, l); return h == top
 lock = lambda: print("  lock", u.LockSetForegroundWindow(1), end=" ")
 def then2(what, f, i=None): lock(); then(what, f, i); u.LockSetForegroundWindow(2)
-if kind == "wpf":
-    has = lambda n, *t: bool(get(n, *t).CurrentHasKeyboardFocus); win = uia.ElementFromHandle(top); legacy = lambda n, *t: pat(get(n, *t), "LegacyIAccessible")
-    then2("A Select(1) on Delta", lambda: (legacy("Delta", "Edit").Select(1), has("Delta", "Edit"), gui())); then2("A chars", lambda: chars(top, "abc"), 3)
-    then2("B focus to the window", lambda: (give(top), gui(), uia.GetFocusedElement().CurrentName)); then2("B then SetFocus on Delta", lambda: (get("Delta", "Edit").SetFocus(), has("Delta", "Edit"))); then2("B chars", lambda: chars(top, "def"), 3)
-    then2("C focus to the window", lambda: (give(top), gui())); then2("C then Select(1) on Cedar", lambda: (legacy("Cedar", "Edit").Select(1), has("Cedar", "Edit"), gui())); then2("C chars", lambda: chars(top, "ghi"), 2)
-    then2("D window Select(1)", lambda: (pat(win, "LegacyIAccessible").Select(1), has("Cedar", "Edit"), gui())); then2("D Ember", lambda: (legacy("Ember", "Document").Select(1), has("Ember", "Document"))); then2("D chars", lambda: chars(top, "rich"), 4)
-    then2("D Birch space", lambda: (legacy("Birch", "Button").Select(1), key(top, 32)), 1)
-    def attached(f):
-        fg = u.GetWindowThreadProcessId(T.HWND(me), None); return f()
-    then2("E SendMessage WM_SETFOCUS", lambda: (u.SendMessageW(top, 7, 0, 0), gui(), has("Birch", "Button"))); then2("E chars", lambda: (legacy("Fjord", "Edit").Select(1), has("Fjord", "Edit"), chars(top, "xyz")), 5)
-    items = pat(get("Jade", "ComboBox"), "ItemContainer"); names_, last_ = [], None
-    for _ in range(5):
-        try: last_ = items.FindItemByProperty(last_, 0, None)
-        except Exception as x: names_.append(repr(x)[:80]); break
-        if not last_: break
-        names_.append(last_.CurrentName)
-    print("items", names_); then2("choose closed", lambda: pat(items.FindItemByProperty(None, U.UIA_NamePropertyId, "Python"), "SelectionItem").Select(), 9)
-if kind == "winforms":
-    h = lambda n, *t: get(n, *t).CurrentNativeWindowHandle
-    then2("give focus to Delta", lambda: (give(h("Delta", "Edit")), gui())); then2("next tab", lambda: (u.GetNextDlgTabItem(T.HWND(top), T.HWND(h("Delta", "Edit")), 0), h("Ember", "Document")))
-    then2("cell", lambda: pat(get("January Row 0"), "Value").SetValue("77"), 14)
+def popups(): r = []; u.EnumWindows(ctypes.WINFUNCTYPE(T.BOOL, T.HWND, T.LPARAM)(lambda h, l: r.append(h) or True), 0); return [h for h in r if u.IsWindowVisible(T.HWND(h)) and u.GetWindowThreadProcessId(T.HWND(h), None) == there and h != top]
+def options(e, raw=False):
+    q = uia.CreateCacheRequest(); q.TreeFilter = uia.RawViewCondition if raw else uia.ControlViewCondition; q.AutomationElementMode = 1
+    a = e.FindAllBuildCache(U.TreeScope_Descendants, uia.CreateOrCondition(uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_ListItemControlTypeId), uia.CreatePropertyCondition(U.UIA_ControlTypePropertyId, U.UIA_MenuItemControlTypeId)), q)
+    return [a.GetElement(i) for i in range(a.Length)]
+def names(l): return [(e.CurrentName, "off" if e.CurrentIsOffscreen else "", e.CurrentBoundingRectangle.right - e.CurrentBoundingRectangle.left) for e in l]
+def state_of(e): p = pat(e, "ExpandCollapse"); return p.CurrentExpandCollapseState if p else None
+def watch(e, seconds=1.6):
+    """What an opened list shows as time goes by."""
+    t = time.time(); was = None
+    while time.time() - t < seconds:
+        try: now = (state_of(e), names(options(e)), len(popups()), front() == me)
+        except Exception as x: now = repr(x)[:80]
+        if now != was: print(f"    {1000 * (time.time() - t):5.0f} ms", now, flush=True); was = now
+        time.sleep(.03)
+focus = lambda e: (pat(e, "LegacyIAccessible").Select(1), time.sleep(.2), bool(e.CurrentHasKeyboardFocus))
 if kind == "edge":
-    doc = get("Fuzz", "Document"); tree(doc, 0, [-200])
-    for n in "Cedar", "Ember", "Fjord": e = get(n, "Edit"); print(n, "|", *[repr(e.GetCurrentPropertyValue(getattr(U, "UIA_" + q + "PropertyId"))) for q in "AriaRole AriaProperties LocalizedControlType ItemType ItemStatus FullDescription IsRequiredForForm LegacyIAccessibleRole LegacyIAccessibleState LegacyIAccessibleDescription IsTextChildPatternAvailable IsTextEditPatternAvailable IsScrollItemPatternAvailable".split()])
-    then2("value on Ember", lambda: pat(get("Ember", "Edit"), "Value").SetValue("rich"), 4); then2("Ember has", lambda: tree(get("Ember", "Edit"), 1, [0]))
-    then2("Select(1) on Cedar", lambda: (pat(get("Cedar", "Edit"), "LegacyIAccessible").Select(1), bool(get("Cedar", "Edit").CurrentHasKeyboardFocus), gui())); then2("Cedar chars", lambda: chars(top, "XY"), 2); then2("Select(1) on the document", lambda: (pat(doc, "LegacyIAccessible").Select(1), bool(get("Cedar", "Edit").CurrentHasKeyboardFocus)), 2)
-    then2("SetFocus on Ember, chars", lambda: (get("Ember", "Edit").SetFocus(), gui(), chars(top, "XY")), 4); then2("SetFocus on the document", lambda: (doc.SetFocus(), bool(get("Ember", "Edit").CurrentHasKeyboardFocus)), 4)
-    then2("cell", lambda: (pat(get("Pearl"), "Value"), say(get("Pearl"))))
+    s = lambda: get("Jade", "ComboBox")
+    print("closed:", names(options(s())), "raw:", names(options(s(), True)))
+    acc = pat(s(), "LegacyIAccessible").GetIAccessible(); print("as MSAA:", acc and acc.accChildCount)
+    then2("value on the closed select", lambda: pat(s(), "Value").SetValue("Python"), 9)
+    then2("expand without focus", lambda: (pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("    windows", [text(h) for h in popups()]); [tree(uia.ElementFromHandle(T.HWND(h)), 2, [200]) for h in popups()]
+    then2("collapse", lambda: (pat(s(), "ExpandCollapse").Collapse(), watch(s(), .5)), 9)
+    then2("focus, expand", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("raw:", names(options(s(), True)))
+    then2("default action of Python", lambda: [pat(o, "LegacyIAccessible").DoDefaultAction() for o in options(s()) if o.CurrentName == "Python"], 9); watch(s(), .5)
+    then2("again, Java by Select", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), time.sleep(.3), [pat(o, "SelectionItem").Select() for o in options(s()) if o.CurrentName == "Java"]), 9); watch(s(), .5)
+    then2("expand and at once Python", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), [pat(o, "LegacyIAccessible").DoDefaultAction() for o in options(s()) if o.CurrentName == "Python"]), 9); watch(s(), .5)
+    then2("closed, up", lambda: (focus(s()), state_of(s()), key(top, 0x26)), 9); then2("closed, down", lambda: (focus(s()), key(top, 0x28)), 9)
+    then2("open, up, enter", lambda: (focus(s()), pat(s(), "ExpandCollapse").Expand(), time.sleep(.3), key(top, 0x26), time.sleep(.2), key(top, 13)), 9); watch(s(), .3)
+    area = lambda: get("Fjord", "Edit")
+    then2("line end among letters", lambda: (focus(area()), chars(top, "ab"), key(top, 13), chars(top, "cd")), 5)
+    def wait_null(n): [u.SendMessageTimeoutW(T.HWND(top), 0, 0, 0, 2, 500, None) for _ in range(n)]
+    then2("with waits", lambda: (focus(area()), chars(top, "\r"), chars(top, "ef"), key(top, 13), wait_null(4), chars(top, "gh"), key(top, 13), time.sleep(.05), chars(top, "ij")), 5)
+    f = get("Lilac", "List"); print("list out of view", names(options(f)))
+if kind == "wpf":
+    s = lambda: get("Jade", "ComboBox"); sel = pat(s(), "Selection").GetCurrentSelection(); print("chosen:", [sel.GetElement(i).CurrentName for i in range(sel.Length)])
+    then2("expand", lambda: (pat(s(), "ExpandCollapse").Expand(), watch(s())), 9); print("    windows", [text(h) for h in popups()])
+    then2("Python", lambda: [pat(o, "SelectionItem").Select() for o in options(s()) if o.CurrentName == "Python"], 9); then2("collapse", lambda: (pat(s(), "ExpandCollapse").Collapse(), watch(s(), .4)), 9)
+    then2("closed, up", lambda: (focus(s()), key(top, 0x26)), 9)
+    m = lambda: get("Stone", "MenuItem"); then2("menu", lambda: (pat(m(), "ExpandCollapse").Expand(), watch(m()))); print("    windows", [text(h) for h in popups()]); [tree(uia.ElementFromHandle(T.HWND(h)), 2, [250]) for h in popups()]
+    then2("item", lambda: [pat(o, "Invoke").Invoke() for o in options(m()) if o.CurrentName == "100"], 15)
+    then2("line ends", lambda: (focus(get("Fjord", "Edit")), chars(top, "ab"), key(top, 13), chars(top, "cd")), 5)
+    then2("space on Small", lambda: (focus(get("Large", "RadioButton")), key(top, 32)), 10)
+    then2("focus on the list", lambda: focus(get("Lilac", "List")), 11)
+if kind == "winforms":
+    m = lambda: get("Stone", "MenuItem"); print("closed:", names(options(m())))
+    then2("menu", lambda: (pat(m(), "Invoke").Invoke(), watch(m()))); print("    windows", [text(h) for h in popups()]); [tree(uia.ElementFromHandle(T.HWND(h)), 2, [250]) for h in popups()]; tree(m(), 2, [250])
+    then2("item", lambda: [pat(o, "Invoke").Invoke() for o in options(m()) if o.CurrentName == "100"], 15); print("    windows", [text(h) for h in popups()])
+    then2("item of the closed menu", lambda: [pat(o, "Invoke").Invoke() for o in options(m()) if o.CurrentName == "10"], 15)
+    h = lambda n, *t: get(n, *t).CurrentNativeWindowHandle; tr = h("Branches", "Tree")
+    then2("branch by UI Automation", lambda: pat(get("North", "TreeItem"), "ExpandCollapse").Expand(), 13); then2("and closed", lambda: pat(get("North", "TreeItem"), "ExpandCollapse").Collapse(), 13)
+    then2("branch by plus", lambda: (pat(get("North", "TreeItem"), "SelectionItem").Select(), key(tr, 0x6b)), 13); then2("by minus", lambda: key(tr, 0x6d), 13)
+    then2("plus sent", lambda: u.SendMessageW(tr, 0x100, 0x6b, 1), 13)
+    a = [b for b in (h("Hazel", "Edit"),)]; print("order of the boxes from", a, [u.GetNextDlgTabItem(T.HWND(top), T.HWND(x), 0) for x in a], "parent", u.GetParent(T.HWND(a[0])))
+    dt = next(c for c in [get("5/4/2026")]); then2("date, up sent", lambda: (give(dt.CurrentNativeWindowHandle), u.SendMessageW(dt.CurrentNativeWindowHandle, 0x100, 0x26, 1)), 6)
 print("in the user's window:", json.load(open(os.environ["CU_USER_LOG"]))["name"]); sys.stdout.flush()
 subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], capture_output=True); os._exit(0)
