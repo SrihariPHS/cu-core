@@ -821,12 +821,16 @@ final class Act {
             let said = notes.count
             do { return try run(step) } catch let miss as CUError where miss.miss != .final && turn < 2 && CACurrentMediaTime() - began < 5 {
                 // An option of a list that the step before opened: the list has closed again, or was slow to say what is in it.
-                if turn == 0, case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, let popup, case let now = successor(popup), attached(now) {
-                    do { try choose(now, name); return notes.removeSubrange(said...) } catch let other as CUError where other.miss != .effect || "\(other)".hasPrefix("no option") {}
+                if case .click(.name(let name), false, 1, _, let mods) = step, mods.isEmpty, let popup {
+                    for _ in 0..<2 {
+                        let now = successor(popup)
+                        guard attached(now) else { break }
+                        do { try choose(now, name); return notes.removeSubrange(said...) } catch let other as CUError where other.miss == .unopened { waitQuiet(pid, atMost: 0.6) } catch let other as CUError where other.miss == .several { break }
+                    }
                 }
                 var state = false
                 if case .set = step { state = true }
-                guard miss.miss == .effect && state || miss.miss == .unfound && comingUp(since: began) else { throw miss }
+                guard (miss.miss == .effect || miss.miss == .unopened) && state || miss.miss == .unfound && turn == 0 && CACurrentMediaTime() - began < 3.5 && comingUp(since: began) else { throw miss }
                 notes.removeSubrange(said...)
                 syncEvents()
                 waitQuiet(pid, atMost: 0.6)
@@ -973,9 +977,15 @@ final class Act {
             takeWholeName(s)
             let box = s.last?.isNewline == true ? goToBox() : nil
             let typedIn = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
+            let before = typedIn.flatMap { attrString($0, kAXValueAttribute) }, chosen = typedIn.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
             try typeGuarded(s)
             if let box { leaveGoTo(box) }
-            if into != nil, !s.contains(where: \.isNewline), let old = typedIn, !attached(old), case let now = successor(old), !same(now, old), let reads = attrString(now, kAXValueAttribute), !reads.contains(s) {
+            // Sent is not arrived. A page that was frozen just as it got the caret can lose every key.
+            if box == nil, let typedIn, let before, !s.isEmpty, !s.contains(where: { $0.isNewline || $0 == "\t" }), before != s, chosen != s, attached(typedIn),
+               attrString(typedIn, kAXValueAttribute) == before, !settledFor(1, { attrString(typedIn, kAXValueAttribute) != before }) {
+                if into != nil, chosen.isEmpty, before.isEmpty { try put(typedIn, s) } else { notes.append("nothing of what was typed shows in the box: check it") }
+            }
+            if !s.isEmpty, !s.contains(where: { $0.isNewline || $0 == "\t" }), let old = typedIn, !attached(old), case let now = successor(old), !same(now, old), let reads = attrString(now, kAXValueAttribute), !reads.contains(s), into != nil || reads == before {
                 throw CUError("the app drew this box anew while it was typed into, and it reads \"\(clip(reads, 60))\": look, and type again")
             }
             if let into, s.last?.isNewline != true, let e = focusedElement(pid) ?? (try? element(into)) { fills(e) }
@@ -1699,14 +1709,15 @@ final class Act {
         defer { AXUIElementSetMessagingTimeout(e, 0) }
         if !isWeb(e) { _ = settledFor(0.4) { openMenu(of: e) == nil } }  // the one before may still be fading out
         let opened = perform(e, kAXPressAction) || perform(e, kAXShowMenuAction)
-        guard opened else { throw CUError("popup did not open", .effect) }
+        guard opened else { throw CUError("popup did not open", .unopened) }
         func menu() -> AXUIElement? { openMenu(of: e) }
         // Web pages list a popup's options directly under it, native menus inside an AXMenu; names can arrive late.
         // So wait for the one wanted, or until the list has stopped growing.
         var items: [AXUIElement] = [], titles: [String] = [], since = CACurrentMediaTime()
         let q = title.lowercased()
         func wanted() -> Int? { let low = titles.map { $0.lowercased() }; return low.firstIndex(of: q) ?? low.firstIndex { $0.hasPrefix(q) } ?? low.firstIndex { $0.contains(q) } }
-        func listed() -> Bool { settledFor(1.2) {
+        let closed = isWeb(e) && isChromium(pid)
+        func listed() -> Bool { settledFor(closed && !listIsOpen(e) ? 0.5 : 1.2) {
             for list in [menu().map { attrList($0, kAXChildrenAttribute) } ?? [], listIsOpen(e) ? attrList(e, kAXChildrenAttribute).filter { roleOf($0) == "MenuItem" } : []] {
                 let names = list.map(nameOf)
                 guard names.contains(where: { !$0.isEmpty }) else { continue }
@@ -1716,15 +1727,22 @@ final class Act {
             }
             return false
         } }
+        // Behind another window Chromium can say that it opened a list and show none. One that is closed is chosen from by writing.
+        if closed, !listed(), items.isEmpty, !listIsOpen(e), setAttr(e, kAXFocusedAttribute, kCFBooleanTrue) {
+            try ask([title])
+            typeKeys(title, pid)
+            var now = e
+            if settledFor(0.6, { now = successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == q }) { return }
+        }
         // Whatever else happens on the screen can close a menu that has just opened. Opening it once more does no harm.
         if !listed(), items.isEmpty, menu() == nil, perform(e, kAXPressAction) { since = CACurrentMediaTime(); _ = listed() }
         guard let i = wanted() else {
             if let m = menu() { _ = perform(m, kAXCancelAction) }
             if items.isEmpty { try ask([title]); if setAttr(e, kAXValueAttribute, title as CFString), settledFor(0.5, { text(attr(e, kAXValueAttribute)).lowercased() == q }) { return } }
-            throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "), .effect)
+            throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "), items.isEmpty ? .unopened : .several)
         }
         do { try ask([titles[i]]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
-        guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .effect) }
+        guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .unopened) }
         var now = e
         let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
         _ = settledFor(0.5) { menu() == nil && shows() }

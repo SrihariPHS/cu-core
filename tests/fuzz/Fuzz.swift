@@ -210,7 +210,7 @@ struct Modern: View {
     var body: some View {
         ScrollView { VStack(alignment: .leading, spacing: 12) {
             if !s.banner.isEmpty { Text(s.banner).font(.title) }
-            Text("Page \(s.seed)").font(.headline)
+            Text("Page " + String(s.seed)).font(.headline)
             ForEach(s.controls) { c in one(c).frame(minHeight: c.gap ? 420 : nil) }.id(s.drawing)
             TextField("Find in help", text: $spare).frame(width: 200)
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading) }

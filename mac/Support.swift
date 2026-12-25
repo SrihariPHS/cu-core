@@ -6,7 +6,7 @@ import Foundation
 struct CUError: Error, CustomStringConvertible {
     let description: String
     /// What came of the step, which says whether it may be done again: see `carryOut`.
-    enum Miss { case final, unfound, several, effect }
+    enum Miss { case final, unfound, unopened, several, effect }
     let miss: Miss
     init(_ message: String, _ miss: Miss = .final) { description = message; self.miss = miss }
 }
