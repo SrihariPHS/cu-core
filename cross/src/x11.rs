@@ -15,7 +15,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
-    pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL,
+    pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP,
         _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, }
 }
 
@@ -129,9 +129,9 @@ impl X {
             self.c.get_window_attributes(w), self.c.get_geometry(w), self.c.translate_coordinates(w, self.root, 0, 0),
             self.c.get_property(false, w, a._NET_WM_PID, AtomEnum::CARDINAL, 0, 1), self.c.get_property(false, w, a._NET_WM_NAME, a.UTF8_STRING, 0, 256),
             self.c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::ANY, 0, 256), self.c.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256),
-            self.c.get_property(false, w, a._NET_WM_STATE, AtomEnum::ATOM, 0, 32))).collect();
+            self.c.get_property(false, w, a._NET_WM_STATE, AtomEnum::ATOM, 0, 32), self.c.get_property(false, w, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 8))).collect();
         let mut out = vec![];
-        for (id, attributes, geometry, origin, pid, name, old_name, class, state) in asked {
+        for (id, attributes, geometry, origin, pid, name, old_name, class, state, kind) in asked {
             let (Some(at), Some(g), Some(o)) = (attributes.ok().and_then(|r| r.reply().ok()), geometry.ok().and_then(|r| r.reply().ok()), origin.ok().and_then(|r| r.reply().ok())) else { continue };
             let bytes = |r: Result<x11rb::cookie::Cookie<'_, _, GetPropertyReply>, _>| r.ok().and_then(|r| r.reply().ok()).map(|r| r.value).unwrap_or_default();
             let pid = pid.ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().and_then(|mut v| v.next())).unwrap_or(0);
@@ -140,6 +140,8 @@ impl X {
             let ours = known.contains(&id) || (bare && !at.override_redirect && !class.is_empty());
             if at.map_state != MapState::VIEWABLE && !ours { continue; }
             if !ours && !(at.override_redirect && pid != 0) { continue; }
+            // The hint that shows up under a resting pointer is no window to work in.
+            if kind.ok().and_then(|r| r.reply().ok()).and_then(|r| r.value32().map(|mut v| v.any(|k| k == a._NET_WM_WINDOW_TYPE_TOOLTIP))).unwrap_or(false) { continue; }
             if bare && ours && at.map_state != MapState::VIEWABLE { continue; }
             let title = String::from_utf8_lossy(if name.is_empty() { &old_name } else { &name }).into_owned();
             let class = class.split(|b| *b == 0).nth(1).map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();

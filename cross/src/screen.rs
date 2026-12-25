@@ -187,9 +187,9 @@ impl<E: Clone> Printer<E> {
         // The first row of a table on a page says what its columns are.
         if self.web > 0 && self.headings.is_empty() && number <= 1 && self.screen.entries.len() == slot + 1 { self.headings = text.columns.clone(); }
         let mut joined = text.line();
+        if joined.is_empty() { joined = clip(&r.label, 160); }
         // The dot in front of an item of a list on a page is not part of its name.
         if let Some(rest) = joined.strip_prefix(['•', '◦', '▪']).filter(|_| self.web > 0) { joined = rest.trim_start().to_string(); }
-        if joined.is_empty() { joined = clip(&r.label, 160); }
         let mut t = format!("Row[r{number}]");
         if !joined.is_empty() { t += &format!(" \"{joined}\""); }
         if r.selected { t += " *selected"; }
@@ -294,7 +294,11 @@ pub fn find<'a, E>(name: &str, entries: &'a [Entry<E>], need: Need, part: bool) 
     let best = |list: Vec<&'a Entry<E>>| -> Vec<&'a Entry<E>> {
         let controls: Vec<_> = list.iter().copied().filter(|e| e.is_control() && e.role != "Row" && e.role != "Heading").collect();
         let usable: Vec<_> = controls.iter().copied().filter(|e| e.enabled).collect();
-        if !usable.is_empty() { usable } else if !controls.is_empty() { controls } else { list }
+        if !usable.is_empty() { return usable; }
+        if !controls.is_empty() { return controls; }
+        // Of a row and a mere text, such as the caption that says which row is chosen, the row is meant.
+        let rows: Vec<_> = list.iter().copied().filter(|e| e.role != "Text").collect();
+        if rows.is_empty() { list } else { rows }
     };
     let mut exact = best(named.iter().copied().filter(|e| e.label.to_lowercase() == q || e.text.to_lowercase() == q || (!e.label.is_empty() && trim(&e.label) == trim(name))).collect());
     // A row is called what its first column says: "Bin" beside a list and "bin | Today | Folder" in it are two of one name.

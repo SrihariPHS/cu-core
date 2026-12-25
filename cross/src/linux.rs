@@ -191,26 +191,32 @@ impl Platform for Linux {
 
     fn windows(&mut self, app: &AppInfo) -> Res<Vec<Window<El>>> {
         let mut shown: Vec<XWindow> = self.x.as_ref().map(|x| x.windows()).unwrap_or_default().into_iter().filter(|w| w.pid == app.pid).collect();
+        let real = shown.iter().any(|w| !w.popup);
         let mut out = vec![];
         let buses: Vec<Rc<App>> = self.accessible().into_iter().filter(|a| a.pid == app.pid).collect();
         for a in buses {
             let tops = self.children(&El { bus: a.bus.clone(), path: ROOT.into(), grid: None });
             let calls: Vec<Call> = tops.iter().flat_map(|e| [e.get(ACCESSIBLE, "Name"), e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![]), e.call(COMPONENT, "GetExtents", vec![Arg::U(0)])]).collect();
             let said = self.asks(&calls);
-            for (e, v) in tops.into_iter().zip(said.chunks(4)) {
+            // Those with a title first: they are easy to match, and what is left then is not taken for one of them.
+            let mut tops: Vec<(El, &[V])> = tops.into_iter().zip(said.chunks(4)).collect();
+            tops.sort_by_key(|(_, v)| v[0].str().is_empty());
+            for (e, v) in tops {
                 let (title, kind, s) = (v[0].str().to_string(), v[1].int(), States::read(&v[2]));
                 // Its X window: same title first, then same place, then the only one left of its kind.
                 let r = rect_of(&v[3]);
                 let popup = matches!(kind, 69 | 41 | 33 | 64);
                 let near = |w: &XWindow| r.is_some_and(|r| (w.rect.w - r.w).abs() < 60.0 && (w.rect.h - r.h).abs() < 80.0 && (w.rect.x - r.x).abs() < 60.0 && (w.rect.y - r.y).abs() < 80.0);
                 let at = shown.iter().position(|w| !title.is_empty() && w.title == title && near(w)).or_else(|| shown.iter().position(|w| !title.is_empty() && w.title == title))
-                    .or_else(|| shown.iter().position(|w| w.popup == popup && near(w))).or_else(|| { let mut same = shown.iter().enumerate().filter(|(_, w)| w.popup == popup); same.next().filter(|_| same.next().is_none() && !popup).map(|(i, _)| i) });
+                    .or_else(|| shown.iter().position(|w| w.popup == popup && near(w))).or_else(|| { let mut same = shown.iter().enumerate().filter(|(_, w)| w.popup == popup); same.next().filter(|_| same.next().is_none() && !popup).map(|(i, _)| i) })
+                    .or_else(|| shown.iter().position(near));
                 let xw = at.map(|i| shown.remove(i));
-                if xw.is_none() && self.x.is_some() && !s.has(state::SHOWING) { continue; }
+                // Browsers also list boxes that are not on screen at all, such as an empty list of suggestions.
+                if xw.is_none() && self.x.is_some() && (!s.has(state::SHOWING) || !popup && real && !shown.iter().any(|w| !w.popup)) { continue; }
                 if popup && xw.as_ref().is_none_or(|w| w.popup) && !s.has(state::SHOWING) { continue; }
                 let key = xw.as_ref().map_or_else(|| path_key(&e), |w| w.id as u64);
                 out.push(Window { key, title: if title.is_empty() { xw.as_ref().map(|w| w.title.clone()).unwrap_or_default() } else { title },
-                    focused: s.has(state::ACTIVE) || xw.as_ref().is_some_and(|w| w.active), modal: s.has(state::MODAL) || xw.as_ref().is_some_and(|w| w.modal), popup: popup && xw.as_ref().is_none_or(|w| w.popup), el: e });
+                    focused: s.has(state::ACTIVE) || xw.as_ref().is_some_and(|w| w.active), modal: s.has(state::MODAL) || xw.as_ref().is_some_and(|w| w.modal), popup: xw.as_ref().map_or(popup, |w| w.popup), el: e });
             }
         }
         // Windows that say nothing about themselves can still be seen and clicked.

@@ -465,25 +465,18 @@ impl<P: Platform> Engine<P> {
         Ok((hits.len() == 1).then(|| hits.remove(0).1))
     }
 
-    fn point(&mut self, t: &Target<P::El>) -> Res<Point> {
-        match t {
-            Target::Spot(p) => Ok(*p),
-            Target::El(e) => {
-                // What was made just now may not have found its place yet.
-                for i in 0..12 {
-                    self.p.scroll_into_view(e);
-                    if let Some(r) = self.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0) { return Ok(r.center()); }
-                    if i > 0 && !self.p.alive(e) || stopped() { break; }
-                    sleep(40);
-                }
-                Err("element has no place on screen".into())
-            }
-        }
+    fn point(&mut self, act: &mut Act, t: &Target<P::El>) -> Res<Point> {
+        let mut e = match t { Target::Spot(p) => return Ok(*p), Target::El(e) => e.clone() };
+        // What was made just now may not have found its place yet.
+        let mut at = None;
+        self.becomes(act, &mut e, 480, |s, e| {
+            s.p.scroll_into_view(e);
+            at = s.p.rect(e).filter(|r| r.w > 0.0 && r.h > 0.0).map(|r| r.center());
+            at.is_some()
+        });
+        at.ok_or("element has no place on screen".into())
     }
 
-    // ---- doing things
-
-    /// Wait for our turn in this app (agents sharing an app alternate) and hold it until a wait or the end.
     fn enter(&mut self, act: &mut Act) -> Res<Window<P::El>> {
         if !act.inside {
             let left = act.end.saturating_duration_since(Instant::now()).as_millis() as u64;
@@ -498,8 +491,9 @@ impl<P: Platform> Engine<P> {
 
     /// Give the window its input and run `f`. The platform decides what that takes; often nothing.
     fn with_input<T>(&mut self, act: &mut Act, f: impl FnOnce(&mut Self, &Window<P::El>) -> Res<T>) -> Res<T> {
-        let w = self.enter(act)?;
-        self.p.begin_input(&w)?;
+        let mut w = self.enter(act)?;
+        // A window that closed or was swapped for another in that very moment cannot take it: ask which one it is now.
+        if self.p.begin_input(&w).is_err() { sleep(60); w = self.enter(act)?; self.p.begin_input(&w)?; }
         self.look_around(act)?; // taking the keyboard may make the app call this window focused: that is no news
         f(self, &w)
     }
@@ -546,7 +540,7 @@ impl<P: Platform> Engine<P> {
     }
 
     fn press_mouse(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
-        let at = self.point(t)?;
+        let at = self.point(act, t)?;
         self.mouse(act, at, Mouse::Click { right, count }, mods)
     }
 
@@ -626,10 +620,10 @@ impl<P: Platform> Engine<P> {
                     self.click(act, &t, *right, *count, *mods)?;
                 }
             }
-            Step::Hover(on) => { let t = self.resolve(act, on, Need::Any)?; let at = self.point(&t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
+            Step::Hover(on) => { let t = self.resolve(act, on, Need::Any)?; let at = self.point(act, &t)?; self.mouse(act, at, Mouse::Move, Mods::default())?; }
             Step::Drag { from, to, mods } => {
                 let (a, b) = (self.resolve(act, from, Need::Any)?, self.resolve(act, to, Need::Any)?);
-                let (a, b) = (self.point(&a)?, self.point(&b)?);
+                let (a, b) = (self.point(act, &a)?, self.point(act, &b)?);
                 self.mouse(act, a, Mouse::Drag { to: b }, *mods)?;
             }
             Step::Set(on, v) => {
@@ -834,7 +828,15 @@ impl<P: Platform> Engine<P> {
         if let (Some(open), false) = (v.as_bool().or_else(|| on_or_off(&s).filter(|_| !is_text(role) && role != "PopUpButton")), toggle) {
             let is = |x: &mut Self, act: &mut Act, e: &P::El| x.reread(act, None).ok().and_then(|_| x.entry(act, e)).and_then(|n| n.open());
             if let Some(now) = is(self, act, &e) {
-                if now == open || (self.p.expand(&e, open) || self.p.press(&e)?) && { let app = act.app.clone(); self.until(&app, 2000, |x| x.now(act, &e).is_some_and(|n| { e = n; is(x, act, &e) == Some(open) })) } { return Ok(()); }
+                if now == open { return Ok(()); }
+                // Twice only if the app put another in its place meanwhile: the first press went to the old one.
+                for _ in 0..2 {
+                    let was = e.clone();
+                    if !(self.p.expand(&e, open) || self.p.press(&e)?) { break; }
+                    let app = act.app.clone();
+                    if self.until(&app, 2000, |x| x.now(act, &e).is_some_and(|n| { e = n; is(x, act, &e) == Some(open) })) { return Ok(()); }
+                    if e == was { break; }
+                }
                 return Err(format!("it did not {}", if open { "open" } else { "close" }));
             }
         }
