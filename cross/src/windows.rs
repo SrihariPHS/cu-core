@@ -573,11 +573,12 @@ impl Windows {
         if self.shared(window_of(w.key)) { return Err(SHARED.into()); }
         let trace = |what: &str| if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} drop-down: {what}", tick()) };
         trace("caret");
-        self.keyboard(window_of(w.key), el);
-        trace("open");
         let list = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId);
         let open = || list.as_ref().is_some_and(|p| unsafe { p.CurrentExpandCollapseState() }.is_ok_and(|s| s == ExpandCollapseState_Expanded));
-        let shut = || if let Some(p) = list.as_ref().filter(|_| open()) { let _ = unsafe { p.Collapse() }; };
+        let shut = || if let Some(p) = list.as_ref().filter(|_| open()) { let _ = unsafe { p.Collapse() }; wait(400, &|| !open()); };
+        // While its list is open that has the caret.
+        if !open() { self.keyboard(window_of(w.key), el); }
+        trace("open");
         if let Some(p) = list.as_ref().filter(|_| !open()) { let _ = unsafe { p.Expand() }; }
         wait(1500, &|| !self.options(x).is_empty());
         let all = self.options(x);
@@ -587,13 +588,20 @@ impl Windows {
         let Some(at) = names.iter().position(|n| n == q).or_else(|| names.iter().position(|n| n.contains(q))) else { shut(); return Err(format!("no option \"{q}\"; have: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))) };
         // Drawn anew: it was taken. The caller looks at what stands there now.
         let took = || unsafe { x.CurrentControlType() }.is_err() || reads() == names[at];
-        let done = took() || act_on(&all[at].0) && wait(1500, &took);
+        // Chromium answers a press on an option with a click at the place of its list, which reaches whatever is on the page there.
+        let done = took() || &*el.framework() != "Chrome" && act_on(&all[at].0) && wait(1500, &took);
         trace(&format!("chosen: {done}"));
         shut();
         trace("shut");
         if done || !self.keyboard(window_of(w.key), el) { return Ok(done); }
-        // One by one, as with the arrow keys.
-        if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { if !unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool()) { trace("it has lost the caret"); return Ok(took()); } self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
+        // One by one, as with the arrow keys, and only while they go to this box. One that cannot be chosen is passed over.
+        for _ in 0..names.len() * 2 {
+            let was = reads();
+            let Some(now) = names.iter().position(|n| *n == was).filter(|_| !took()) else { break };
+            if !unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool()) { trace("it has lost the caret"); break; }
+            self.key(w, if at > now { "down" } else { "up" }, Mods::default())?;
+            if !self.wait(window_of(w.key), 400, &|| took() || reads() != was) { break; }
+        }
         Ok(self.wait(window_of(w.key), 600, &took))
     }
 
@@ -1496,7 +1504,11 @@ impl Platform for Windows {
         let top = window_of(w.key);
         // A box with a window of its own is left for the next thing that takes the keyboard.
         if let Some(h) = el.hwnd().filter(|h| *h != top && edits(*h)) {
-            if gui(top).hwndFocus != h { return false; }
+            let f = gui(top).hwndFocus;
+            // An app that draws itself anew can leave the keyboard with nobody. If somebody else has it, the box has been left already.
+            let nobody = f.is_invalid() || f == top || !unsafe { IsWindowVisible(f) }.as_bool();
+            if f != h && std::env::var_os("CU_TRACE").is_some() { eprintln!("{} the box to be left does not have the keyboard, {} does", tick(), if nobody { "nobody".into() } else { class(f) }); }
+            if f != h && !(nobody && self.give_keys(top, h)) { return false; }
             // The next that takes the keyboard, after it if there is one. (GetNextDlgTabItem never returns from some windows.) What the
             // box is a part of gives the keyboard back to it, and a radio button that gets it is chosen by that.
             let all = each_window(Some(top));
@@ -1898,6 +1910,8 @@ impl Platform for Windows {
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(self.hidden_front().unwrap_or_else(|| unsafe { GetForegroundWindow() })).filter(|h| !h.is_invalid()).map(key_of) }
     fn bring_to_front(&mut self, key: u64, back: bool) -> bool {
+        // One that is just drawing itself anew loses the front again while it does, and the user's window has it for a blink in between.
+        if !back { send(window_of(key), WM_NULL, 0, 0); }
         let from = self.guard.stand_down(key as isize, back);
         unlock_front();
         let ok = to_front(window_of(key));
