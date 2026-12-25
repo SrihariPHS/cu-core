@@ -1,40 +1,65 @@
-# HUNTING VERSION, to be put back whole before merging.
+# Linux and Windows are built and driven on real desktops here. macOS is not: its runners cannot be given the
+# Accessibility and Screen Recording switches, so those tests run on a Mac (see README).
 name: test
-on: { push: { paths: [cross/**, tests/web/**, tests/fuzz*, tests/fuzz/**, .github/workflows/test.yml] }, workflow_dispatch: {} }
+on: { push: { paths-ignore: ["**.md"] }, pull_request: { paths-ignore: ["**.md"] }, workflow_dispatch: {} }
 permissions: { contents: read }
 jobs:
-  build:
+  # A pull request from this repository was already tested when it was pushed, so its own run is only for forks.
+  linux:
+    if: &once github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: cross } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb openbox dbus dbus-x11 at-spi2-core wmctrl xdotool x11-utils xinput tesseract-ocr python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtk-4.0
+      - run: cargo test --release && cargo build --release && echo "CU=$PWD/target/release/cu" >> "$GITHUB_ENV"
+      - run: $CU --space -- /usr/bin/python3 tests/gtk.py
+      - run: $CU --space -- /usr/bin/python3 tests/gtk.py gtk4
+      - run: $CU --space -- /usr/bin/python3 tests/tree.py
+      - run: $CU --space -- /usr/bin/python3 tests/agents.py
+  windows:
+    if: *once
     runs-on: windows-latest
+    env: { CU_TRACE: 1 }
     defaults: { run: { working-directory: cross, shell: bash } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with: { path: "~/.cargo/registry\ncross/target", key: "win-${{ hashFiles('cross/Cargo.lock') }}-${{ github.sha }}", restore-keys: "win-${{ hashFiles('cross/Cargo.lock') }}-" }
-      - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32 && cp target/release/cu.exe .
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross }
+      - run: rustup show && cargo build --release
+      - run: gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/win.py win_app.exe
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe wpf
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe web
+        if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe notepad calc
+        if: always()
       - uses: actions/upload-artifact@v4
-        with: { name: built, path: "cross/*.exe" }
-  fuzz:
-    needs: build
-    if: ${{ !contains(github.event.head_commit.message, '[probe]') }}
+        if: always()
+        with: { name: "pictures", path: cross/*.jpg }
+  # Intel, because the wait for an Apple silicon machine is long and sometimes ends in none at all.
+  mac:
+    if: *once
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+  # Made-up pages and windows of random controls, behind the user's window and in front of it (see tests/fuzz/README.md).
+  windows-fuzz:
+    if: *once
     runs-on: windows-latest
     env: { CU_TRACE: 1 }
     defaults: { run: { working-directory: cross, shell: bash } }
     strategy:
       fail-fast: false
-      matrix:
-        args: ["edge --seed 0", "edge --seed 1000 --covered", "edge --seed 2000 --front", "wpf --seed 0", "winforms --seed 0", "wpf --seed 1000 --front"]
+      matrix: { args: ["edge --seed 0", "edge --seed 1000 --covered", "edge --seed 2000 --front", "wpf --seed 0", "wpf --seed 1000 --front", "winforms --seed 0"] }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: built, path: cross }
-      - run: CU="$(cygpath -w "$PWD/cu.exe")" timeout 500 python tests/winfuzz.py win_app.exe ${{ matrix.args }} --pages 500 --seconds 240 -v 2>&1
-  probe:
-    needs: build
-    runs-on: windows-latest
-    defaults: { run: { working-directory: cross, shell: bash } }
-    strategy: { fail-fast: false, matrix: { kind: [edge, wpf, winforms] } }
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: built, path: cross }
-      - run: pip install -q comtypes && timeout 120 python tests/probe.py win_app.exe ${{ matrix.kind }} 2>&1
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross, shared-key: windows }
+      - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" timeout 500 python tests/winfuzz.py win_app.exe ${{ matrix.args }} --pages 500 --seconds 150 -v 2>&1
