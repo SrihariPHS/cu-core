@@ -86,8 +86,6 @@ pub struct Windows {
     /// Browsers build their tree when first asked.
     woken: HashSet<u32>,
     work: Work, awake: Awake,
-    /// No program can put itself in front now, so a control may be given the keyboard.
-    locked: bool,
 }
 
 fn e<T>(r: windows::core::Result<T>, what: &str) -> Res<T> { r.map_err(|x| format!("{what}: {}", x.message())) }
@@ -277,6 +275,15 @@ impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0);
 struct Watch { until: Option<Instant>, pid: u32, name: String, user: isize, known: HashSet<isize>, quit: bool }
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
+/// While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or presses
+/// Alt. Only who made the last input may ask for it, so if need be this makes one that does nothing.
+fn lock_front() -> bool {
+    let lock = || unsafe { LockSetForegroundWindow(LSFW_LOCK) }.is_ok();
+    let ok = lock() || { unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) }; lock() };
+    if !ok && std::env::var_os("CU_TRACE").is_some() { eprintln!("the front could not be locked"); }
+    ok
+}
+
 /// Some apps bring themselves to the front when an agent's step opens a window. While armed, this gives the front back
 /// to the user within a few milliseconds, unless the user did it: a click, or a key with Alt, Ctrl or Windows.
 struct Guard(Arc<(Mutex<Watch>, Condvar)>);
@@ -289,6 +296,7 @@ impl Guard {
             loop {
                 {
                     let mut s = theirs.0.lock().unwrap();
+                    if !s.armed() || s.quit { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; }
                     while !s.armed() && !s.quit { s = theirs.1.wait(s).unwrap(); }
                     if s.quit { return; }
                     if [VK_LBUTTON, VK_RBUTTON, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0) { acted = Instant::now(); }
@@ -300,7 +308,7 @@ impl Guard {
                         if std::env::var_os("CU_TRACE").is_some() { eprintln!("front went to {} \"{}\" ({})", class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
                         if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
-                            if Turn::take("front", 0).is_some() { to_front(user); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
+                            if Turn::take("front", 0).is_some() { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; to_front(user); lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
                         } else { s.user = now.0 as isize; }
                     }
                 }
@@ -316,6 +324,7 @@ impl Guard {
         if pid != 0 || !armed { s.pid = pid; }
         if !name.is_empty() { s.name = name.to_lowercase(); }
         s.until = Some(Instant::now() + time);
+        lock_front();
         self.0 .1.notify_one();
     }
     fn stand_down(&self) { self.0 .0.lock().unwrap().until = None; }
@@ -463,7 +472,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), front: None, woken: HashSet::new(), work: Work::default(), awake: Awake::new(), locked: false })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), front: None, woken: HashSet::new(), work: Work::default(), awake: Awake::new() })
         }
     }
 
@@ -742,7 +751,7 @@ impl Windows {
         let mine = || { let f = gui(top).hwndFocus; !f.is_invalid() && unsafe { f == top || IsChild(top, f).as_bool() } };
         if has() && mine() { return true; }
         // Its window would come to the front with it, if it could.
-        if !self.locked && self.front != Some(top.0 as isize) || unsafe { x.SetFocus() }.is_err() { return false; }
+        if self.front != Some(top.0 as isize) && !lock_front() || unsafe { x.SetFocus() }.is_err() { return false; }
         let end = Instant::now() + Duration::from_millis(400);
         while !(has() && mine()) { if Instant::now() > end { return false; } std::thread::sleep(Duration::from_millis(5)); }
         true
@@ -1107,7 +1116,7 @@ impl Platform for Windows {
             let kind = unsafe { up.CurrentControlType() }.unwrap_or_default();
             if kind == UIA_DocumentControlTypeId || kind == UIA_WindowControlTypeId { break; }
         }
-        if !(self.locked || self.real(w)) || unsafe { up.SetFocus() }.is_err() { return false; }
+        if !(self.real(w) || lock_front()) || unsafe { up.SetFocus() }.is_err() { return false; }
         let end = Instant::now() + Duration::from_millis(400);
         while has(&x) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); }
         !has(&x)
@@ -1495,16 +1504,10 @@ impl Platform for Windows {
         let Some(turn) = Turn::take(&app.pid.to_string(), ms) else { return false };
         self.turn = Some(turn);
         self.guard.arm(app.pid, "", Duration::from_secs(30));
-        // While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or
-        // presses Alt.
-        let lock = || unsafe { LockSetForegroundWindow(LSFW_LOCK) }.is_ok();
-        // Only who made the last input may, so make one that does nothing.
-        self.locked = lock() || { unsafe { SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], std::mem::size_of::<INPUT>() as i32) }; lock() };
-        if !self.locked && std::env::var_os("CU_TRACE").is_some() { eprintln!("the front could not be locked"); }
         true
     }
     /// A busy app can open the window that was asked for, and put it in front, well after the act is over.
-    fn leave(&mut self) { let _ = unsafe { LockSetForegroundWindow(LSFW_UNLOCK) }; self.locked = false; self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
+    fn leave(&mut self) { self.turn = None; self.guard.arm(0, "", Duration::from_secs(6)); }
 }
 
 // ---- keys
