@@ -933,7 +933,15 @@ impl<P: Platform> Engine<P> {
         for turn in 0..2 {
             self.with_input(act, |x, w| x.p.type_text(w, s))?;
             // A line end can send the text off, and the box is empty again or gone.
-            if s.is_empty() || s.contains('\n') && self.role(act, &e) != "TextArea" { return Ok(()); }
+            if s.is_empty() { return Ok(()); }
+            if s.contains('\n') && self.role(act, &e) != "TextArea" {
+                // Not every app says that a box has several lines, though, and then all of it is to be there.
+                self.becomes(act, &mut e, 600, |x, e| { now = x.p.text(e); now.is_empty() || took(&now, s, &was) });
+                if now.is_empty() || now == was || !self.p.alive(&e) { return Ok(()); }
+                if now.contains('\n') { self.filled = Some((e, leave)); }
+                if !took(&now, s, &was) { act.notes.push(format!("the field now reads \"{}\"", clip(&now, 60))); }
+                return Ok(());
+            }
             self.filled = Some((e.clone(), leave));
             let begun = Instant::now();
             if self.becomes(act, &mut e, 1000, |x, e| { now = x.p.text(e); (now != was || begun.elapsed() > Duration::from_millis(100) && same(&now, s)) && (took(&now, s, &was) || same(&now, s) || hidden(&now)) }) { return Ok(()); }
@@ -1379,7 +1387,7 @@ impl<P: Platform> Engine<P> {
         let mut s = self.reread(act, None)?;
         self.written_still(act);
         // Leave the box that was written into last, unless something turned up for it, such as towns to choose from.
-        if self.filled.as_ref().is_some_and(|f| f.1) && !s.entries.iter().any(|e| e.is_control() && !act.start.contains(&e.id)) && self.leave_box(act, true) {
+        if self.filled.as_ref().is_some_and(|f| f.1) && !self.anything_new(act, &s) && self.leave_box(act, true) {
             self.p.quiet(&act.app, 300);
             s = self.reread(act, None)?;
         }
@@ -1388,6 +1396,13 @@ impl<P: Platform> Engine<P> {
         while s.busy && start.elapsed() < Duration::from_secs(4) && Instant::now() < act.end && !stopped() { sleep(120); s = self.reread(act, None)?; }
         while before.is_some_and(|b| diff(b, &s).is_empty()) && start.elapsed() < Duration::from_millis(400) { sleep(80); s = self.reread(act, None)?; }
         Ok(s)
+    }
+
+    /// Is there something to press that was not there before? What an app has only drawn anew is the same as it was.
+    fn anything_new(&self, act: &Act, s: &Screen<P::El>) -> bool {
+        let known = self.apps.get(&act.app.pid).map(|m| &m.ids.known);
+        let mut before: Option<HashSet<(&str, &str)>> = None;
+        s.entries.iter().filter(|e| e.is_control() && !act.start.contains(&e.id)).any(|e| !before.get_or_insert_with(|| known.into_iter().flat_map(|k| act.start.iter().filter_map(|id| k.get(id))).map(|e| (e.role, e.label.as_str())).collect()).contains(&(e.role, e.label.as_str())))
     }
 
     fn describe(&self, act: &Act, step: &Step) -> String {

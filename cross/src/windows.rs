@@ -199,6 +199,18 @@ fn send(h: HWND, m: u32, w: usize, l: isize) -> Option<isize> {
     unsafe { let mut out = 0usize; if SendMessageTimeoutW(h, m, WPARAM(w), LPARAM(l), SMTO_ABORTIFHUNG, ANSWER, Some(&mut out)).0 == 0 { None } else { Some(out as isize) } }
 }
 fn track(h: HWND) -> Option<(f64, f64, f64)> { let n = |m| send(h, m, 0, 0).map(|v| v as f64); Some((n(TBM_GETPOS)?, n(TBM_GETRANGEMIN)?, n(TBM_GETRANGEMAX)?)).filter(|v| v.2 > v.1) }
+/// Wait until `h` has worked off all that was posted to it before, at most `ms` as long as it does not get to it. What is posted waits in
+/// line behind that, and it is lost without a word if the window is taken away first, as by an app that draws its screen anew. A mark that
+/// no app looks at goes through the same line. False if the window is gone by then.
+fn caught_up(h: HWND, ms: u64) -> bool {
+    const ACTIVE: usize = 4 << 16;
+    let marked = || send(h, WM_QUERYUISTATE, 0, 0).map(|s| s as usize & 4 != 0);
+    let Some(was) = marked() else { return unsafe { IsWindow(Some(h)) }.as_bool() };
+    if post(h, WM_UPDATEUISTATE, ACTIVE | if was { 2 } else { 1 }, 0).is_err() { return unsafe { IsWindow(Some(h)) }.as_bool(); }
+    let end = Instant::now() + Duration::from_millis(ms);
+    while marked() == Some(was) && Instant::now() < end { std::thread::sleep(Duration::from_millis(1)); }
+    unsafe { IsWindow(Some(h)) }.as_bool()
+}
 fn post(h: HWND, m: u32, w: usize, l: isize) -> Res<()> { e(unsafe { PostMessageW(Some(h), m, WPARAM(w), LPARAM(l)) }, "the window does not take input (it may run as administrator)") }
 
 /// How hard an app works, from the processor time its processes use: a browser has one for every page.
@@ -922,6 +934,7 @@ impl Windows {
         let (kind, s) = (class(h).to_lowercase(), style(h).0);
         let (list, tabs) = (kind.contains("listbox") && !kind.contains("combolbox"), kind.contains("systabcontrol32"));
         if !list && !tabs { return None; }
+        if !caught_up(h, 1000) { return Some(false); }
         let x = el.e.as_ref()?;
         let kind = unsafe { x.CurrentControlType() }.ok()?;
         let (mut i, mut next) = (0, unsafe { self.step.walk.GetFirstChildElement(&self.uia.ElementFromHandle(h).ok()?) });
@@ -1252,6 +1265,7 @@ impl Platform for Windows {
                 if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
                 // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
                 if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
+                if !caught_up(h, 1000) { return Err("the app has just put another in its place; nothing was pressed".into()); }
                 return post(h, BM_CLICK, 0, 0).map(|_| true);
             }
             if let Some(done) = self.choose_in_standard(el) { return Ok(done); }
@@ -1638,6 +1652,7 @@ impl Platform for Windows {
         let (h, p) = self.under(top, at);
         let pack = |p: POINT| ((p.y as u16 as isize) << 16) | p.x as u16 as isize;
         let held = (if mods.ctrl { 8 } else { 0 }) | (if mods.shift { 4 } else { 0 });
+        if class(h).starts_with("WindowsForms") && !caught_up(h, 1000) { return Err("the app has just put something else there; nothing was pressed".into()); }
         with_keys(h, mods, || {
             // Apps look at where the mouse came from.
             post(h, WM_MOUSEMOVE, held, pack(p))?;
@@ -1700,7 +1715,7 @@ impl Platform for Windows {
         let mut to = self.keys_go_to(h);
         for c in text.chars() {
             // The letters after such a key would overtake what Windows makes of it, so it has to be over first.
-            match c { '\n' | '\t' => { self.key(w, if c == '\n' { "return" } else { "tab" }, Mods::default())?; for _ in 0..4 { send(to, WM_NULL, 0, 0); } settle(thread(to).1, 300); to = self.keys_go_to(h); }, c => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { post(to, WM_CHAR, *u as usize, 1)?; } } }
+            match c { '\n' | '\t' => { self.key(w, if c == '\n' { "return" } else { "tab" }, Mods::default())?; for _ in 0..4 { caught_up(to, 1000); } settle(thread(to).1, 300); to = self.keys_go_to(h); }, c => { let mut b = [0u16; 2]; for u in c.encode_utf16(&mut b) { post(to, WM_CHAR, *u as usize, 1)?; } } }
         }
         Ok(())
     }
