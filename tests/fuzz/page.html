@@ -5,7 +5,8 @@
 // Draws the controls it is told to, in the mood it is told to, and reports what it was really told by events. state[id] is what the
 // "app" knows; the boxes on the screen are only its picture.
 let spec,state={},n=0,open={},focusAt=null;const $=q=>document.querySelector(q),el=(t,a={},...k)=>{const e=document.createElement(t);for(const x in a)if(x.startsWith('on'))e.addEventListener(x.slice(2),a[x]);else if(a[x]===true)e.setAttribute(x,'');else if(a[x]!=null&&a[x]!==false)e.setAttribute(x,a[x]);e.append(...k);return e};
-const send=()=>fetch('/log',{method:'POST',body:JSON.stringify({n:++n,seed:spec.seed,state,open,heard})});
+// Sent again if it did not arrive: the server takes the newest, whatever comes first.
+const post=body=>fetch('/log',{method:'POST',body}).catch(()=>setTimeout(post,60,body)),send=()=>post(JSON.stringify({n:++n,seed:spec.seed,state,open,heard}));
 const heard=[];for(const t of ['mousedown','click','keydown','change','focusin','focusout'])addEventListener(t,e=>{heard.push(Math.round(performance.now())+' '+t+' '+(e.key||(t==='change'?JSON.stringify(e.target.value):''))+' '+((e.target.closest&&e.target.closest('[id^=c]')||{}).id||'-')+(e.target.isConnected?'':' gone'));if(heard.length>24)heard.shift()},true);
 // Slow, but in order: a page that lets an old answer overtake a new one is wrong by itself.
 const last={},wait=c=>{if(spec.mood!=='slow')return 0;const t=performance.now();last[c.id]=Math.max(t+120+Math.random()*500,(last[c.id]||0)+3);return last[c.id]-t};
@@ -37,7 +38,7 @@ const make={
  menu:c=>{const box=el('div',{},el('button',{'aria-haspopup':'menu','aria-expanded':String(!!open[c.id]),onclick:()=>{open[c.id]=!open[c.id];paint(c)}},c.name));if(open[c.id])box.append(el('div',{role:'menu','aria-label':c.name},...c.options.map(o=>el('div',{role:'menuitem',tabindex:-1,onclick:()=>{open[c.id]=false;commit(c,o)}},o))));return box}};
 function paint(c){const d=$('#c'+c.id);if(!d)return;const f=document.activeElement&&d.contains(document.activeElement);d.replaceChildren(make[c.kind](c),...(['count','menu','ask'].includes(c.kind)?[el('small',{},' '+JSON.stringify(state[c.id]))]:[]));if(f)d.querySelector('input,textarea,select,button,[tabindex]')?.focus()}
 function draw(){$('#h').textContent='Page '+spec.seed;const y=scrollY;const f=document.activeElement?.closest?.('[id^=c]')?.id;$('#form').replaceChildren(...spec.controls.map(c=>el('div',{id:'c'+c.id,class:c.gap?'gap':null})));spec.controls.forEach(paint);scrollTo(0,y);if(f)$('#'+f+' :is(input,textarea,select,button,[tabindex])')?.focus()}
-async function next(){const r=await fetch('/spec?after='+(spec?spec.seed:-1));const s=await r.json();if(!spec||s.seed!==spec.seed){if(spec)return location.reload();spec=s;for(const c of s.controls)state[c.id]=c.value;draw();send()}setTimeout(next,60)}
+async function next(){let s;try{s=await(await fetch('/spec?after='+(spec?spec.seed:-1))).json()}catch{return setTimeout(next,60)}if(!spec||s.seed!==spec.seed){if(spec)return location.reload();spec=s;for(const c of s.controls)state[c.id]=c.value;draw();send()}setTimeout(next,60)}
 next();
 setInterval(()=>{if(!spec)return;if(spec.mood==='stall'&&Math.random()<.35){const t=performance.now()+150+Math.random()*500;while(performance.now()<t);}
  if(spec.mood==='shift'){$('#banner').replaceChildren(...(Math.random()<.5?[el('p',{style:'background:#fd8;padding:14px'},'News of the hour: number '+Math.floor(Math.random()*99))]:[]))}},420);
