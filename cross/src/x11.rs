@@ -274,6 +274,8 @@ impl X {
 
     fn remove(&self, pointer: u16) {
         let parked = if crate::engine::fixes("warp") { crate::prof::time("-park", || self.park(pointer)) } else { None };
+        // An app that has not read that yet ends when it does. Then the pair stays, and the next agent takes it away.
+        if crate::engine::fixes("ping") && !crate::prof::time("-ping", || self.all_answer(1000)) { if std::env::var_os("CU_TRACE").is_some() { eprintln!("pointer {pointer} stays: an app does not answer"); } return; }
         let gone = HierarchyChange { len: 3, data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: pointer, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) };
         if let Ok(Err(e)) = self.c.xinput_xi_change_hierarchy(&[gone]).map(|r| r.check()) { eprintln!("could not remove pointer {pointer}: {e:?}"); }
         // Only now: it would fall on whatever is under the place it was parked on.
@@ -297,6 +299,22 @@ impl X {
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("parked {pointer}: it was over {over}, its keyboard in {at}"); }
         std::thread::sleep(Duration::from_millis(std::env::var("WAITS").ok().and_then(|w| w.parse().ok()).unwrap_or(30)));
         Some(id)
+    }
+
+    /// Has every app read all that the server has told it so far?
+    fn all_answer(&self, ms: u64) -> bool {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1 << 20);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.c.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY));
+        let mut left: HashSet<u32> = self.words(self.root, self.atoms._NET_CLIENT_LIST).into_iter().filter(|w| self.words(*w, self.atoms.WM_PROTOCOLS).contains(&self.atoms._NET_WM_PING)).collect();
+        for w in &left { let _ = self.c.send_event(false, *w, EventMask::NO_EVENT, ClientMessageEvent::new(32, *w, self.atoms.WM_PROTOCOLS, [self.atoms._NET_WM_PING, n, *w, std::process::id(), 0])); }
+        let _ = self.c.flush();
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while !left.is_empty() && std::time::Instant::now() < end {
+            while let Ok(Some(e)) = self.c.poll_for_event() { if let Event::ClientMessage(m) = e { let d = m.data.as_data32(); if d[1] == n { left.remove(&d[2]); } } }
+            std::thread::sleep(Duration::from_micros(300));
+        }
+        left.is_empty()
     }
 
     fn read_keys(&mut self) -> Res<()> {

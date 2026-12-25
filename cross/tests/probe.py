@@ -71,7 +71,7 @@ def many():
         def work(g, p):
             for i in range(10): o = g.act(str(p.pid), {"set": "Title", "value": f"n {i}"}, {"click": "Count"}); took.append(o[2]); bad.append(o[1] or f"count {i + 1}" not in g.tool("state", app=str(p.pid))[0])
         t = time.time(); ts = [threading.Thread(target=work, args=x) for x in zip(agents, apps)]; [x.start() for x in ts]; [x.join() for x in ts]; row(f"{n} agents, set and click", took, f"{sum(bad)} wrong, {time.time() - t:.1f} s"); [g.close() for g in agents]; [p.kill() for p in apps]
-def own(apart=False):
+def own(apart=False, named=False):
     """The user writes in one window of Edge while an agent works in another window of the same Edge. Which letters arrive, and who is in front?"""
     import http.server; got = [""]; came = []; u = ctypes.windll.user32; u.GetForegroundWindow.restype = ctypes.c_void_p
     PAGE = b"<title>Mine</title><textarea id=a autofocus style='width:90%;height:300px'></textarea><script>a.focus();a.oninput=()=>fetch('/',{method:'POST',body:a.value})</script>"
@@ -102,7 +102,7 @@ def own(apart=False):
     ts = [threading.Thread(target=x) for x in (person, look)]; [t.start() for t in ts]; time.sleep(2); marks = [("before", time.time())]; time.sleep(1); wrong = []
     acts = [("click", [{"click": "Count"}]), ("set", [{"set": "Title", "value": "from the agent"}]), ("type", [{"click": "Other"}, {"type": "typed by the agent"}]), ("key", [{"click": "Title"}, {"key": "end"}, {"key": "backspace"}])]
     for turn in range(3):
-        for name, steps in acts: marks.append((name, time.time())); o = g.act(app, *steps); print(f"OWN    {name}: {o[2]:.0f} ms, error {o[1]} {o[0].splitlines()[1:4]}", flush=True); marks.append(("after " + name, time.time())); time.sleep(0.8)
+        for name, steps in acts: marks.append((name, time.time())); o = g.act(app, *([{"window": "work"}] if named else []), *steps); print(f"OWN    {name}: {o[2]:.0f} ms, error {o[1]} {o[0].splitlines()[1:4]}", flush=True); marks.append(("after " + name, time.time())); time.sleep(0.8)
     marks.append(("end", time.time())); time.sleep(1); run[0] = False; [t.join() for t in ts]; time.sleep(0.5); hit = [False] * len(typed); stray = 0
     for at, c in came:
         i = next((i for i in range(len(typed) - 1, -1, -1) if typed[i][1] == c and typed[i][0] <= at and not hit[i]), None)
@@ -110,8 +110,11 @@ def own(apart=False):
         else: hit[i] = True
     sums = {}
     for (name, a_), b in zip(marks, [m_[1] for m_ in marks[1:]] + [time.time()]): x = [h_ for (at, _), h_ in zip(typed, hit) if a_ <= at < b]; q = sums.setdefault(name, [0, 0]); q[0] += sum(x); q[1] += len(x)
+    text = "".join(c for _, c in typed); import difflib; print("ROW text", len(text), "typed,", len(got[0]), "in the box; differences:", [(k, text[a:b], got[0][x:y], next((n for n, t in reversed(marks) if t <= typed[min(a, len(typed) - 1)][0]), "")) for k, a, b, x, y in difflib.SequenceMatcher(None, text, got[0], False).get_opcodes() if k != "equal"][:14])
     print(f"ROW the user's letters: {sum(hit)} of {len(typed)} arrived ({stray} unmatched); " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sums.items())); print(f"ROW another window was in front {len(away)}x: {[x[2] for x in away][:6]}"); print("ROW the agent's page:", [l for l in g.tool("state", app=app)[0].splitlines() if "Title" in l or "Other" in l or "Count" in l], flush=True); g.close()
 def apart(): own(True)
+def named(): own(False, True)
+def namedapart(): own(True, True)
 def two():
     """One page, with no other window of Edge, and with one."""
     edge = next(p for p in (os.path.expandvars(v + r"\Microsoft\Edge\Application\msedge.exe") for v in ("%ProgramFiles(x86)%", "%ProgramFiles%")) if os.path.exists(p)); go = lambda url: begin(edge, f"--user-data-dir={d}\\two", "--no-first-run", "--no-default-browser-check", "--new-window", url)

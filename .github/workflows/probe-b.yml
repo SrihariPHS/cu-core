@@ -22,9 +22,13 @@ jobs:
       matrix:
         os: [windows-latest]
         what:
-          - CU_FIX=look,home CU_LATE=1 python tests/probe.py win_app.exe two
-          - CU_FIX=look,home python tests/probe.py win_app.exe own
-          - CU_FIX=look,home python tests/probe.py win_app.exe apart
+          - A=1 python tests/probe.py win_app.exe own
+          - A=2 python tests/probe.py win_app.exe own
+          - A=1 python tests/probe.py win_app.exe named
+          - A=2 python tests/probe.py win_app.exe named
+          - A=3 python tests/probe.py win_app.exe named
+          - A=1 python tests/probe.py win_app.exe namedapart
+          - A=2 python tests/probe.py win_app.exe namedapart
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
