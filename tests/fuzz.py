@@ -8,12 +8,13 @@ wrong    done was said, and the page knows something else. This must never happe
 refused  an error was given for something that can be done.
 FRONT    the user's window lost the front, or got text that was meant for the app. Only with --user: a window that writes
          {"lost": times, "name": its text} to the file named by CU_USER_LOG (cross/tests/win_app.c, user_app.py).
+--front  does every act with the app in front (foreground: true). Then the user's window must have the front again after it.
 Any page can be repeated with --seed N --pages 1."""
 import argparse, collections, http.server, json, os, random, re, shlex, subprocess, sys, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(here, "..", "cross", "tests"))
 from client import Agent
 p = argparse.ArgumentParser(); p.add_argument("--app", default=""); p.add_argument("--open"); p.add_argument("--pages", type=int, default=20); p.add_argument("--seed", type=int, default=1); p.add_argument("--acts", type=int, default=6)
-p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("-v", action="store_true"); o = p.parse_args()
+p.add_argument("--mood"); p.add_argument("--kind"); p.add_argument("--port", type=int, default=8941); p.add_argument("--seconds", type=float, default=1e9); p.add_argument("--out"); p.add_argument("--user"); p.add_argument("--front", action="store_true"); p.add_argument("-v", action="store_true"); o = p.parse_args()
 MOODS = ["calm", "slow", "redraw", "stall", "shift"]; ALL = "cmd+a" if sys.platform == "darwin" else "ctrl+a"
 THINGS = "Amber Birch Cedar Delta Ember Fjord Grove Hazel Iris Jade Kelp Lilac Maple North Ocean Pearl Quartz River Stone Tulip Umber Violet Willow Yarrow Zephyr".split()
 ENDS = ["", "", " name", " of guest", " (optional)", " No. 2", " & more", " über", " – total"]
@@ -108,8 +109,11 @@ for seed in range(o.seed, o.seed + o.pages):
         now = {c["id"]: c["value"] for c in spec["controls"]}; steps, whose, want = [], [], dict(now)
         for c in r.sample(spec["controls"], min(len(spec["controls"]), r.randint(1, 4))):
             s, w, way = move(r, c, want[c["id"]]); steps += s; whose += [(c, way)] * len(s); want[c["id"]] = w
-        t, err, ms = a.act(app, *steps); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
-        if o.user and (now_front := person()) != front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}")); front = now_front
+        t, err, ms = a.act(app, *steps, **(dict(foreground=True) if o.front else {})); took.append(ms / len(steps)); slow.append((round(ms), spec["mood"], seed, turn, steps))
+        if o.user:
+            back = not o.front or until(lambda: any(o.user.lower() in l.lower() and l.endswith(" front") for l in a.tool("apps")[0].splitlines()), 1); now_front = person()
+            if not back or now_front[1] != front[1] or now_front[0] - front[0] > o.front: done["FRONT"] += 1; bad.append(("FRONT", spec["mood"], "-", "-", seed, turn, steps, f"{front} before, now {now_front}{'' if back else ', and it is not in front again'}"))
+            front = now_front
         if err:
             m = re.search(r"step (\d+)", t); at = int(m[1]) - 1 if m else 0; c, way = whose[min(at, len(whose) - 1)]; done["refused"] += 1; done["steps"] += at
             until(lambda: False, 1.0); bad.append(("refused", spec["mood"], c["kind"], way, seed, turn, steps[at] if at < len(steps) else None, t.split("\n")[0][:300]))
