@@ -18,11 +18,13 @@ pub struct Entry<E> {
     pub value: String,
     pub target: Option<Target<E>>,
     pub cells: Vec<E>,
+    /// Of a row whose table names its columns: what each cell is called, "Water, February".
+    pub places: Vec<String>,
     pub enabled: bool,
     pub focused: bool,
 }
 impl<E> Entry<E> {
-    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], enabled: true, focused: false } }
+    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], places: vec![], enabled: true, focused: false } }
     pub fn is_note(&self) -> bool { self.role.is_empty() }
     pub fn line(&self) -> String { if self.is_note() { self.text.clone() } else { format!("{} {}", self.id, self.text) } }
     /// Its line explains what it is; that is not text on the screen.
@@ -157,7 +159,7 @@ impl<E: Clone> Printer<E> {
             match n.expanded { Some(true) => t += " (expanded)", Some(false) if n.role != "MenuItem" && n.role != "PopUpButton" => t += " (collapsed)", _ => {} }
             if !n.enabled { t += " (disabled)"; }
             self.last = shown.clone();
-            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], enabled: n.enabled, focused: n.focused });
+            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], places: vec![], enabled: n.enabled, focused: n.focused });
         }
         for c in &n.children { self.node(c, cell, row); }
     }
@@ -176,7 +178,7 @@ impl<E: Clone> Printer<E> {
     fn row(&mut self, r: &Node<E>, number: usize) {
         let slot = self.screen.entries.len();
         self.screen.entries.push(Entry { id: "?".into(), text: String::new(), role: "Row", label: String::new(), value: String::new(),
-            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), enabled: r.enabled, focused: r.focused });
+            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), places: vec![], enabled: r.enabled, focused: r.focused });
         let mut text = Some(RowText { places: r.children.iter().all(|c| c.role == "Cell"), ..Default::default() });
         for (i, c) in r.children.iter().enumerate() {
             if let Some(t) = &mut text { t.column = i; }
@@ -186,6 +188,8 @@ impl<E: Clone> Printer<E> {
         let mut text = text.unwrap_or_default();
         // The first row of a table on a page says what its columns are.
         if self.web > 0 && self.headings.is_empty() && number <= 1 && self.screen.entries.len() == slot + 1 { self.headings = text.columns.clone(); }
+        let name = text.name().to_string();
+        let places = if name.is_empty() || self.headings.is_empty() { vec![] } else { (0..r.children.len()).map(|i| self.headings.get(i).filter(|h| !h.is_empty()).map_or(String::new(), |h| format!("{name}, {h}"))).collect() };
         let mut joined = text.line();
         // The dot in front of an item of a list on a page is not part of its name.
         if let Some(rest) = joined.strip_prefix(['•', '◦', '▪']).filter(|_| self.web > 0) { joined = rest.trim_start().to_string(); }
@@ -195,7 +199,7 @@ impl<E: Clone> Printer<E> {
         if r.selected { t += " *selected"; }
         match r.expanded { Some(true) => t += " (expanded)", Some(false) => t += " (collapsed)", None => {} }
         self.last = joined.clone();
-        let e = &mut self.screen.entries[slot]; e.text = t; e.label = joined;
+        let e = &mut self.screen.entries[slot]; e.text = t; e.label = joined; e.places = places;
     }
 }
 
@@ -205,6 +209,12 @@ impl<E> Default for Ids<E> { fn default() -> Self { Ids { of: HashMap::new(), ne
 
 impl<E: Clone + Eq + Hash> Ids<E> {
     pub fn id(&self, e: &E) -> Option<&String> { self.of.get(e) }
+    /// The element that goes by this id now: "e5", or "e5c2" for a cell.
+    pub fn on(id: &str, screen: &Screen<E>) -> Option<E> {
+        let (row, cell) = id.split_once('c').map_or((id, None), |(r, c)| (r, c.parse::<usize>().ok()));
+        let e = screen.entries.iter().find(|x| x.id == row)?;
+        match cell { Some(c) => e.cells.get(c.wrapping_sub(1)).cloned(), None => if let Some(Target::El(x)) = &e.target { Some(x.clone()) } else { None } }
+    }
     pub fn assign(&mut self, screen: &mut Screen<E>, before: Option<&Screen<E>>) {
         let mut claimed = HashSet::new();
         let mut pending = vec![];
@@ -222,7 +232,7 @@ impl<E: Clone + Eq + Hash> Ids<E> {
         let mut found: HashMap<usize, String> = HashMap::new();
         for i in &pending { if let Some(id) = by_text.get_mut(screen.entries[*i].text.as_str()).and_then(|v| v.pop()) { found.insert(*i, id.to_string()); } }
         // Made anew with something else in it: the only one of its kind and name, before as now.
-        let name = |e: &Entry<E>| if e.is_note() || e.label.is_empty() || e.role == "Row" { None } else { Some((e.role, e.label.clone())) };
+        let name = |e: &Entry<E>| if e.is_note() || e.label.is_empty() { None } else { Some((e.role, if e.role == "Row" { e.label.split(" | ").next().unwrap_or("").to_string() } else { e.label.clone() })) };
         let tally = |s: &Screen<E>| { let mut n: HashMap<(&str, String), usize> = HashMap::new(); for k in s.entries.iter().filter_map(name) { *n.entry(k).or_default() += 1; } n };
         if let Some(b) = before.filter(|_| found.len() < pending.len()) {
             let (were, are) = (tally(b), tally(screen));
@@ -238,6 +248,7 @@ impl<E: Clone + Eq + Hash> Ids<E> {
             e.id = match found.remove(&i) { Some(id) => id, None => { self.next += 1; format!("e{}", self.next) } };
             if let Some(Target::El(el)) = &e.target { self.of.insert(el.clone(), e.id.clone()); }
         }
+        for e in &screen.entries { for (i, c) in e.cells.iter().enumerate() { if !self.of.contains_key(c) { self.of.insert(c.clone(), format!("{}c{}", e.id, i + 1)); } } }
         for e in screen.entries.iter().filter(|e| !e.is_note()) { self.known.insert(e.id.clone(), e.clone()); }
     }
 }
@@ -284,6 +295,14 @@ const SAME_NAME: &[&[&str]] = &[
     &["×", "✕", "x", "close"], &["…", "⋯", "•••", "more", "more options"], &["←", "‹", "back"], &["→", "›", "forward"],
     &["0", "zero"], &["1", "one"], &["2", "two"], &["3", "three"], &["4", "four"], &["5", "five"], &["6", "six"], &["7", "seven"], &["8", "eight"], &["9", "nine"],
 ];
+
+/// A cell by its row and column, "Water, February", if there is only one.
+pub fn cell<E: Clone>(name: &str, entries: &[Entry<E>]) -> Option<E> {
+    let q = name.to_lowercase();
+    let mut hits = entries.iter().flat_map(|e| e.places.iter().zip(&e.cells)).filter(|(p, _)| p.to_lowercase() == q);
+    let hit = hits.next()?.1.clone();
+    if hits.next().is_some() { None } else { Some(hit) }
+}
 
 /// Exact label first (controls before plain text), then a unique partial match, if `part` of a name will do. Two different
 /// partial matches are left to the agent: pressing the wrong button is worse than asking.

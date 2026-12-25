@@ -154,7 +154,7 @@ impl<P: Platform> Engine<P> {
         for (i, (s, r)) in found.into_iter().enumerate() {
             let c = r.center();
             out.push(Entry { id: format!("t{}", i + 1), text: format!("Text \"{}\"", clip(&s, 160)), role: "Text", label: s, value: String::new(),
-                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], enabled: true, focused: false });
+                target: Some(Target::Spot(Point { x: picture.origin.x + c.x, y: picture.origin.y + c.y })), cells: vec![], places: vec![], enabled: true, focused: false });
         }
         let known = &mut self.apps.entry(app.pid).or_default().ids.known;
         known.retain(|k, _| !k.starts_with('t'));
@@ -337,7 +337,7 @@ impl<P: Platform> Engine<P> {
         let stale = act.stale;
         let screen = self.reread(act, None).ok()?;
         act.stale = stale;
-        screen.entries.into_iter().find(|x| x.id == id).and_then(|x| if let Some(Target::El(n)) = x.target { Some(n) } else { None })
+        Ids::on(&id, &screen)
     }
 
     /// Wait until this is true of an element, or of what takes its place meanwhile.
@@ -442,6 +442,7 @@ impl<P: Platform> Engine<P> {
             }
             Match::None => {}
         }
+        if let Some(e) = cell(name, &screen.entries) { return Ok(Some(Target::El(e))); }
         // Nothing is on its way, and a table goes on out of view: a row that is called exactly this is no reason to wait.
         if settled && screen.entries.iter().any(|e| e.text.starts_with("# rows ")) {
             let q = name.to_lowercase();
