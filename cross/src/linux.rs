@@ -330,6 +330,8 @@ impl Platform for Linux {
     }
 
     fn expand(&mut self, e: &El, _open: bool) -> bool {
+        // Firefox offers to, says that it did, and does nothing. On a page a press does it.
+        if self.browser(e) { return false; }
         // In a table the cell knows how, not the row.
         let e = El { grid: None, ..e.clone() };
         let names: Vec<String> = self.ask(e.call(ACTION, "GetActions", vec![])).unwrap_or(V::Null).list().iter().map(|a| a.at(0).str().to_lowercase()).collect();
@@ -511,9 +513,11 @@ impl Platform for Linux {
             if next.iter().all(|n| n.0) || next.iter().any(|n| n.0) {
                 let parts: Vec<_> = next.into_iter().map(|n| n.1).collect();
                 for r in self.look(&parts).into_iter().filter(|r| matches!(r.role, 52 | 79)) {
-                    let said = self.asks(&[r.el.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)]), r.el.get(VALUE, "MinimumValue"), r.el.get(VALUE, "MaximumValue")]);
+                    let said = self.asks(&[r.el.call(TEXT, "GetText", vec![Arg::I(0), Arg::I(-1)]), r.el.get(VALUE, "MinimumValue"), r.el.get(VALUE, "MaximumValue"), r.el.call(ACCESSIBLE, "GetAttributes", vec![])]);
+                    // Browsers write what a part shows in its description; Chromium has no text for it.
+                    let shows = said[3].list().iter().find(|a| a.at(0).str() == "valuetext").map_or(said[0].str(), |a| a.at(1).str());
                     let range = said[1].num().zip(said[2].num()).filter(|(lo, hi)| hi > lo);
-                    out.push(Part { el: r.el.clone(), name: r.name.clone(), text: said[0].str().trim().to_string(), range });
+                    out.push(Part { el: r.el.clone(), name: r.name.clone(), text: shows.replace('\u{fffc}', "").trim().to_string(), range });
                 }
                 break;
             }
@@ -831,11 +835,13 @@ impl Linux {
 
     /// The second round: values, texts and names that need more than the basics, only where they matter.
     fn details(&mut self, read: &Reading) -> Vec<Option<Node<El>>> {
+        // In a menu bar this is an item that opens; on a page it is the list that hangs under a button, of the same name.
+        let role = |r: &Raw, web: bool| if web && r.role == 33 { "Menu" } else { role(r) };
         let mut calls = vec![];
         let mut plan = vec![];
         let gecko = self.app_of(&read.all[0].0.el).is_some_and(|a| a.toolkit == "Gecko");
         for (r, _, web) in &read.all {
-            let kind = role(r);
+            let kind = role(r, *web);
             let from = calls.len();
             let has = |f: &str| r.faces.iter().any(|x| x == f);
             let field = matches!(kind, "TextField" | "TextArea");
