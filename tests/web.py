@@ -5,7 +5,7 @@
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); PORT = "8917"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); _ = socket.create_server(("127.0.0.1", 0)); PORT = str(_.getsockname()[1]); _.close()  # one of its own: with a fixed one two runs side by side talk to each other's page
 D = tempfile.mkdtemp(prefix="cu-web-"); LOG = D + "/log.json"; CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 if not os.path.exists(CHROME): print("skipped: no Chrome"); sys.exit()
 s = socket.socket(socket.AF_UNIX); s.connect(os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))); f = s.makefile("rw"); n = failed = 0

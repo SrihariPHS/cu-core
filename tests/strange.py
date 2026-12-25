@@ -6,7 +6,7 @@ menus. Nothing here may be fixed for one app: what fails is missing for all of t
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); D = tempfile.mkdtemp(prefix="cu-strange-"); PORT = "8918"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); D = tempfile.mkdtemp(prefix="cu-strange-"); _ = socket.create_server(("127.0.0.1", 0)); PORT = str(_.getsockname()[1]); _.close()  # one of its own: with a fixed one two runs side by side talk to each other's page
 s = socket.socket(socket.AF_UNIX); s.connect(os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))); f = s.makefile("rw"); n = failed = 0
 def tool(name, **args):
     global n; n += 1

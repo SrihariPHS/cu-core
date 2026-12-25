@@ -179,13 +179,13 @@ func write(_ e: AXUIElement, _ attribute: String, _ string: String) -> Bool {
 /// Type at the caret. Fields get real keystrokes when the app can receive them (search and autocomplete need
 /// to see typing). Documents and long texts are inserted instead: exact, with no autocorrect or capitalizing.
 func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
-    if let f = focusedElement(pid), !keys || string.count > 200 || (roleOf(f) == "TextArea" && !isChromium(pid)) {
+    if let f = caretBox(pid), !keys || string.count > 200 || (roleOf(f) == "TextArea" && !isChromium(pid)) {
         // The same text over itself changes nothing, and some apps take a moment: neither is a reason to type it again.
-        let before = attrString(f, kAXValueAttribute), picked = attrString(f, kAXSelectedTextAttribute)
+        let before = textNow(f), picked = attrString(f, kAXSelectedTextAttribute)
         if insertText(string, into: f) {
             if picked == string { return }
-            for i in 0..<12 { if i > 0 { Thread.sleep(forTimeInterval: 0.02) }; if attrString(f, kAXValueAttribute) != before { return } }
-        }
+            for i in 0..<12 { if i > 0 { Thread.sleep(forTimeInterval: 0.02) }; if textNow(f) != before { return } }
+        } else if textNow(f) != before { return }  // too busy to say yes, and it did it
     }
     typeKeys(string, pid)
 }
@@ -197,7 +197,7 @@ private func arrived(_ string: String, in field: AXUIElement, after before: Stri
     var last = before, since = began
     while CACurrentMediaTime() - began < 4 {
         let asked = CACurrentMediaTime()
-        guard let now = attrString(field, kAXValueAttribute) else { return }
+        guard let now = textNow(field) else { return }
         since += CACurrentMediaTime() - asked  // an app that is busy answers late, and has not got to the keys yet either
         if now != last { last = now; since = CACurrentMediaTime() }
         if now != before, (now as NSString).length >= want { return }
@@ -207,8 +207,8 @@ private func arrived(_ string: String, in field: AXUIElement, after before: Stri
 }
 
 func typeKeys(_ string: String, _ pid: pid_t) {
-    let to = keyTarget(pid), field = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
-    let before = field.flatMap { attrString($0, kAXValueAttribute) }, picked = field.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
+    let to = keyTarget(pid), field = caretBox(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
+    let before = field.flatMap(textNow), picked = field.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
     defer { if let field, let before, !string.contains(where: \.isNewline) || roleOf(field) == "TextArea" { arrived(string, in: field, after: before, replacing: (picked as NSString).length) } }
     for (i, ch) in string.enumerated() {
         if ch.isNewline { postKey(36, [], to, chars: "\r") }

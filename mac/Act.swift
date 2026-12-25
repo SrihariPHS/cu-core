@@ -917,10 +917,10 @@ final class Act {
                 for n in 0..<count { if n > 0 { try askBeforePressing(t, ref); if frame(button) == nil { break } }; try click(t, right: false, count: 1, mods: mods) }
             }
             if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e), !["", nameOf(e)].contains(text(attr(e, kAXValueAttribute))) {  // one that shows no choice is a button with a menu
-                var names: [String] = []
-                // One that was still open is closed by a click: open it again.
-                func open() -> Bool { names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } && listIsOpen(e) }
-                if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(t, right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
+                var names: [String] = [], e = e
+                // One that was still open is closed by a click: open it again. And one that the page draws anew leaves its list open with nobody to hear the choice.
+                func open() -> Bool { e = successor(e); names = webOptions(e).map(nameOf); return names.contains { !$0.isEmpty } && listIsOpen(e) }
+                if !settledFor(0.5, open) || settledFor(0.12, { !open() }) { try click(.element(e), right: false, count: 1, mods: []); _ = settledFor(0.5, open) }
                 if open() { mem.list = (e, names) }
             }
         case .hover(let ref): let t = try resolve(ref), p = try point(t); hoverAt(p, pid, ground(of: t, at: p))
@@ -981,14 +981,15 @@ final class Act {
             if into == nil, let opened { try awaitField(opened) }
             takeWholeName(s)
             let box = s.last?.isNewline == true ? goToBox() : nil
-            let typedIn = focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
-            let before = typedIn.flatMap { attrString($0, kAXValueAttribute) }, chosen = typedIn.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
+            let typedIn = caretBox(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
+            let before = typedIn.flatMap(textNow), chosen = typedIn.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
+            let place = typedIn.flatMap(chosenRange)
             try typeGuarded(s)
             if let box { leaveGoTo(box) }
-            if box == nil, let typedIn, let before { plainly(s, in: typedIn, after: before, over: chosen) }
+            if box == nil, let typedIn, let before { plainly(s, in: typedIn, after: before, over: chosen); if let place { try makeGood(s, in: typedIn, after: before, at: place) } }
             // Sent is not arrived. A page that was frozen just as it got the caret can lose every key.
             if box == nil, let typedIn, let before, !s.isEmpty, !s.contains(where: { $0.isNewline || $0 == "\t" }), before != s, chosen != s, attached(typedIn),
-               attrString(typedIn, kAXValueAttribute) == before, !settledFor(1, { attrString(typedIn, kAXValueAttribute) != before }) {
+               textNow(typedIn) == before, !settledFor(1, { textNow(typedIn) != before }) {
                 if into != nil, chosen.isEmpty, before.isEmpty { try put(typedIn, s) } else { notes.append("nothing of what was typed shows in the box: check it") }
             }
             if !s.isEmpty, !s.contains(where: { $0.isNewline || $0 == "\t" }), let old = typedIn, !attached(old), case let now = successor(old), !same(now, old), let reads = attrString(now, kAXValueAttribute), !reads.contains(s), into != nil || reads == before {
@@ -1887,6 +1888,60 @@ final class Act {
         return false
     }
 
+    /// Text without what the system makes of it: no curly quotes, long dashes or capitals.
+    private func plain(_ s: String) -> String {
+        var t = s.lowercased()
+        for (fancy, simple) in [("\u{2018}", "'"), ("\u{2019}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\""), ("\u{2014}", "--"), ("\u{2013}", "--"), ("\u{2026}", "..."), ("\r", "\n"), ("\u{00A0}", " ")] { t = t.replacingOccurrences(of: fancy, with: simple) }
+        return t
+    }
+    private func chosenRange(_ e: AXUIElement) -> NSRange? {
+        guard let r = patiently(e, kAXSelectedTextRangeAttribute), CFGetTypeID(r) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(r as! AXValue, .cfRange, &range) && range.location >= 0 ? NSRange(location: range.location, length: range.length) : nil
+    }
+
+    /// A page that is frozen while keys are on their way can lose all or some of them. They are typed again, and only if that explains what
+    /// the box reads: what stood around the place is still there, and what is at the place is a part of what was sent, in its order.
+    private func makeGood(_ s: String, in typedIn: AXUIElement, after before: String, at place: NSRange) throws {
+        let old = before as NSString
+        guard isWeb(typedIn), !s.isEmpty, !s.contains("\t"), attrString(typedIn, kAXSubroleAttribute) != "AXSecureTextField", NSMaxRange(place) <= old.length else { return }
+        let head = old.substring(to: place.location), chosen = old.substring(with: place), tail = old.substring(from: NSMaxRange(place)), lines = s.filter(\.isNewline).count
+        /// Where the new text stands, if some of it is missing.
+        func short() -> NSRange? {
+            guard let now = textNow(typedIn) as NSString?, attached(typedIn) else { return nil }
+            let from = (head as NSString).length, length = now.length - from - (tail as NSString).length
+            guard length >= 0, now.hasPrefix(head), now.hasSuffix(tail) else { return nil }
+            let new = now.substring(with: NSRange(location: from, length: length))
+            guard plain(new) != plain(s) else { return nil }
+            var rest = Substring(plain(chosen) + plain(s))
+            for c in plain(new) { guard let i = rest.firstIndex(of: c) else { return nil }; rest = rest[rest.index(after: i)...] }
+            // A line end sends the message in many a chat, and what is left then is not what was lost.
+            if lines > 0, new.filter(\.isNewline).count < lines, chosen.isEmpty || !new.hasPrefix(chosen) { return nil }
+            // An editor that draws its text itself takes the keys in a box nobody sees, which stays empty.
+            if now.length == 0, frame(typedIn).map({ $0.width < 40 || $0.height < 12 }) ?? true { return nil }
+            return NSRange(location: from, length: length)
+        }
+        for _ in 0..<2 {
+            guard short() != nil else { return }
+            // Late is not lost: the page has to have come to rest first.
+            var last = textNow(typedIn), since = CACurrentMediaTime()
+            let stop = since + 4
+            while CACurrentMediaTime() - since < 0.7, CACurrentMediaTime() < stop {
+                Thread.sleep(forTimeInterval: 0.03)
+                let asked = CACurrentMediaTime(), now = textNow(typedIn)
+                since += CACurrentMediaTime() - asked
+                if now != last { last = now; since = CACurrentMediaTime() }
+            }
+            guard let gap = short() else { return }
+            if !hasCaret(typedIn) { _ = setAttr(typedIn, kAXFocusedAttribute, kCFBooleanTrue) }
+            guard hasCaret(typedIn), (try? setSelection(typedIn, gap)) != nil, settledFor(0.3, { chosenRange(typedIn) == gap }) else { return }
+            typeKeys(s, pid)
+            syncEvents()
+            if textNow(typedIn) == last { return }  // the page wants it so: a box for five signs, or for digits only
+            plainly(s, in: typedIn, after: last ?? before, over: (last as NSString?)?.substring(with: gap) ?? "")
+        }
+    }
+
     /// Safari's engine looks at what is put in as well, and only leaves single signs alone that are typed: so one after the other is typed over.
     private func straighten(_ e: AXUIElement, _ want: String) -> Bool {
         for _ in 0..<12 {
@@ -1917,13 +1972,8 @@ final class Act {
     /// the place of that, and of nothing else.
     private func plainly(_ s: String, in typedIn: AXUIElement, after before: String, over chosen: String) {
         let e = successor(typedIn)
-        func plain(_ s: String) -> String {
-            var t = s.lowercased()
-            for (fancy, simple) in [("\u{2018}", "'"), ("\u{2019}", "'"), ("\u{201C}", "\""), ("\u{201D}", "\""), ("\u{2014}", "--"), ("\u{2013}", "--"), ("\u{2026}", "..."), ("\r", "\n"), ("\u{00A0}", " ")] { t = t.replacingOccurrences(of: fancy, with: simple) }
-            return t
-        }
         // Chromium does no such thing: there it was the page's own doing.
-        guard !isChromium(pid), attached(e), let now = attrString(e, kAXValueAttribute) as NSString?, !(now as String).contains(s) else { return }
+        guard !isChromium(pid), attached(e), let now = textNow(e) as NSString?, !(now as String).contains(s) else { return }
         // What is new in the box lies between what it began with and what it ended with before.
         let old = before as NSString, room = min(old.length - (chosen as NSString).length, now.length)
         guard room >= 0 else { return }
