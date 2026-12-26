@@ -21,7 +21,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
-        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, INPUTCLIENT, _CU_CORE_FRONT, _NET_SUPPORTED, _NET_REQUEST_FRAME_EXTENTS, _NET_FRAME_EXTENTS, }
+        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, _CU_CORE_BEEN, _GTK_THEME_VARIANT, INPUTCLIENT, _CU_CORE_FRONT, _NET_SUPPORTED, _NET_REQUEST_FRAME_EXTENTS, _NET_FRAME_EXTENTS, }
 }
 
 #[derive(Clone, Debug)]
@@ -34,7 +34,7 @@ pub type Pair = (u16, String);
 pub struct X {
     c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
-    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, tried: Instant, seen: RefCell<HashMap<u32, Instant>>, changes: u8, helper: bool, typed: Instant, calm: (u8, Instant), still: Vec<(u16, u32)>,
+    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, tried: Instant, seen: RefCell<HashMap<u32, Instant>>, changes: u8, helper: bool, typed: Instant, calm: (u8, Instant), still: Vec<(u16, u32)>, been: HashSet<(u16, u32)>,
 }
 
 fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
@@ -65,7 +65,7 @@ impl X {
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
         Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7,
-            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), tried: Instant::now() - Duration::from_secs(1), seen: Default::default(), changes: 0, helper: false, typed: Instant::now(), calm: (0, Instant::now()), still: vec![] })
+            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), tried: Instant::now() - Duration::from_secs(1), seen: Default::default(), changes: 0, helper: false, typed: Instant::now(), calm: (0, Instant::now()), still: vec![], been: HashSet::new() })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -248,6 +248,7 @@ impl X {
             }
         };
         let ids = (d.pointer, d.keyboard);
+        self.been.clear(); // numbers are used again
         self.device = Some(d);
         self.read_keys()?;
         Ok(ids)
@@ -426,11 +427,39 @@ impl X {
         }
         let Some(_grab) = self.grab() else { return false };
         for d in self.devices().iter().filter(|d| self.going.iter().any(|g| is(d, g))) {
+            self.say_goodbye(d.deviceid);
             let _ = self.c.xinput_xi_warp_pointer(x11rb::NONE, self.spot, 0, 0, 0, 0, 0, 0, d.deviceid);
             let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.attachment);
         }
         true
     }
+
+    /// When a popup of GTK 4 closes under our pointer and another app's window lies there, nobody tells GTK that the pointer has left. It goes
+    /// on asking where it is after we have taken it away, and ends. One more visit to the window itself, and it hears of the end of that.
+    /// Only while the server is ours.
+    fn say_goodbye(&self, pointer: u16) {
+        let been = self.c.xinput_xi_get_property(pointer, true, self.atoms._CU_CORE_BEEN, AtomEnum::WINDOW.into(), 0, 256).ok().and_then(|r| r.reply().ok());
+        let Some(xinput::XIGetPropertyItems::Data32(windows)) = been.map(|b| b.items) else { return };
+        for w in windows {
+            let edge = self.words(w, self.atoms._GTK_FRAME_EXTENTS);
+            let (dx, dy) = (edge.first().map_or(1, |l| l + 1) as i32, edge.get(2).map_or(1, |t| t + 1) as i32);
+            // It may have been closed.
+            let Some(at) = self.c.translate_coordinates(w, self.root, dx as i16, dy as i16).ok().and_then(|r| r.reply().ok()) else { continue };
+            let top = self.top(w);
+            let covered = self.over(&[top], Point { x: at.dst_x as f64, y: at.dst_y as f64 });
+            let above = if covered { self.lift(top).ok().flatten() } else { None };
+            let _ = self.c.xinput_xi_warp_pointer(x11rb::NONE, w, 0, 0, 0, 0, dx << 16, dy << 16, pointer);
+            let _ = self.c.sync();
+            if covered { let _ = self.lower(top, above); }
+        }
+    }
+    /// Leave word of it with the pointer itself: whoever takes it away may be another process.
+    fn been_to(&mut self, w: u32) {
+        let Some(pointer) = self.device.as_ref().filter(|d| d.own).map(|d| d.pointer) else { return };
+        if !self.been.insert((pointer, w)) || !self.has(w, self.atoms._GTK_THEME_VARIANT) { return; }
+        let _ = self.c.xinput_xi_change_property(pointer, PropMode::APPEND, self.atoms._CU_CORE_BEEN, AtomEnum::WINDOW.into(), 1, &xinput::XIChangePropertyAux::Data32(vec![w]));
+    }
+    fn has(&self, w: u32, property: u32) -> bool { self.c.get_property(false, w, property, AtomEnum::ANY, 0, 0).ok().and_then(|r| r.reply().ok()).is_some_and(|r| r.type_ != 0) }
 
     /// Ask every app whether it has read all it was told so far (made for "not responding" checks).
     fn ask_all(&mut self) {
@@ -636,6 +665,7 @@ impl X {
         let own: Vec<u32> = self.windows().iter().filter(|p| p.popup && p.pid == pid).map(|p| p.id).chain([top]).collect();
         let covered = self.over(&own, at) || if let Mouse::Drag { to } = what { self.over(&own, to) } else { false };
         let above = if covered { self.lift(top)? } else { None };
+        self.been_to(w);
         self.unplain(true);
         let done = self.gesture(at, what, mods);
         self.unplain(false);
