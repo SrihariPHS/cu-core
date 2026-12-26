@@ -1966,7 +1966,7 @@ impl Platform for Windows {
         if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
         ok
     }
-    fn own_front(&mut self) { self.front = None; }
+    fn release_front(&mut self) { self.front = None; }
     fn users(&mut self, key: u64, own: u64) -> bool {
         let (user, own) = (window_of(key), window_of(own));
         let there = unsafe { IsWindow(Some(own)).as_bool() && IsWindowVisible(own).as_bool() && GetForegroundWindow() == user };
