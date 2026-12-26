@@ -103,7 +103,7 @@ pub trait Platform {
     fn checked(&mut self, e: &Self::El) -> Option<bool>;
     /// A cell of a table that turns into a box to write in when it is clicked once more.
     fn opens_to_write(&mut self, _e: &Self::El) -> bool { false }
-    /// Open or close a branch of a tree, or anything else that says it can be. False if it did not take it.
+    /// Open or close a branch of a tree, or anything else that says it can be. False only if no action was sent. A lost answer is no reason to press too.
     fn expand(&mut self, _e: &Self::El, _open: bool) -> bool { false }
     /// Value, lowest, highest.
     fn number(&mut self, e: &Self::El) -> Option<(f64, f64, f64)>;
@@ -125,6 +125,8 @@ pub trait Platform {
     fn begin_input(&mut self, w: &Window<Self::El>) -> Res<()>;
     fn end_input(&mut self);
     fn mouse(&mut self, w: &Window<Self::El>, at: Point, what: Mouse, mods: Mods) -> Res<()>;
+    /// What the next click is meant for: its middle was at the place that is given, and may be elsewhere by then.
+    fn aim(&mut self, _e: Option<&Self::El>) {}
     /// Let the app get done with what is waiting for it already. True if that took so long that its screen may have changed.
     fn caught_up(&mut self, _w: &Window<Self::El>) -> bool { false }
     fn key(&mut self, w: &Window<Self::El>, key: &str, mods: Mods) -> Res<()>;
@@ -133,7 +135,10 @@ pub trait Platform {
     /// Something only one agent on this computer has at a time, until it is dropped or its process ends.
     fn turn(&self, name: &str, ms: u64) -> Option<Self::Turn>;
     fn front(&mut self) -> Option<u64>;
-    fn bring_to_front(&mut self, key: u64) -> bool;
+    /// `back`: it is the user's window, which gets the front back after an agent was asked to work in front.
+    fn bring_to_front(&mut self, key: u64, back: bool) -> bool;
+    /// A new act begins, and no window is the agent's to use with the real mouse and keyboard until it is brought to the front for that.
+    fn own_front(&mut self) {}
     /// Is the user in this window, while the agent's own one is still there? Then the app calling it the active one is no news.
     fn users(&mut self, _key: u64, _own: u64) -> bool { false }
     /// Is this window one of that app's, also if it is none to work in?

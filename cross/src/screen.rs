@@ -22,9 +22,10 @@ pub struct Entry<E> {
     pub places: Vec<String>,
     pub enabled: bool,
     pub focused: bool,
+    pub expanded: Option<bool>,
 }
 impl<E> Entry<E> {
-    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], places: vec![], enabled: true, focused: false } }
+    pub fn note(text: String) -> Self { Entry { id: String::new(), text, role: "", label: String::new(), value: String::new(), target: None, cells: vec![], places: vec![], enabled: true, focused: false, expanded: None } }
     pub fn is_note(&self) -> bool { self.role.is_empty() }
     pub fn line(&self) -> String { if self.is_note() { self.text.clone() } else { format!("{} {}", self.id, self.text) } }
     /// Its line explains what it is; that is not text on the screen.
@@ -49,8 +50,8 @@ impl<E> Entry<E> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Screen<E> { pub entries: Vec<Entry<E>>, pub partial: bool, pub busy: bool, pub windows: Vec<u64> }
-impl<E> Default for Screen<E> { fn default() -> Self { Screen { entries: vec![], partial: false, busy: false, windows: vec![] } } }
+pub struct Screen<E> { pub entries: Vec<Entry<E>>, pub partial: bool, pub busy: bool, pub menu: bool, pub windows: Vec<u64> }
+impl<E> Default for Screen<E> { fn default() -> Self { Screen { entries: vec![], partial: false, busy: false, menu: false, windows: vec![] } } }
 
 pub fn is_control(role: &str) -> bool {
     matches!(role, "Button" | "TextField" | "TextArea" | "SearchField" | "CheckBox" | "RadioButton" | "Switch" | "PopUpButton" | "MenuButton" | "MenuItem"
@@ -105,6 +106,7 @@ impl<E: Clone> Printer<E> {
     pub fn show(&mut self, n: &Node<E>) { self.node(n, "", &mut None); }
 
     fn node(&mut self, n: &Node<E>, cell: &str, row: &mut Option<RowText>) {
+        self.screen.menu |= n.role == "Menu";
         if n.role == "WebArea" { self.web += 1; self.part(n, cell, row); self.web -= 1; } else { self.part(n, cell, row) }
     }
     fn part(&mut self, n: &Node<E>, cell: &str, row: &mut Option<RowText>) {
@@ -159,7 +161,7 @@ impl<E: Clone> Printer<E> {
             match n.expanded { Some(true) => t += " (expanded)", Some(false) if n.role != "MenuItem" && n.role != "PopUpButton" => t += " (collapsed)", _ => {} }
             if !n.enabled { t += " (disabled)"; }
             self.last = shown.clone();
-            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], places: vec![], enabled: n.enabled, focused: n.focused });
+            self.screen.entries.push(Entry { id: "?".into(), text: t, role: n.role, label, value, target: Some(Target::El(n.el.clone())), cells: vec![], places: vec![], enabled: n.enabled, focused: n.focused, expanded: n.expanded });
         }
         for c in &n.children { self.node(c, cell, row); }
     }
@@ -178,7 +180,7 @@ impl<E: Clone> Printer<E> {
     fn row(&mut self, r: &Node<E>, number: usize) {
         let slot = self.screen.entries.len();
         self.screen.entries.push(Entry { id: "?".into(), text: String::new(), role: "Row", label: String::new(), value: String::new(),
-            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), places: vec![], enabled: r.enabled, focused: r.focused });
+            target: Some(Target::El(r.el.clone())), cells: r.children.iter().map(|c| c.el.clone()).collect(), places: vec![], enabled: r.enabled, focused: r.focused, expanded: r.expanded });
         let mut text = Some(RowText { places: r.children.iter().all(|c| c.role == "Cell"), ..Default::default() });
         for (i, c) in r.children.iter().enumerate() {
             if let Some(t) = &mut text { t.column = i; }
