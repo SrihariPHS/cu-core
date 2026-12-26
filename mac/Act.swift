@@ -38,6 +38,7 @@ final class Act {
     private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
     private var menuPressed = false, choicePressed = false  // the second: one that opens no menu of its own
+    private var itemPressed: AXUIElement?                    // the item itself, but not on a page: there it can stay for good
     private var menuAsked = false  // the last step that did something opened a menu, which can take a moment to be there
     private var stale = false      // a step ran since the last read
     private var waited = false     // the step before this one only waited
@@ -1287,7 +1288,7 @@ final class Act {
             if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid, ground(of: target, at: p)); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
             if setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         }
-        menuPressed = roleOf(e) == "MenuItem"; choicePressed = menuPressed && attrList(e, kAXChildrenAttribute).isEmpty
+        menuPressed = roleOf(e) == "MenuItem"; itemPressed = menuPressed && !isWeb(e) ? e : nil; choicePressed = menuPressed && attrList(e, kAXChildrenAttribute).isEmpty
         // Chromium takes no press on a question for the first half second it is there, so that nobody answers it by accident.
         if roleOf(e) == "Button", isChromium(pid), !isWeb(e), let w = attrElement(e, kAXWindowAttribute), attrBool(w, kAXModalAttribute) || attrString(w, kAXSubroleAttribute) != "AXStandardWindow", perform(e, kAXPressAction) {
             let there = { attr(e, kAXRoleAttribute) != nil && windowList(appElement(self.pid)).contains { same($0, w) } }
@@ -2298,7 +2299,9 @@ final class Act {
         // A new file or folder is listed a moment before its name is.
         while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // A menu that was just used takes a moment to fade out, and on a busy Mac only does what was chosen after that.
-        while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < (choicePressed ? 2 : 0.6) { Thread.sleep(forTimeInterval: 0.05); snap = read() }
+        // The menu can belong to the app or to what was clicked for it, as with SwiftUI.
+        let itemThere = { self.itemPressed.map { i in snap.entries.contains { $0.element.map { same($0, i) } ?? false } } ?? false }
+        while menuPressed && (snap.entries.contains(where: { $0.text == "# open menu" }) || itemThere()) && CACurrentMediaTime() - start < (choicePressed ? 2 : 0.6) { Thread.sleep(forTimeInterval: 0.05); snap = read() }
         // Finder lists files that were pasted or moved about a second later.
         while !waitedInVain && !hasQuit(app) && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
             Thread.sleep(forTimeInterval: 0.05)
