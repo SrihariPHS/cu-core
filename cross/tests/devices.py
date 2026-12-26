@@ -16,6 +16,8 @@ apps = {"gtk3": app("gtk3", "Alpha"), "gtk4": app("gtk4", "Bravo")}; user = subp
 # Side by side: what lies under another window never has our pointer over it for long.
 def place(name, x): sh("wmctrl", "-r", name, "-e", f"0,{x},40,-1,-1")
 time.sleep(2.5); place("TheUser", 1100); place("Alpha", 0); place("Bravo", 0); sh("wmctrl", "-a", "TheUser"); time.sleep(0.3); typing, typed = True, 0
+x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
+display = ctypes.c_void_p(x.XOpenDisplay(None)); x.XAutoRepeatOff(display); x.XSync(display, 0)  # on a slow computer a key is held for so long that it repeats by itself
 def type_away():
     global typed
     while typing: sh("xdotool", "key", "u"); typed += 1; time.sleep(0.05)
@@ -26,8 +28,6 @@ a = Agent(); o = a.act("Alpha", *steps(0)); check(not o[1] and until(lambda: our
 o = a.act("Alpha", *steps(1)); check(not o[1], "the next act makes new ones", o[0]); a.close()
 
 # A popup of another app must not keep our pointer. Even one with the same name and kind as our old resting windows.
-x = ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype = ctypes.c_void_p
-display = ctypes.c_void_p(x.XOpenDisplay(None))
 class Attributes(ctypes.Structure):
     _fields_ = [("pixels", ctypes.c_ulong * 4), ("gravity_and_backing", ctypes.c_int * 3), ("backing", ctypes.c_ulong * 2),
                 ("save_under", ctypes.c_int), ("masks", ctypes.c_long * 2), ("override_redirect", ctypes.c_int),
@@ -67,8 +67,39 @@ p = apps["gtk4"]; a = Agent(); a.act(str(p.pid), *steps(9)); p.send_signal(signa
 check(had > 0 and until(lambda: ours() == 0) and p.poll() is None, "they stay as long as an app hangs, and go when it answers, also if the agent has left", (had, ours(), p.poll()))
 check("TheUser" in front, "the user's window has the keyboard meanwhile", front)
 a = Agent(); a.act(str(p.pid), *steps(10)); a.p.kill(); a.p.wait(); check(until(lambda: ours() == 0) and p.poll() is None, "an agent that is killed leaves none", (ours(), p.poll()))
+
+# A window manager tells an app to take the focus while the agent works in it, and the app hangs just then. It reads that when the agent has
+# left, and the keyboard it takes must not be the user's.
+class Message(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("sent", ctypes.c_int), ("display", ctypes.c_void_p), ("window", ctypes.c_ulong),
+                ("message", ctypes.c_ulong), ("format", ctypes.c_int), ("data", ctypes.c_long * 5), ("rest", ctypes.c_long * 12)]
+x.XInternAtom.restype = ctypes.c_ulong; display = ctypes.c_void_p(x.XOpenDisplay(None)); atom = lambda s: x.XInternAtom(display, s, 0)
+def take_focus(w):
+    m = Message(type=33, display=display, window=w, message=atom(b"WM_PROTOCOLS"), format=32); m.data[0] = atom(b"WM_TAKE_FOCUS")
+    x.XSendEvent(display, ctypes.c_ulong(w), 0, ctypes.c_long(0), ctypes.byref(m)); x.XSync(display, 0)
+for kind, p in apps.items():
+    taken = 0; w = int(sh("xdotool", "search", "--pid", str(p.pid), "--onlyvisible", "--name", ".").split("\n")[-1])
+    for i in range(4):
+        a = Agent(); a.act(str(p.pid), *steps(i)); p.send_signal(signal.SIGSTOP); take_focus(w); a.close(); time.sleep(0.4)
+        p.send_signal(signal.SIGCONT); time.sleep(0.5); taken += "TheUser" not in sh("xdotool", "getwindowfocus", "getwindowname")
+    check(taken == 0, f"{kind}: told to take the focus while it hangs, it does not take the user's", f"{taken} of 4 times")
+x.XCloseDisplay(display)
 typing = False; t.join(); time.sleep(0.3); text = json.load(open(USER))["text"]
-check(text == "u" * typed, f"the user's {typed} keys all arrived", (typed, len(text)))
+check(text == "u" * typed, f"the user's {typed} keys all arrived", (typed, len(text), text.replace("u", "")))
+
+# GTK 4 asks for the pointers there are as it starts, and only then to hear of new ones. An app that starts while an agent's come and go must not end up
+# with half of the story: it would complain about it, or end.
+broken = []; n = 0; going = True
+def work():
+    while going: b = Agent(); b.act("Alpha", *steps(n)); time.sleep(0.05); b.close()
+t = threading.Thread(target=work, daemon=True); t.start()
+for i in range(12):
+    logs = [f"{d}/start{i}{k}" for k in "ab"]
+    two = [subprocess.Popen([sys.executable, f"{here}/gtk4_app.py", f"Start{i}{k}"], env={**os.environ, "CU_FIXTURE_LOG": f"{d}/s{k}"}, stdout=open(l, "w"), stderr=subprocess.STDOUT) for k, l in zip("ab", logs)]
+    until(lambda: all(sh("xdotool", "search", "--name", f"^Start{i}{k}$") for k in "ab"), 8); time.sleep(0.8)
+    broken += [(i, x.poll(), open(l).read()[:300]) for x, l in zip(two, logs) if x.poll() is not None or "CRITICAL" in open(l).read()]; n += 2; [(x.kill(), x.wait()) for x in two]
+going = False; t.join()
+check(not broken, f"{n} apps started while agents came and went, and none was broken by it", broken)
 
 # On this private display an unrelated master has the name of a dead agent. Neither the agent nor its helper owns it.
 other = "cu 2147483647 1"

@@ -1,11 +1,13 @@
 //! The X11 half: windows, pictures and input. Each agent gets its own pointer and keyboard (X calls this MPX), so its
 //! clicks and keys never touch the user's, and several agents can type in different windows at the same moment.
 use crate::platform::{Mods, Mouse, Picture, Point, Rect, Res};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
+use x11rb::protocol::res::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, HierarchyChange, HierarchyChangeData, HierarchyChangeDataAddMaster, HierarchyChangeDataRemoveMaster};
 use x11rb::protocol::xkb::ConnectionExt as _;
 use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, CloseDown, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, FocusInEvent, GetPropertyReply, ImageFormat, InputFocus, MapState, ModMask, NotifyDetail, NotifyMode, PropMode, StackMode, Window, WindowClass,
@@ -17,7 +19,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
-        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, }
+        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, INPUTCLIENT, }
 }
 
 #[derive(Clone, Debug)]
@@ -30,7 +32,7 @@ pub type Pair = (u16, String);
 pub struct X {
     c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
-    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, changes: u8, helper: bool, still: Vec<(u16, u32)>,
+    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, tried: Instant, seen: RefCell<HashMap<u32, Instant>>, changes: u8, helper: bool, still: Vec<(u16, u32)>,
 }
 
 fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
@@ -55,12 +57,13 @@ impl X {
         let atoms = x(x(Atoms::new(&c))?.reply())?;
         let _ = c.composite_query_version(0, 4).map(|r| r.reply());
         let _ = c.xinput_xi_query_version(2, 3).map(|r| r.reply());
+        let _ = c.res_query_version(1, 2).map(|r| r.reply());
         let devices = c.xinput_xi_query_device(xinput::Device::ALL).ok().and_then(|r| r.reply().ok()).map(|r| r.infos).unwrap_or_default();
         let user_pointer = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_POINTER && !d.name.starts_with(b"cu ")).map_or(2, |d| d.deviceid);
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
         Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7,
-            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), changes: 0, helper: false, still: vec![] })
+            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), tried: Instant::now() - Duration::from_secs(1), seen: Default::default(), changes: 0, helper: false, still: vec![] })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -226,7 +229,7 @@ impl X {
     fn device(&mut self) -> Res<(u16, u16)> {
         if let Some(d) = &self.device { return Ok((d.pointer, d.keyboard)); }
         self.tidy_up(|pid| !std::path::Path::new(&format!("/proc/{pid}")).exists());
-        let d = match self.make("") {
+        let d = match self.make("", Duration::from_secs(5)) {
             Some(d) => {
                 // From here on our XTEST events come from these devices.
                 x(x(self.c.xinput_xi_set_client_pointer(x11rb::NONE, d.pointer))?.check())?;
@@ -262,8 +265,41 @@ impl X {
         if !left.is_empty() { self.manager_uses(self.user_pointer); self.old.extend(left); }
     }
 
-    fn make(&self, kind: &str) -> Option<Device> {
+    /// GTK 4 asks which pointers there are as it starts, and only then to hear of new ones. One that is made in between it never learns
+    /// of, and it ends with an error once that one comes over a window of its. Is any app at that point now, whoever started it? The
+    /// server knows who has asked to hear of anything. To be called with the server grabbed, or the answer is old news.
+    /// `going`: one is to be taken away. An app that has no window yet cannot be asked if it has read that, so it counts as well.
+    fn starting(&self, going: bool) -> bool {
+        let all = res::ClientIdSpec { client: 0, mask: res::ClientIdMask::LOCAL_CLIENT_PID };
+        let ids = self.c.res_query_client_ids(&[all]).ok().and_then(|r| r.reply().ok()).map(|r| r.ids).unwrap_or_default();
+        let asked: Vec<_> = ids.iter().filter_map(|i| Some((i.spec.client, *i.value.first()?, self.c.res_query_client_resources(i.spec.client).ok()?))).collect();
+        let shown: HashSet<u32> = if going { self.words(self.root, self.atoms._NET_CLIENT_LIST).into_iter().map(|w| self.connection(w)).collect() } else { HashSet::new() };
+        let mut seen = self.seen.borrow_mut();
+        let now: HashMap<u32, Instant> = asked.into_iter().filter_map(|(client, pid, has)| {
+            let hears = has.reply().ok()?.types.iter().any(|t| t.resource_type == self.atoms.INPUTCLIENT);
+            if hears && (!going || shown.contains(&self.connection(client)) || crate::guard::age(pid).is_none_or(|s| s > 10.0)) { return None; }
+            if let Some(since) = seen.get(&client) { return Some((client, *since)); }
+            std::fs::read_to_string(format!("/proc/{pid}/maps")).is_ok_and(|m| m.contains("/libgtk-4.")).then(|| (client, Instant::now()))
+        }).collect();
+        *seen = now;
+        // It takes milliseconds. One that is not done after seconds uses the server for something else.
+        seen.values().any(|t| t.elapsed() < Duration::from_secs(3))
+    }
+    /// The server for ourselves, at a time when no app is at that point. None if that does not come within `wait`.
+    fn quiet_moment(&self, wait: Duration, going: bool) -> Option<Grab<'_>> {
+        let end = Instant::now() + wait;
+        loop {
+            let grab = self.grab()?;
+            if !self.starting(going) { return Some(grab); }
+            drop(grab);
+            if Instant::now() >= end { return None; }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn make(&self, kind: &str, wait: Duration) -> Option<Device> {
         outlive();
+        let _grab = self.quiet_moment(wait, false)?;
         // Device numbers and pids both get reused. Keep this name unique until the guard has finished.
         let mut tag = [0; 16];
         std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut tag).ok()?;
@@ -289,7 +325,10 @@ impl X {
     /// Give the manager the idle one, made on first use. False if there is none to be had.
     pub fn send_manager_away(&mut self) -> bool {
         if self.device.is_none() {
-            let Some(d) = self.make("idle ") else { return false };
+            // Asked for again and again until it is there.
+            if self.tried.elapsed() < Duration::from_millis(15) { return false; }
+            self.tried = Instant::now();
+            let Some(d) = self.make("idle ", Duration::ZERO) else { return false };
             // A new keyboard's focus is on whatever lies under its pointer. The server then takes that window for one that has the focus
             // already and does not tell it when it really gets it, and Chromium drops the keys that follow.
             if let Some(rest) = self.resting() { let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.keyboard); }
@@ -414,7 +453,7 @@ impl X {
     /// Not if any keyboard has moved since the apps were asked. A window of GTK 3 that gets one asks where each pointer is that it knows of,
     /// and ends if one of them is gone and it has not read that yet. Nobody can move one while the server is ours.
     fn remove(&mut self) -> bool {
-        let Some(grab) = self.grab() else { return false };
+        let Some(grab) = self.quiet_moment(Duration::ZERO, true) else { return false };
         if self.pointed() != self.still { return false; }
         // Another agent may be tidying up as well, and the number be somebody else's by now.
         let gone: Vec<_> = self.devices().iter().filter(|d| self.going.iter().any(|g| is(d, g))).map(|d| HierarchyChange { len: 3,
@@ -450,8 +489,12 @@ impl X {
         let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
         self.adopted.retain(|a| *a != w);
         if on { self.adopted.push(w); }
-        let _ = self.c.xinput_xi_set_client_pointer(w, if on { d.pointer } else { self.user_pointer }).map(|r| r.check());
+        self.lend(w, on.then_some(d.pointer));
     }
+    /// The app of this window uses this pointer and its keyboard for what is not about any one of them, or the user's again.
+    pub fn lend(&self, w: u32, pointer: Option<u16>) { let _ = self.c.xinput_xi_set_client_pointer(w, pointer.unwrap_or(self.user_pointer)).map(|r| r.check()); }
+    /// They stay with our pointer, which is about to go.
+    pub fn hand_over(&mut self) -> Vec<u32> { std::mem::take(&mut self.adopted) }
 
     /// Chromium listens to one keyboard only, the one made last. When another agent has made its own since, ours is made anew.
     pub fn be_heard(&mut self) {

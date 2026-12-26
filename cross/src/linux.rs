@@ -69,7 +69,11 @@ fn env_address() -> Res<String> {
     if std::path::Path::new(&p).exists() { Ok(format!("unix:path={p}")) } else { Err("no D-Bus session here: run inside the desktop session, or use --space for a private one".into()) }
 }
 
-impl Linux { fn take_back(&mut self) { if std::mem::take(&mut self.given) && !self.guard.take_back() { if let Some(x) = self.x.as_mut() { x.forget(); } } } }
+impl Linux { fn take_back(&mut self) { 
+    if !std::mem::take(&mut self.given) { return; }
+    let (lent, Some(x)) = (self.guard.take_back(), self.x.as_mut()) else { return };
+    match lent { Some(all) => for w in all { x.lend(w, None); }, None => x.forget() }
+} }
 impl Drop for Linux { fn drop(&mut self) { if self.turn.is_some() { self.leave(); } } }
 
 impl Linux {
@@ -849,8 +853,10 @@ impl Platform for Linux {
     }
     fn leave(&mut self) {
         if let Some(x) = self.x.as_mut() {
-            for w in self.adopted.drain(..) { x.adopt(w, false); }
-            if !self.given { let spare = x.spare(); self.given = spare.is_some(); self.guard.give(spare, x.old()); }
+            let spare = if self.given { None } else { x.spare() };
+            if spare.is_none() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
+            self.adopted.clear();
+            if !self.given { self.given = spare.is_some(); let lent = x.hand_over(); self.guard.give(spare, x.old(), lent); }
         }
         self.turn = None; self.guard.ease(); self.watch(false); }
 }
