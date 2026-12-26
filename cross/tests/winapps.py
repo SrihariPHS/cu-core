@@ -68,6 +68,27 @@ if "wpf" in which:
     b = Agent(); two = []; ts = [threading.Thread(target=lambda g=g, f=f, v=v: two.append(g.act(SHOP, *[{"set": f, "value": v + str(i)} for i in range(5)]))) for g, f, v in ((a, "Name", "a"), (b, "Notes", "b"))]
     [t.start() for t in ts]; [t.join() for t in ts]; l = log(); check(l["name"] == "a4" and l["notes"] == "b4", "two agents in one app take turns", (two, l)); b.close()
 
+    for text in ("first line\nand a second line", "two  spaces"):
+        o = act({"click": "Draft"}, {"key": "ctrl+a"}, {"type": text}, foreground=True)
+        got = log()["draft"].replace("\r", "")
+        check(not o[1] and got == text, "replace all text across an editor redraw, including line endings", (o, got))
+    in_front("foreground edits in WPF", 2)
+    # Bringing up a window is not sufficient. A foreground hover must move the real pointer for that act only.
+    import ctypes, ctypes.wintypes
+    point = ctypes.wintypes.POINT()
+    def cursor():
+        assert ctypes.windll.user32.GetCursorPos(ctypes.byref(point))
+        return point.x, point.y
+    was = cursor()
+    try:
+        ctypes.windll.user32.SetCursorPos(2, 2)
+        fg = act({"hover": "Name"}, foreground=True); moved = cursor()
+        bg = act({"hover": "Notes"})
+        check(not fg[1] and not bg[1] and moved != (2, 2) and cursor() == moved, "only a foreground hover moves the real pointer", (fg, bg, moved, cursor()))
+        in_front("foreground hover in WPF", 1)
+    finally:
+        ctypes.windll.user32.SetCursorPos(*was)
+
 if "web" in which:
     edge = next((p for p in (os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"), os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe")) if os.path.exists(p)), None)
     started.append(subprocess.Popen([sys.executable, os.path.join(here, "..", "..", "tests", "web", "serve.py"), "8931", WEB], stderr=subprocess.DEVNULL)); time.sleep(1)
@@ -86,6 +107,10 @@ if "web" in which:
     o = act({"click": "Add a candle"}, {"click": "Add a candle"}, {"click": "Add a candle"}); check(log().get("candles") == 3, "press a button three times that the page draws anew each time", (o, log().get("candles")))
     o = act({"click": "Place order"}, {"wait_for": "Order placed"}); check(log().get("submitted") and "Order placed for Grace" in o[0], f"press a button far below the fold ({o[2]:.0f} ms)", o)
     in_front("working in Edge", 3)
+    for n, steps in [(4, [{"click": "Add a ticket", "times": 4}]), (7, [{"click": "Add a ticket"}] * 3)]:
+        o = act(*steps, {"wait_for": f"{n} tickets", "timeout": 3})
+        check(not o[1] and log().get("tickets") == n, "every press counted across delayed button redraws", (o, log()))
+    in_front("delayed presses in Edge", 0)
 
 if "notepad" in which:
     p = os.path.join(d, "letter to Ann.txt"); open(p, "w").write("Dear Ann,\nsee you on Monday.\n")

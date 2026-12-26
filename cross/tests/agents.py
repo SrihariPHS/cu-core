@@ -17,7 +17,7 @@ typing, typed = True, 0
 def type_away():
     global typed
     while typing: sh("xdotool", "key", "u"); typed += 1; time.sleep(0.05)
-user = threading.Thread(target=type_away); user.start()
+user = threading.Thread(target=type_away, daemon=True); user.start()
 
 def together(jobs):
     ts = [threading.Thread(target=j) for j in jobs]; t = time.time(); [x.start() for x in ts]; [x.join() for x in ts]; return time.time() - t

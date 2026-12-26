@@ -312,7 +312,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.p.own_front(); self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -912,10 +912,28 @@ impl<P: Platform> Engine<P> {
                 if into.is_none() { at = self.caret_back(act); }
                 let all = std::mem::take(&mut self.all);
                 let was = at.as_ref().map(|e| (e.clone(), self.p.text(e)));
+                let notes = act.notes.len();
                 self.type_in(act, s, at, into.is_some())?;
                 // Drawn anew between the choice of all of it and the first letter: then the old text is still there, beside the new.
-                if let (true, Some((e, old))) = (all && !s.is_empty(), &was) { if let Some(e) = self.now(act, e) {
+                if let (true, Some((original, old))) = (all && !s.is_empty(), &was) { if let Some(mut e) = self.now(act, original) {
                     let now = self.p.text(&e);
+                    if interrupted(&now, s, old, e != *original) {
+                        // The line break was part of the text. Set the complete value only if that exact fragment
+                        // is still there. Replaying the keys could submit a form twice or type in another field.
+                        act.miss = Miss::Final;
+                        if self.p.text(&e) != now || !self.p.set_text(&e, s) ||
+                            !self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == *s) {
+                            return Err("the field took only part of the replacement; check it before typing again".into());
+                        }
+                        act.notes.truncate(notes);
+                        // A following Tab must leave this editor, even if the old one had the focus.
+                        let w = self.enter(act)?;
+                        if !self.p.focus(&w, &e) { return Err("the replacement was saved but the new editor did not take the caret".into()); }
+                        self.writing = Some(e.clone());
+                        self.filled = Some((e.clone(), false));
+                        self.wrote = Some((e, Value::from(s.as_str()), now));
+                        return Ok(());
+                    }
                     if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
                 } }
                 if let Some((e, old)) = was {
@@ -1456,24 +1474,34 @@ impl<P: Platform> Engine<P> {
         let app = self.launch(arg(a, "app").unwrap_or(""), None)?;
         // One agent at a time, or the second would take the first one's app for the user's and go back to that.
         let _turn = if flag(a, "foreground") { Some(self.p.turn("front", 20000).ok_or("another agent is using the foreground; try again, or work in the background")?) } else { None };
+        // If the first read fails, the user's window must still be in front.
+        let first = app.pid;
+        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
         let before_front = if flag(a, "foreground") {
             let front = self.p.front();
             let w = self.window(&app)?.0;
             if !self.p.bring_to_front(w.key, false) { return Err(format!("could not bring {} to the front", app.name)); }
             Some((front, w.key))
         } else { None };
-        let first = app.pid;
-        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
         let there = app.clone();
         let mut act = self.begin(app);
         let result = self.run_all(&mut act, &steps, first, &before, a);
         self.exit(&mut act);
-        let Some((Some(front), ours)) = before_front else { return result };
+        // A {focus} step also grants real input, even without a window to restore.
+        let result = match before_front {
+            Some((Some(front), ours)) => self.restore_front(front, ours, &there, result),
+            _ => result,
+        };
+        self.p.release_front();
+        result
+    }
+
+    fn restore_front(&mut self, front: u64, ours: u64, there: &AppInfo, result: Res<Reply>) -> Res<Reply> {
         // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
         // pull the app forward again just after, so look once more.
         // A dialog that is just closing has the front, or nobody has it for a moment, and then the window behind it does.
-        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, &there) };
-        let was_theirs = front == ours || self.p.belongs(front, &there);
+        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, there) };
+        let was_theirs = front == ours || self.p.belongs(front, there);
         let mut back = true;
         for _ in 0..3 {
             if was_theirs || !still_ours(self) { break; }
@@ -1631,6 +1659,13 @@ impl<P: Platform> Engine<P> {
     }
 }
 
+/// Ctrl+A followed by typing. If the editor was replaced at a line break, the next one can hold
+/// just the lines typed up to that point. A final line break left from the old selection can also survive.
+fn interrupted(now: &str, want: &str, old: &str, redrawn: bool) -> bool {
+    if now == old || now == want || want.is_empty() || want.contains('\t') || !now.ends_with('\n') { return false; }
+    redrawn && want.starts_with(now) || old.ends_with('\n') && now.strip_suffix('\n') == Some(want)
+}
+
 /// The field took the text, perhaps in its own way of writing it: 1000 as 1,000, a name completed. Not when what is over is a
 /// piece of the text itself or of what was there before: then it was typed next to it, or twice.
 fn took(now: &str, want: &str, old: &str) -> bool {
@@ -1679,6 +1714,25 @@ fn choices<E>(all: &[&Entry<E>], entries: &[Entry<E>]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_recognisable_interrupted_replacement_can_be_completed() {
+        use super::interrupted;
+        assert!(interrupted("one\n", "one\ntwo", "old", true));
+        assert!(interrupted("δ\n一\n", "δ\n一\n二", "", true));
+        assert!(interrupted("new\n", "new", "old\n", false));
+        for (now, want, old, redrawn) in [
+            ("one\n", "one\ntwo", "old", false),
+            ("one\n", "one\n", "old", true),
+            ("one", "one\ntwo", "old", true),
+            ("one\n", "one\ntwo", "one\n", true),
+            ("one\n", "one\ntwo\tmore", "", true),
+            ("", "one\ntwo", "old", true),
+            ("new\n", "new", "old", true),
+            ("new \n", "new", "old\n", true),
+            ("different\n", "one\ntwo", "", true),
+        ] { assert!(!interrupted(now, want, old, redrawn), "{now:?} {want:?}"); }
+    }
+
     #[test]
     fn a_field_may_write_things_its_own_way_but_not_drop_them() {
         for (now, want) in [("1,000", "1000"), ("24/12/2026", "2026-12-24"), ("New York", "new yo"), ("", ""), ("(555) 123", "555123")] { assert!(super::took(now, want, ""), "{now} {want}"); }
