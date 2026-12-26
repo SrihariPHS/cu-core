@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         v: [new]
-        how: ["edge --seed 158614 --front", "edge --seed 820000 --kind select", "edge --seed 740006 --mood slow", "winforms --seed 149600 --front --mood slow", "winforms --seed 159602 --mood redraw --front", "winforms --seed 21 --mood slow", "winforms --seed 940000 --mood slow --front"]
+        how: ["edge --seed 158614 --front", "edge --seed 820000 --kind select", "edge --seed 740006 --mood slow", "winforms --seed 149600 --front --mood slow", "winforms --seed 159602 --mood redraw --front", "winforms --seed 21 --mood slow", "winforms --seed 940000 --mood slow --front", "winforms --seed 160616 --mood slow --front"]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
