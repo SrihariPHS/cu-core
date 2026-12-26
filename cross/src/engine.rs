@@ -300,7 +300,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.p.own_front(); self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -1410,24 +1410,34 @@ impl<P: Platform> Engine<P> {
         let app = self.launch(arg(a, "app").unwrap_or(""), None)?;
         // One agent at a time, or the second would take the first one's app for the user's and go back to that.
         let _turn = if flag(a, "foreground") { Some(self.p.turn("front", 20000).ok_or("another agent is using the foreground; try again, or work in the background")?) } else { None };
+        // If the first read fails, the user's window must still be in front.
+        let first = app.pid;
+        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
         let before_front = if flag(a, "foreground") {
             let front = self.p.front();
             let w = self.window(&app)?.0;
             if !self.p.bring_to_front(w.key, false) { return Err(format!("could not bring {} to the front", app.name)); }
             Some((front, w.key))
         } else { None };
-        let first = app.pid;
-        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
         let there = app.clone();
         let mut act = self.begin(app);
         let result = self.run_all(&mut act, &steps, first, &before, a);
         self.exit(&mut act);
-        let Some((Some(front), ours)) = before_front else { return result };
+        // A {focus} step also grants real input, even without a window to restore.
+        let result = match before_front {
+            Some((Some(front), ours)) => self.restore_front(front, ours, &there, result),
+            _ => result,
+        };
+        self.p.release_front();
+        result
+    }
+
+    fn restore_front(&mut self, front: u64, ours: u64, there: &AppInfo, result: Res<Reply>) -> Res<Reply> {
         // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
         // pull the app forward again just after, so look once more.
         // A dialog that is just closing has the front, or nobody has it for a moment, and then the window behind it does.
-        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, &there) };
-        let was_theirs = front == ours || self.p.belongs(front, &there);
+        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, there) };
+        let was_theirs = front == ours || self.p.belongs(front, there);
         let mut back = true;
         for _ in 0..3 {
             if was_theirs || !still_ours(self) { break; }
