@@ -770,18 +770,37 @@ impl Windows {
         (now != ours && !now.is_invalid() && thread(now).1 == thread(ours).1 && !unsafe { IsWindowVisible(now) }.as_bool()).then_some(ours)
     }
 
-    fn real_mouse(&self, at: Point, what: Mouse) -> Res<()> {
+    /// `aim`: what is meant, if it is a thing and not a place.
+    fn real_mouse(&mut self, top: HWND, mut at: Point, what: Mouse, aim: Option<&El>) -> Res<()> {
         unsafe {
             let mut was = POINT::default();
             let _ = GetCursorPos(&mut was);
             let go = |p: Point| { let _ = SetCursorPos(p.x.round() as i32, p.y.round() as i32); };
-            let input = |flags, data: i32| { SendInput(&[INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() } } }], std::mem::size_of::<INPUT>() as i32); };
+            let one = |flags, data: i32| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, mouseData: data as u32, ..Default::default() } } };
+            let input = |flags, data: i32| { SendInput(&[one(flags, data)], std::mem::size_of::<INPUT>() as i32); };
             let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
             go(at);
             pause(8);
+            // The page can have moved in that time.
+            if let (Mouse::Click { .. }, Some(e)) = (&what, aim) {
+                for i in 0.. {
+                    let now = self.rect(e).map(|r| r.center());
+                    if now.is_some_and(|n| (n.x - at.x).abs() < 1.0 && (n.y - at.y).abs() < 1.0) { break; }
+                    let why = match now { None => Some("the app has just put something else there; nothing was pressed".into()), Some(_) if i == 5 => Some("it does not stay in one place; nothing was pressed".into()), Some(p) => covered(top, p).map(|who| format!("{who} covers that place; nothing was pressed")) };
+                    if let Some(why) = why { let _ = SetCursorPos(was.x, was.y); return Err(why); }
+                    at = now.unwrap_or(at);
+                    go(at);
+                    pause(8);
+                }
+            }
             match what {
                 Mouse::Move => { pause(60); return Ok(()); }
-                Mouse::Click { right, count } => for _ in 0..count { if right { input(MOUSEEVENTF_RIGHTDOWN, 0); input(MOUSEEVENTF_RIGHTUP, 0); } else { input(MOUSEEVENTF_LEFTDOWN, 0); input(MOUSEEVENTF_LEFTUP, 0); } },
+                Mouse::Click { right, count } => {
+                    let (down, up) = if right { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
+                    // All at once, so that nothing comes between the clicks.
+                    let all: Vec<INPUT> = (0..count).flat_map(|_| [one(down, 0), one(up, 0)]).collect();
+                    SendInput(&all, std::mem::size_of::<INPUT>() as i32);
+                }
                 Mouse::Scroll { dx, dy } => { if dy != 0 { input(MOUSEEVENTF_WHEEL, 120 * dy); } if dx != 0 { input(MOUSEEVENTF_HWHEEL, -120 * dx); } }
                 Mouse::Drag { to } => {
                     input(MOUSEEVENTF_LEFTDOWN, 0);
@@ -1829,7 +1848,7 @@ impl Platform for Windows {
             // The real mouse touches whatever lies on top there.
             let ends = if let Mouse::Drag { to } = &what { vec![at, *to] } else { vec![at] };
             for p in ends { if let Some(who) = covered(top, p) { return Err(format!("{who} covers that place; nothing was pressed")); } }
-            return with_real_keys(mods, || self.real_mouse(at, what));
+            return with_real_keys(mods, || self.real_mouse(top, at, what, aim.as_ref()));
         }
         // An open menu takes the mouse only where it is, and a click beside the window would reach nobody.
         let inside = |at: Point, h: HWND| { let r = frame(h); at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h };
