@@ -20,6 +20,7 @@ jobs:
       - run: $CU --space -- /usr/bin/python3 tests/tree.py
       - run: $CU --space -- /usr/bin/python3 tests/agents.py
       - run: $CU --space -- /usr/bin/python3 tests/devices.py
+      - run: $CU --space -- /usr/bin/python3 tests/menu.py
       # Made-up pages in two browsers and a made-up GTK app, behind the user's window and in front of it (tests/fuzz/README.md).
       - run: |
           while read -r app seed front; do
