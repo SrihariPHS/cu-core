@@ -5,7 +5,9 @@
 
 Documents are tested in a private copy of TextEdit, never next to real ones.
 """
-import glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
+import glob, json, os, re, socket, subprocess, sys, tempfile, time
+
+from finder import remove_test_folder
 
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock"))
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw"); n = 0; failed = 0
@@ -149,5 +151,5 @@ for view, key in (("list", "cmd+2"), ("icon", "cmd+1"), ("column", "cmd+3"), ("l
         if act("Finder", {"window": os.path.basename(NAMES)}, {"click": "close window"}, {"wait_gone": os.path.basename(NAMES)})[1]: break
 check(front() == "Calculator", "Calculator stayed in front")
 check(not [w for w in tool("state", app="Finder", all=True)[0].splitlines() if w.startswith("# window") and re.search(r'"(list|icon|column) \d+"', w)], "no Finder window of these tests is left open")
-tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
+tool("quit", app="Calculator"); subprocess.run(["pkill", "-f", "CuTextEdit.app"]); remove_test_folder(DIR)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)
