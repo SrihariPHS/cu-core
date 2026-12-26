@@ -17,7 +17,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
-        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, }
+        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, }
 }
 
 #[derive(Clone, Debug)]
@@ -254,21 +254,30 @@ impl X {
         let left: Vec<Pair> = self.devices().iter().filter(|d| d.type_ == xinput::DeviceType::MASTER_POINTER).filter_map(|d| {
             let name = String::from_utf8_lossy(&d.name).into_owned();
             let pid = name.strip_prefix("cu ")?.split(' ').next()?.parse().ok()?;
-            gone(pid).then_some((d.deviceid, name))
+            if !gone(pid) { return None; }
+            // A name alone, even with the pid of a dead agent, does not make a pointer ours.
+            let mark = self.c.xinput_xi_get_property(d.deviceid, false, self.atoms._CU_CORE_POINTER, AtomEnum::STRING.into(), 0, 32).ok()?.reply().ok()?;
+            (mark.bytes_after == 0 && matches!(mark.items, xinput::XIGetPropertyItems::Data8(v) if v == d.name)).then_some((d.deviceid, name))
         }).filter(|d| !self.old.contains(d)).collect();
         if !left.is_empty() { self.manager_uses(self.user_pointer); self.old.extend(left); }
     }
 
     fn make(&self, kind: &str) -> Option<Device> {
         outlive();
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-        let name = format!("cu {} {kind}{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        // Device numbers and pids both get reused. Keep this name unique until the guard has finished.
+        let mut tag = [0; 16];
+        std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut tag).ok()?;
+        let name = format!("cu {} {kind}{:032x}", std::process::id(), u128::from_ne_bytes(tag));
         let add = HierarchyChange { len: 2 + name.len().div_ceil(4) as u16, data: HierarchyChangeData::AddMaster(HierarchyChangeDataAddMaster { send_core: true, enable: true, name: name.as_bytes().to_vec() }) };
         let made = self.c.xinput_xi_change_hierarchy(&[add]).map(|r| r.check().is_ok()).unwrap_or(false);
         let find = |infos: &[xinput::XIDeviceInfo], suffix: &str| infos.iter().find(|d| d.name == format!("{name} {suffix}").into_bytes()).map(|d| d.deviceid);
         let infos = self.devices();
         let (pointer, keyboard) = (find(&infos, "pointer").filter(|_| made)?, find(&infos, "keyboard")?);
-        Some(Device { pointer, keyboard, keys: find(&infos, "XTEST keyboard").unwrap_or(keyboard), own: true, name: format!("{name} pointer") })
+        let full = format!("{name} pointer");
+        // Only an orphan collector needs the property. If the server refuses it, the creating agent can still retire its own pair.
+        let mark = xinput::XIChangePropertyAux::Data8(full.as_bytes().to_vec());
+        let _ = self.c.xinput_xi_change_property(pointer, PropMode::REPLACE, self.atoms._CU_CORE_POINTER, AtomEnum::STRING.into(), full.len() as u32, &mark).map(|r| r.check());
+        Some(Device { pointer, keyboard, keys: find(&infos, "XTEST keyboard").unwrap_or(keyboard), own: true, name: full })
     }
 
     // A window manager gives "the" keyboard to a new window when its app insists, and to another one when a window closes. Which
