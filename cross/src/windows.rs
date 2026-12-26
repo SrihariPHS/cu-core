@@ -607,9 +607,13 @@ impl Windows {
         shut();
         trace("shut");
         if done || !self.keyboard(window_of(w.key), el) { return Ok(done); }
+        let first = reads();
         // One by one, as with the arrow keys. All at once: the page may put another box there after the first, which gets the rest.
         if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
-        Ok(self.wait(window_of(w.key), 600, &took))
+        if self.wait(window_of(w.key), 600, &took) { return Ok(true); }
+        // It listens to the keys, so it is one of the browser's own, and there a press on an option goes astray.
+        if &*el.framework() == "Chrome" && reads() != first { return Err(format!("it did not take \"{}\": it reads \"{}\"", all[at].1, reads())); }
+        Ok(false)
     }
 
     fn element(&self, h: HWND) -> Option<El> { unsafe { self.uia.ElementFromHandle(h).ok().map(El::of) } }
@@ -1447,15 +1451,15 @@ impl Platform for Windows {
                 let last = self.pressed.replace(Some(el.clone()));
                 if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                     aside = self.step_aside(el, last.as_ref());
-                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let kind = x_kind(el); let n = self.alike(&page, &name, kind)?; Some((page, name, kind, n)) }); }
+                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let kind = x_kind(el); let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
                     if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
                     if !(if aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
                 }
             }
-            // It is only pressed again if it was certainly put in place anew: as many are called the same as before. If one is missing, that
-            // one can be what was pressed, and another has taken its place.
+            // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
+            // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
             const DOUBT: &str = "the page has drawn itself anew while this was pressed, and it cannot be told if the press counted: look before you press it again";
-            let sent = |x: &Self| if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { Ok(true) } else if alike.as_ref().is_some_and(|(page, name, kind, n)| x.alike(page, name, *kind) == Some(*n)) { Err(REPLACED.to_string()) } else { Err(DOUBT.to_string()) };
+            let sent = |x: &Self| if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { Ok(true) } else if alike.as_ref().is_some_and(|(page, name, kind, n, says)| x.alike(page, name, *kind) == Some(*n) && says.is_some() && page_says(page) == *says) { Err(REPLACED.to_string()) } else { Err(DOUBT.to_string()) };
             // The list of a drop-down closes at once if the page does not have the keyboard.
             if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
             if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
@@ -1951,6 +1955,7 @@ impl Platform for Windows {
         if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
         ok
     }
+    fn own_front(&mut self) { self.front = None; }
     fn users(&mut self, key: u64, own: u64) -> bool {
         let (user, own) = (window_of(key), window_of(own));
         let there = unsafe { IsWindow(Some(own)).as_bool() && IsWindowVisible(own).as_bool() && GetForegroundWindow() == user };
@@ -2152,6 +2157,8 @@ fn on_page(el: &El) -> bool { matches!(&*el.framework(), "Chrome" | "Gecko") }
 fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x.CurrentControlType() }.ok()).unwrap_or_default() }
 
 /// What a click on it does, as the element says itself.
+/// All that is written on a page, or the first of it.
+fn page_says(page: &IUIAutomationElement) -> Option<String> { El::of(page.clone()).pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, 20000)) }
 fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
 
 /// Every app in the Start menu: its name, and what starts it.
