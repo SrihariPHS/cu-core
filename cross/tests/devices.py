@@ -19,7 +19,7 @@ time.sleep(2.5); place("TheUser", 1100); place("Alpha", 0); place("Bravo", 0); s
 def type_away():
     global typed
     while typing: sh("xdotool", "key", "u"); typed += 1; time.sleep(0.05)
-t = threading.Thread(target=type_away); t.start()
+t = threading.Thread(target=type_away, daemon=True); t.start()
 steps = lambda i: ({"click": "Search items"}, {"key": "ctrl+a"}, {"type": f"x {i}"})
 
 a = Agent(); o = a.act("Alpha", *steps(0)); check(not o[1] and until(lambda: ours() == 0, 2), "an agent that rests has no pointer and keyboard", (o[0], sh("xinput", "list")))
