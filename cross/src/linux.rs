@@ -51,6 +51,8 @@ struct App { bus: Rc<str>, name: String, pid: u32, toolkit: String, version: Str
 struct Raw { el: El, role: u32, name: String, states: States, faces: Vec<String>, children: Vec<El> }
 
 pub struct Linux { bus: Bus, x: Option<X>, apps: HashMap<Rc<str>, Rc<App>>, focus: HashMap<u32, El>, turn: Option<std::fs::File>, watching: bool, guard: Guard,
+    /// The guard may take our pointer away.
+    given: bool,
     /// Ctrl+A was the last input. X lets only one app at a time keep text highlighted, so another agent's app may have
     /// cleared it by the time we type over it.
     /// The window where ctrl+a was the last thing done: its app may not say yet that everything is selected.
@@ -67,7 +69,8 @@ fn env_address() -> Res<String> {
     if std::path::Path::new(&p).exists() { Ok(format!("unix:path={p}")) } else { Err("no D-Bus session here: run inside the desktop session, or use --space for a private one".into()) }
 }
 
-impl Drop for Linux { fn drop(&mut self) { self.leave(); } }
+impl Linux { fn take_back(&mut self) { if std::mem::take(&mut self.given) && !self.guard.take_back() { if let Some(x) = self.x.as_mut() { x.forget(); } } } }
+impl Drop for Linux { fn drop(&mut self) { if self.turn.is_some() { self.leave(); } } }
 
 impl Linux {
     pub fn new() -> Res<Self> {
@@ -81,7 +84,7 @@ impl Linux {
         let events = ["object:children-changed", "object:state-changed", "object:text-changed", "object:property-change", "window:"];
         let calls: Vec<Call> = events.iter().map(|e| Call { to: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/registry".into(), interface: "org.a11y.atspi.Registry", member: "RegisterEvent", args: vec![Arg::S(e.to_string())] }).collect();
         bus.batch(&calls, 1000);
-        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), all_selected: None, adopted: vec![], warm: vec![], work: Work::default() })
+        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), given: false, all_selected: None, adopted: vec![], warm: vec![], work: Work::default() })
     }
 
     fn x(&mut self) -> Res<&mut X> { self.x.as_mut().ok_or_else(|| "keys, mouse and pictures need X11 or XWayland; here use click, set and menu on ids".into()) }
@@ -455,12 +458,13 @@ impl Platform for Linux {
 
     fn expand(&mut self, e: &El, open: bool) -> bool {
         // Firefox offers to, says that it did, and does nothing. On a page a press does it.
-        if self.browser(e) { return !open && self.real_select(e) && self.fold(e); }
+        if self.browser(e) { if open || !self.real_select(e) { return false; } self.fold(e); return true; }
         // In a table the cell knows how, not the row.
         let e = El { grid: None, ..e.clone() };
         let names = self.actions(&e);
         let Some(i) = ["expand or contract", "expand", "toggle", "activate"].iter().find_map(|w| names.iter().position(|n| n == w)) else { return false };
-        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes())
+        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)]));
+        true
     }
 
     fn focus(&mut self, w: &Window<El>, e: &El) -> bool {
@@ -836,6 +840,7 @@ impl Platform for Linux {
     /// Works between separate agent processes.
     fn enter(&mut self, app: &AppInfo, ms: u64) -> bool {
         let Some(turn) = lock(&app.pid.to_string(), ms) else { return false };
+        self.take_back();
         self.turn = Some(turn);
         self.watch(true);
         self.guard.arm(app.pid, Duration::from_secs(30));
@@ -843,7 +848,10 @@ impl Platform for Linux {
         true
     }
     fn leave(&mut self) {
-        if let Some(x) = self.x.as_mut() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
+        if let Some(x) = self.x.as_mut() {
+            for w in self.adopted.drain(..) { x.adopt(w, false); }
+            if !self.given { let spare = x.spare(); self.given = spare.is_some(); self.guard.give(spare, x.old()); }
+        }
         self.turn = None; self.guard.ease(); self.watch(false); }
 }
 

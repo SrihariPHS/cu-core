@@ -167,12 +167,12 @@ Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for a
 app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).
 `cu --space` avoids both: the agent then has a screen of its own. Stage Manager on the Mac keeps only a thumbnail of
 windows it has parked, so those can be read and used but not photographed; their Save panel takes its Save button only in front, so the app comes up for a
-moment there; and a Chrome page that was hidden before cu-core first read
-it stays unseen until its window has been shown once (`{"focus":true}`).
+moment there. A Chrome page that was hidden before cu-core first read it is woken up without showing it if Stage Manager has all
+of Chrome's windows parked; if other windows only cover it, it says so and needs to be shown once (`{"focus":true}`).
 
 A browser gives all windows of one profile a single keyboard focus. On Windows, while the user works in another window of the same
 browser, an agent can press buttons, `set` and `type` into fields of one line, and is told so when it asks for more (keys, real clicks, drop-downs).
-On Linux Chromium does not hear the user at all while an agent works. Give the agent a profile of its own there (on Linux also `cu --space`).
+On Linux Chromium does not hear the user during an agent's act, and does again right after it. Give the agent a profile of its own there (on Linux also `cu --space`).
 
 ## Develop
 
