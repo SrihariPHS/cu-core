@@ -489,8 +489,12 @@ impl X {
         let Some(d) = self.device.as_ref().filter(|d| d.own) else { return };
         self.adopted.retain(|a| *a != w);
         if on { self.adopted.push(w); }
-        let _ = self.c.xinput_xi_set_client_pointer(w, if on { d.pointer } else { self.user_pointer }).map(|r| r.check());
+        self.lend(w, on.then_some(d.pointer));
     }
+    /// The app of this window uses this pointer and its keyboard for what is not about any one of them, or the user's again.
+    pub fn lend(&self, w: u32, pointer: Option<u16>) { let _ = self.c.xinput_xi_set_client_pointer(w, pointer.unwrap_or(self.user_pointer)).map(|r| r.check()); }
+    /// They stay with our pointer, which is about to go.
+    pub fn hand_over(&mut self) -> Vec<u32> { std::mem::take(&mut self.adopted) }
 
     /// Chromium listens to one keyboard only, the one made last. When another agent has made its own since, ours is made anew.
     pub fn be_heard(&mut self) {

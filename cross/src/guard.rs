@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, owner: u32, look: Option<Instant>, old: Vec<Pair> }
+struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, owner: u32, look: Option<Instant>, old: Vec<Pair>, lent: Vec<u32> }
 impl State {
     fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) }
 
@@ -18,10 +18,15 @@ impl State {
             if self.look.is_some_and(|t| Instant::now() < t) { return false; }
             if x.windows().iter().any(|w| w.popup && w.pid == self.owner) {
                 self.look = Some(Instant::now() + Duration::from_millis(100));
+                // It stays like this for as long as the user pleases, and what they do there is theirs.
+                for w in self.lent.drain(..) { x.lend(w, None); }
                 return false;
             }
         }
-        x.part(&mut self.free)
+        let done = x.part(&mut self.free);
+        // With the pointer gone the server has given them back by itself.
+        if done { self.lent.clear(); }
+        done
     }
 }
 
@@ -60,10 +65,11 @@ impl Guard {
         self.arm(0, Duration::from_secs(6));
         self.shared.0.lock().unwrap().others = Some(Instant::now() + Duration::from_millis(400));
     }
-    /// The act is over and this pointer of ours not needed: it can go, unless the next act comes first and takes it back.
-    pub fn give(&self, pair: Option<Pair>, old: &mut Vec<Pair>) { let mut s = self.shared.0.lock().unwrap(); s.free = pair; s.owner = s.pid; s.look = None; s.old.append(old); self.shared.1.notify_one(); }
-    /// False if it is gone.
-    pub fn take_back(&self) -> bool { self.shared.0.lock().unwrap().free.take().is_some() }
+    /// The act is over and this pointer of ours not needed: it can go, unless the next act comes first and takes it back. The windows `lent`
+    /// stay with it until then: an app that hangs may have been told to take the focus, and does so with the keyboard it has when it reads that.
+    pub fn give(&self, pair: Option<Pair>, old: &mut Vec<Pair>, lent: Vec<u32>) { let mut s = self.shared.0.lock().unwrap(); s.free = pair; s.owner = s.pid; s.look = None; s.old.append(old); s.lent.extend(lent); self.shared.1.notify_one(); }
+    /// The windows that are still with it, if it is still there.
+    pub fn take_back(&self) -> Option<Vec<u32>> { let mut s = self.shared.0.lock().unwrap(); s.free.take().map(|_| std::mem::take(&mut s.lent)) }
     /// The agent was asked to change the front window itself.
     pub fn stand_down(&self) {
         let mut s = self.shared.0.lock().unwrap();
