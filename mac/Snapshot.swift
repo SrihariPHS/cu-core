@@ -413,9 +413,11 @@ struct ReadOptions {
 /// Chromium says nothing more about a page that is out of sight (covered, or parked by Stage Manager) until something is asked of it. To
 /// scroll to what is in view already changes nothing, and it tells everything within 30 ms. `e`: what is worked on, else the page seen last.
 private nonisolated(unsafe) var pageSeen: [pid_t: AXUIElement] = [:]
+private nonisolated(unsafe) var nudgedAt: [pid_t: CFTimeInterval] = [:]
 func nudge(_ pid: pid_t, _ e: AXUIElement? = nil) {
     guard isChromium(pid), !isFront(pid), let e = e ?? sharedLock.withLock({ pageSeen[pid] }) else { return }
     _ = AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
+    sharedLock.withLock { nudgedAt[pid] = CACurrentMediaTime() }
 }
 /// Is its window parked, or all of it under another one?
 func outOfSight(_ pid: pid_t) -> Bool {
@@ -464,7 +466,11 @@ private func mayHavePage(_ snap: Snapshot) -> Bool {
 }
 
 private func pageSnapshot(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
-    if isChromium(pid), outOfSight(pid) { nudge(pid); nap(0.03) }
+    if isChromium(pid), outOfSight(pid) {
+        let asked = sharedLock.withLock { nudgedAt[pid] ?? 0 }
+        if CACurrentMediaTime() - asked > 0.08 { nudge(pid) }
+        nap(sharedLock.withLock { nudgedAt[pid] ?? 0 } + 0.03 - CACurrentMediaTime())
+    }
     var snap = readOnce(pid, options)
     // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
     if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { nap(0.05); snap = readOnce(pid, options) } }

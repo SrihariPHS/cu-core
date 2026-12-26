@@ -51,6 +51,7 @@ final class Act {
     private var offered = Set<String>()  // what was on screen when it was filled, by kind and name, and by id
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
     private var justLeft = false  // a box on a page, on the way to what is pressed now
+    private var pressedBox: AXUIElement?  // and that was a text box
     private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
@@ -865,7 +866,9 @@ final class Act {
         guard let pressed = pressedOnPage else { return }
         pressedOnPage = nil
         guard CACurrentMediaTime() - pressed < 0.5 else { return }
-        _ = settledFor(again ? 1 : 0.1) { lastChange(pid) > pressed }
+        // A click into a box is answered once the caret is there: many a page has nothing more to say to it.
+        let box = pressedBox; pressedBox = nil
+        _ = settledFor(again ? 1 : 0.1) { lastChange(pid) > pressed || !again && box.map(hasCaret) ?? false }
         waitQuiet(pid, atMost: 0.15)
         stale = true
     }
@@ -956,7 +959,7 @@ final class Act {
             }
             var t = try resolve(ref), onPage = false
             if case .element(let e) = t { onPage = isWeb(e) }
-            defer { if onPage { pressedOnPage = CACurrentMediaTime() } }
+            defer { if onPage { pressedOnPage = CACurrentMediaTime(); if onText, case .element(let e) = t { pressedBox = e } else { pressedBox = nil } } }
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             for i in 0..<times {
                 if i > 0 {
@@ -1148,14 +1151,16 @@ final class Act {
         guard hasCaret(box) else { return }
         if isWeb(box) {
             // Chromium says yes to this for a box with a number and does nothing: the page itself takes the caret from any.
-            guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
-            if !settledFor(0.1, { !hasCaret(box) }), let page = webArea(of: box) { _ = setAttr(page, kAXFocusedAttribute, kCFBooleanTrue) }
+            // To wait for the first in vain took longer than all the rest, so the page is asked first.
+            if let page = webArea(of: box), setAttr(page, kAXFocusedAttribute, kCFBooleanTrue), settledFor(0.1, { !hasCaret(box) }) {} else {
+                guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
+            }
         }
         else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.7) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
         _ = settledFor(0.3) { !hasCaret(box) }
         // SwiftUI looks once a frame where the caret is. If it is back by then, it was never gone.
-        if !isWeb(box) { nap(0.04); waitQuiet(pid, atMost: 0.2) }
+        if !isWeb(box) { nap(0.025); waitQuiet(pid, atMost: 0.2) }
         stale = true
         let now = successor(box)
         guard attached(now), setAttr(now, kAXFocusedAttribute, kCFBooleanTrue), !isWeb(now) else { return }
@@ -1213,9 +1218,9 @@ final class Act {
     }
 
     private func holdsFocus(_ e: AXUIElement) -> Bool {
-        for _ in 0..<8 {
+        for _ in 0..<20 {
             if attrBool(e, kAXFocusedAttribute) || same(focusedElement(pid), e) { return true }
-            nap(0.01)
+            nap(0.004)
         }
         return false
     }
@@ -1816,7 +1821,9 @@ final class Act {
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .unopened) }
         var now = e
         let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
-        _ = settledFor(0.5) { menu() == nil && shows() }
+        // A page's list goes on being there after it has closed, and says that it is closed.
+        let shut = { self.isWeb(now) && attr(now, kAXExpandedAttribute) != nil ? !attrBool(now, kAXExpandedAttribute) : menu() == nil }
+        _ = settledFor(0.5) { shows() && shut() }
         // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
         if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"", .effect) }
     }
@@ -2324,6 +2331,7 @@ final class Act {
 
 /// Returns once the app has been quiet for 25 ms (or right away-ish if it sends no notifications).
 func waitQuiet(_ pid: pid_t, atMost limit: Double) {
+    if isChromium(pid), !isFront(pid) { nudge(pid) }  // so that it tells now what the next look is for
     guard watch(pid) else { nap(0.05); return }
     let start = CACurrentMediaTime()
     while CACurrentMediaTime() - start < limit {

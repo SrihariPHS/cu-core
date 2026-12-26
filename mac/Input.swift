@@ -211,6 +211,8 @@ private func arrived(_ string: String, in field: AXUIElement, after before: Stri
         if now != last { last = now; since = CACurrentMediaTime() }
         if CACurrentMediaTime() - nudged > 0.04 { nudged = CACurrentMediaTime(); nudge(pid, field) }
         if now != before, (now as NSString).length >= want { return }
+        // What was chosen, and is gone now, is not always told: all of the new text is there, and was not before.
+        if now != before, !string.isEmpty, now.contains(string), !before.contains(string) { return }
         if CACurrentMediaTime() - since > (now == before ? 0.6 : 1) { return }
         nap(0.01)
     }
