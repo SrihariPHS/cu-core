@@ -967,7 +967,11 @@ final class Act {
                 if !right, count == 1, mods.isEmpty, let option = option(ref, of: menu.options), attached(menu.of), openMenu(of: menu.of) == nil { calm(); return try choose(menu.of, option) }
             }
             var t = try resolve(ref), onPage = false
-            if case .element(let e) = t { onPage = isWeb(e) }
+            if case .element(let e) = t {
+                onPage = isWeb(e)
+                // A list that was slow to open: its options are there all the same, and one pressed just like that shows without the page being told.
+                if !right, count == 1, times == 1, mods.isEmpty, onPage, isChromium(pid), roleOf(e) == "MenuItem", let list = dropDown(around: e) { calm(); try ask([nameOf(e)]); return try pick(nameOf(e), from: list) }
+            }
             defer { if onPage { pressedOnPage = CACurrentMediaTime(); if onText, case .element(let e) = t { pressedBox = e } else { pressedBox = nil } } }
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             for i in 0..<times {
@@ -1888,6 +1892,13 @@ final class Act {
         return options.first { !$0.isEmpty && $0.lowercased() == name.lowercased() }
     }
 
+    /// The drop-down of a page that this is an option of.
+    private func dropDown(around option: AXUIElement) -> AXUIElement? {
+        var node = attrElement(option, kAXParentAttribute)
+        for _ in 0..<4 { guard let n = node else { return nil }; if roleOf(n) == "PopUpButton" { return n }; node = attrElement(n, kAXParentAttribute) }
+        return nil
+    }
+
     /// Click an option of a list that a step before opened. The browser closes the list when the act that opened it ends, and
     /// can be told to press an option without doing so: look, and open it again if need be.
     private func pick(_ option: String, from e: AXUIElement) throws {
@@ -1997,9 +2008,10 @@ final class Act {
     private func told(_ e: AXUIElement, _ old: String?, _ seconds: Double, _ ok: () -> Bool) -> Bool {
         guard isWeb(e), isChromium(pid) else { return settledFor(seconds, ok) }
         let stop = CACurrentMediaTime() + max(seconds, 2.5)
+        var gone = false  // drawn anew: this one says nothing any more
         while true {
             nudge(pid, e)
-            if settledFor(0.25, ok) { return true }
+            if settledFor(0.25, { if ok() { return true }; gone = attr(e, kAXRoleAttribute) == nil; return gone }) { return !gone }
             if CACurrentMediaTime() > stop - (textNow(e) == old ? 0 : max(0, 2.5 - max(seconds, 1.3))) { return false }
             nudge(pid, e)
         }
@@ -2173,8 +2185,8 @@ final class Act {
             // Replacing the selection keeps the surrounding formatting; typing is the fallback.
             let before = attrString(e, kAXValueAttribute)
             if isWeb(e), !isChromium(pid), swap(r, for: with, in: e), settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) || with == find { continue }
-            // A page can say that it took it and leave everything as it was.
-            if insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
+            // A page can say that it took it and leave everything as it was: in Chromium every one does, so there it is typed at once.
+            if !(isWeb(e) && isChromium(pid)), insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }
             if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
         }
