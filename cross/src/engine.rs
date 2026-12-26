@@ -31,6 +31,8 @@ enum Miss { Final, Unfound, Undone }
 /// The app put another thing where the one to be pressed was, and it is certain that nothing was pressed. This is no failed attempt: an app
 /// can do so any number of times in a row, so what limits it is time and not a number of tries.
 fn replaced(why: &str) -> bool { why.contains("has just put") }
+/// It may have been pressed: never again without a look.
+fn doubtful(why: &str) -> bool { why.contains("cannot be told if the press counted") }
 fn out_of_time(act: &Act, begun: Instant) -> bool { begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() }
 /// How the pixels of the last picture map to the screen: its window, its size and the screen's pixels in one of its own.
 #[derive(Clone, Copy)]
@@ -310,7 +312,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.p.own_front(); self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -418,6 +420,18 @@ impl<P: Platform> Engine<P> {
         Some(e)
     }
 
+    /// What was read while the app drew its page anew had no name yet and got an id of its own. So it is known by its kind and name, if there
+    /// is one such thing, and if this is still the page the step began on: the next page of a form can ask for a name as well.
+    fn called_the_same(&self, act: &Act, id: &str, screen: &Screen<P::El>) -> Option<P::El> {
+        let known = &self.apps.get(&act.app.pid)?.ids.known;
+        let e = known.get(id).filter(|e| !e.label.is_empty())?;
+        let alike = |a: &Entry<P::El>, b: &Entry<P::El>| a.role == b.role && a.label == b.label;
+        let was: Vec<_> = act.start.iter().filter_map(|id| known.get(id)).filter(|x| !x.label.is_empty()).collect();
+        if was.iter().filter(|x| screen.entries.iter().any(|y| alike(x, y))).count() * 5 < was.len() * 4 { return None; }
+        let mut same = screen.entries.iter().filter(|x| alike(x, e));
+        match (same.next().and_then(|x| x.target.clone()), same.next()) { (Some(Target::El(t)), None) => Some(t), _ => None }
+    }
+
     /// The element itself, or what took its place if the app has made that part of its screen anew. None if it is gone.
     fn now(&mut self, act: &mut Act, e: &P::El) -> Option<P::El> {
         if self.p.alive(e) { return Some(e.clone()); }
@@ -425,7 +439,7 @@ impl<P: Platform> Engine<P> {
         let stale = act.stale;
         let screen = self.reread(act, None).ok()?;
         act.stale = stale;
-        Ids::on(&id, &screen)
+        Ids::on(&id, &screen).or_else(|| self.called_the_same(act, &id, &screen))
     }
 
     /// Wait until this is true of an element, or of what takes its place meanwhile.
@@ -675,7 +689,7 @@ impl<P: Platform> Engine<P> {
                     if entry.role == "Row" && self.p.select(e) { return Ok(()); }
                 }
                 // An error says that it was not pressed.
-                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") || x.contains("cannot be told") { Miss::Final } else { Miss::Undone })?;
+                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") || doubtful(x) { Miss::Final } else { Miss::Undone })?;
                 if pressed || self.p.select(e) { return Ok(()); }
             }
         }
@@ -720,7 +734,7 @@ impl<P: Platform> Engine<P> {
             let said = act.notes.len();
             (act.miss, act.again) = (Miss::Final, turn > 0);
             let Err(why) = self.run(act, step) else { return Ok(()) };
-            if waits || act.miss == Miss::Final || turn >= 2 && !replaced(&why) || out_of_time(act, begun) { return Err(why); }
+            if waits || act.miss == Miss::Final || doubtful(&why) || turn >= 2 && !replaced(&why) || out_of_time(act, begun) { return Err(why); }
             // An option of a drop-down that the step before opened, and that says what it offers only while it is open.
             if let (Some((e, names)), Step::Click { on: Ref::Name(n), right: false, count: 1, mods, .. }, Miss::Unfound) = (&list, step, act.miss) {
                 if names.is_empty() && *mods == Mods::default() && self.set(act, &e.clone(), &Value::from(n.as_str())).is_ok() { act.notes.truncate(said); act.stale = true; return Ok(()); }
@@ -736,7 +750,7 @@ impl<P: Platform> Engine<P> {
     }
 
     fn opener(&mut self, act: &Act, e: &P::El, x: &Entry<P::El>) -> Option<Opener<P::El>> {
-        if x.label.trim().is_empty() || x.expanded == Some(true) || x.role == "PopUpButton" ||
+        if x.label.trim().is_empty() || x.expanded == Some(true) || matches!(x.role, "PopUpButton" | "Row") ||
             x.expanded.is_none() && !matches!(x.role, "MenuItem" | "MenuButton") { return None; }
         let screen = self.apps.get(&act.app.pid)?.screen.as_ref()?;
         if screen.windows.len() != 1 { return None; }
@@ -1209,17 +1223,17 @@ impl<P: Platform> Engine<P> {
     fn write(&mut self, act: &mut Act, e: &mut P::El, s: &str) -> Res<()> {
         if self.p.set_text(e, s) && self.becomes(act, e, 300, |x, e| x.p.text(e) == s) {
             // The next key belongs in this field.
-            let (w, begun) = (self.enter(act)?, Instant::now());
+            let (w, begun, mut lost) = (self.enter(act)?, Instant::now(), false);
             loop {
+                if out_of_time(act, begun) { return Err("the app keeps drawing this box anew, and what was written into it was lost".into()); }
                 // The page may have taken note of it at once, and drawn the box anew. Or it knew nothing of it yet when it did, and the new
                 // one says what the old one said before.
                 let Some(now) = self.now(act, e) else { return Ok(()) };
-                let anew = now != *e;
+                lost |= now != *e;
                 *e = now;
-                if anew && self.p.text(e) != s && self.p.alive(e) && !self.p.set_text(e, s) { continue; }
+                if lost && self.p.text(e) != s && !(self.p.set_text(e, s) && self.p.text(e) == s) { sleep(20); continue; }
                 let focused = self.p.focus(&w, e);
                 if self.p.alive(e) { return if focused { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) }; }
-                if out_of_time(act, begun) { return Err("the app keeps drawing this box anew, and what was written into it was lost".into()); }
             }
         }
         // The app ignores set values: select everything and type over it. Once more if the box was made anew under the keys.

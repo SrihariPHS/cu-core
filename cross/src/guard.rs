@@ -113,7 +113,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             let mut s = shared.0.lock().unwrap();
             while !s.armed() && !s.quit {
                 if std::mem::take(&mut s.away) { x.call_manager_back(); }
-                s = if s.part(x) { shared.1.wait(s).unwrap() } else { x.user_acted(); shared.1.wait_timeout(s, Duration::from_millis(5)).unwrap().0 };
+                s = if s.part(x) { shared.1.wait(s).unwrap() } else { x.user_acted(); shared.1.wait_timeout(s, x.nap()).unwrap().0 };
             }
             if s.quit {
                 if s.away { x.call_manager_back(); }
