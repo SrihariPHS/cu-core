@@ -25,6 +25,9 @@ if os.path.exists(crash): print("the app ended with", open(crash, encoding="utf-
 # Extra runs only on the measurement branch. Keep the result of every run.
 result = r.returncode
 if kind == "winforms":
+    for fixture in ("wpf", "web"):
+        print("Regression suite", fixture, flush=True)
+        result |= subprocess.run([sys.executable, os.path.join(here, "winapps.py"), exe, fixture]).returncode
     for engine, seed, port in [("wpf", 170611, 8951), ("edge", 172611, 8952)]:
         for i in range(2):
             print("Replay", engine, seed, i, flush=True)
