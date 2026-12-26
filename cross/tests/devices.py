@@ -78,7 +78,7 @@ def take_focus(w):
     m = Message(type=33, display=display, window=w, message=atom(b"WM_PROTOCOLS"), format=32); m.data[0] = atom(b"WM_TAKE_FOCUS")
     x.XSendEvent(display, ctypes.c_ulong(w), 0, ctypes.c_long(0), ctypes.byref(m)); x.XSync(display, 0)
 for kind, p in apps.items():
-    taken = 0; w = int(sh("xdotool", "search", "--pid", str(p.pid), "--onlyvisible", "--name", ".").split("\n")[-1])
+    taken = 0; w = next(int(l.split()[0], 16) for l in sh("wmctrl", "-lp").splitlines() if l.split()[2] == str(p.pid))
     for i in range(4):
         a = Agent(); a.act(str(p.pid), *steps(i)); p.send_signal(signal.SIGSTOP); take_focus(w); a.close(); time.sleep(0.4)
         p.send_signal(signal.SIGCONT); time.sleep(0.5); taken += "TheUser" not in sh("xdotool", "getwindowfocus", "getwindowname")
