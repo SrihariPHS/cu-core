@@ -534,6 +534,9 @@ impl X {
             data: HierarchyChangeData::RemoveMaster(HierarchyChangeDataRemoveMaster { deviceid: d.deviceid, return_mode: xinput::ChangeMode::FLOAT, return_pointer: 0, return_keyboard: 0 }) }).collect();
         if !gone.is_empty() && !self.c.xinput_xi_change_hierarchy(&gone).is_ok_and(|r| r.check().is_ok()) { return false; }
         drop(grab);
+        // Now and then a manager takes our keyboard going for the user's, and thinks that no window is in front.
+        self.manager_done();
+        if self.words(self.root, self.atoms._NET_ACTIVE_WINDOW).first() == Some(&0) { self.remind_manager(); }
         // Only now: they would fall on whatever is under it.
         let _ = self.c.destroy_window(std::mem::take(&mut self.spot));
         // No more answers are awaited, and nobody reads along from here on.
