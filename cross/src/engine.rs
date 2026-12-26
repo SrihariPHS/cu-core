@@ -56,6 +56,8 @@ struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<S
     /// What was on the screen when the act began, and that until something was written into a box since.
     begun: HashSet<String>, start: HashSet<String>,
     miss: Miss,
+    /// The screen was read since the act began.
+    looked: bool,
     /// This step is being done once more.
     again: bool,
 }
@@ -296,12 +298,12 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
     fn reread(&mut self, act: &mut Act, search: Option<&str>) -> Res<Screen<P::El>> {
-        act.stale = false;
+        (act.stale, act.looked) = (false, true);
         self.follow(act)?;
         self.read(&act.app.clone(), search, false)
     }
@@ -347,7 +349,10 @@ impl<P: Platform> Engine<P> {
         let Some((e, v, old)) = self.wrote.clone() else { return false };
         if self.p.alive(&e) { return false; }
         self.wrote = None;
-        let Some(now) = self.now(act, &e) else { return false };
+        // While the app draws, what takes its place may not be there yet, or not have its name.
+        let (app, mut there) = (act.app.clone(), None);
+        self.until(&app, 400, |s| { there = s.now(act, &e); there.is_some() });
+        let Some(now) = there else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         if self.p.text(&now) != old || same(&old, &said) { return false; }
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
@@ -371,8 +376,9 @@ impl<P: Platform> Engine<P> {
         left
     }
 
-    /// What is there before a box is written into: whatever comes up later may be an answer to that.
-    fn before_writing(&self, act: &mut Act) { if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
+    /// What is there before a box is written into: whatever comes up later may be an answer to that. The last look of the act before can
+    /// be of a screen that was only half drawn, and then the rest of it would be taken for new.
+    fn before_writing(&mut self, act: &mut Act) { if !act.looked { self.p.quiet(&act.app, 60); let _ = self.reread(act, None); } if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
 
     /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows the
     /// new text and nothing has been saved. `back`: the caret goes back into it afterwards, because a Return may be next.
@@ -915,7 +921,8 @@ impl<P: Platform> Engine<P> {
                 let w = self.enter(act)?;
                 if !self.p.focus(&w, &e) && is_text(self.role(act, &e)) { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
                 let now = self.p.text(&e);
-                if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
+                if !self.p.alive(&e) { self.wrote = Some((e.clone(), Value::from(want), whole)); }
+                else if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
                 self.filled = Some((e, true));
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
@@ -1156,15 +1163,18 @@ impl<P: Platform> Engine<P> {
     fn write(&mut self, act: &mut Act, e: &mut P::El, s: &str) -> Res<()> {
         if self.p.set_text(e, s) && self.becomes(act, e, 300, |x, e| x.p.text(e) == s) {
             // The next key belongs in this field.
-            let w = self.enter(act)?;
-            for _ in 0..3 {
-                // The page may have taken note of it at once, and drawn the box anew.
+            let (w, begun) = (self.enter(act)?, Instant::now());
+            loop {
+                // The page may have taken note of it at once, and drawn the box anew. Or it knew nothing of it yet when it did, and the new
+                // one says what the old one said before.
                 let Some(now) = self.now(act, e) else { return Ok(()) };
+                let anew = now != *e;
                 *e = now;
-                if self.p.focus(&w, e) { return Ok(()); }
-                if self.p.alive(e) { return self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()); }
+                if anew && self.p.text(e) != s && self.p.alive(e) && !self.p.set_text(e, s) { continue; }
+                let focused = self.p.focus(&w, e);
+                if self.p.alive(e) { return if focused { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) }; }
+                if out_of_time(act, begun) { return Err("the app keeps drawing this box anew, and what was written into it was lost".into()); }
             }
-            return Ok(());
         }
         // The app ignores set values: select everything and type over it. Once more if the box was made anew under the keys.
         let (mut said, app) = (String::new(), act.app.clone());
