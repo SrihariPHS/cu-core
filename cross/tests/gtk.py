@@ -34,7 +34,7 @@ typing = True; typed = 0
 def type_away():
     global typed
     while typing: sh("xdotool", "key", "x"); typed += 1; time.sleep(0.04)
-t = threading.Thread(target=type_away); t.start()
+t = threading.Thread(target=type_away, daemon=True); t.start()
 
 out, _, _ = a.tool("state", app="CuFixture")
 check('PopUpButton "Size" = "Small"' in out and 'Slider "Volume"' in out and 'TextField "Full name"' in out, "controls carry the names beside them", out)
