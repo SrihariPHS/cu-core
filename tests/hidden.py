@@ -9,7 +9,7 @@ import http.server, json, os, shutil, socket, subprocess, sys, tempfile, threadi
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; N = int(sys.argv[1]) if len(sys.argv) > 1 else 5; failed = 0
 if not os.path.exists(CHROME): print("skipped: no Chrome"); sys.exit()
-PAGE = b"<title>Hidden</title><h1>Hidden page</h1><button onclick=\"fetch('/pressed'+location.pathname);this.textContent='Thank you'\">Press me</button><script>setInterval(()=>fetch('/says'+location.pathname+'?'+document.visibilityState),200)</script>"
+PAGE = b"<title>Hidden</title><h1>Hidden page</h1><button onclick=\"fetch('/pressed'+location.pathname);this.textContent='Thank you'\">Press me</button><script>const tell=()=>fetch('/says'+location.pathname+'?'+document.visibilityState,{keepalive:true});document.addEventListener('visibilitychange',tell);tell();setInterval(tell,200)</script>"
 says, pressed = {}, []
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -39,18 +39,23 @@ try:
     while time.time() < stop and any(says.get(f"/{i}") != "hidden" for i in range(N)): time.sleep(0.1)
     time.sleep(1)
     hidden = [i for i in range(N) if says.get(f"/{i}") == "hidden"]
+    print(f"{len(hidden)} of {N} pages reported hidden, {sum(v == 'visible' for v in says.values())} visible")
+    if any(says.get(f"/{i}") not in ("visible", "hidden") or p.poll() is not None for i, p in enumerate(pages)):
+        sys.exit("FAIL a browser did not start or report its visibility")
     if not hidden: print("skipped: the windows are in view behind Finder"); sys.exit()
     away, watching = [], [True]
     def look():
         while watching[0]: away.append(front()); time.sleep(0.02)
     t = threading.Thread(target=look); t.start()
-    seen = {i: tool("state", app=str(pages[i].pid)) for i in hidden}
-    good = [i for i in hidden if "Press me" in seen[i][0]]; ms = sorted(seen[i][2] for i in hidden)
-    check(len(good) == len(hidden), f"the first look at a hidden page shows it: {len(good)} of {len(hidden)} ({ms[len(ms) // 2]:.0f} ms, at most {ms[-1]:.0f})", next((seen[i][0] for i in hidden if i not in good), ""))
-    done = {i: tool("act", app=str(pages[i].pid), steps=[{"click": "Press me"}, {"wait_for": "Thank you"}]) for i in hidden}
-    ok = [i for i in hidden if not done[i][1] and pressed.count(f"/{i}") == 1]
-    check(len(ok) == len(hidden), f"and its button is pressed once: {len(ok)} of {len(hidden)}", next((done[i][0] for i in hidden if i not in ok), ""))
-    watching[0] = False; t.join()
+    try:
+        seen = {i: tool("state", app=str(pages[i].pid)) for i in hidden}
+        good = [i for i in hidden if "Press me" in seen[i][0]]; ms = sorted(seen[i][2] for i in hidden)
+        check(len(good) == len(hidden), f"the first look at a hidden page shows it: {len(good)} of {len(hidden)} ({ms[len(ms) // 2]:.0f} ms, at most {ms[-1]:.0f})", next((seen[i][0] for i in hidden if i not in good), ""))
+        done = {i: tool("act", app=str(pages[i].pid), steps=[{"click": "Press me"}, {"wait_for": "Thank you"}]) for i in hidden}
+        ok = [i for i in hidden if not done[i][1] and pressed.count(f"/{i}") == 1]
+        check(len(ok) == len(hidden), f"and its button is pressed once: {len(ok)} of {len(hidden)}", next((done[i][0] for i in hidden if i not in ok), ""))
+    finally:
+        watching[0] = False; t.join()
     check(len(set(away)) == 1, f"Finder stayed in front ({len(away)} looks)", set(away))
 finally:
     for p in pages: p.terminate()

@@ -604,7 +604,7 @@ final class Act {
         switch step {
         case .quit: limit = 1
         case .menu, .click: limit = 0.3
-        case .key(let k, _): if k.split(separator: " ").contains(where: { let (flags, key) = parseCombo(String($0)); return flags.contains(.maskCommand) && ["w", "q"].contains(key) }) { limit = 1 }
+        case .key(let k, _): if k.split(separator: " ").contains(where: { let (flags, key) = parseCombo(String($0)); return flags.contains(.maskCommand) && ["w", "q"].contains(key) }) { limit = 1 } else if attrElement(w, kAXCloseButtonAttribute).map({ attrBool($0, kAXEditedAttribute) }) == true { return }
         default: break
         }
         while CACurrentMediaTime() < at + limit, titleBar(w) == looks { Thread.sleep(forTimeInterval: 0.01) }

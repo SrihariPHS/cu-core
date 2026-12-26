@@ -64,6 +64,17 @@ final class KeyFocus {
         record(pid, target, type: 0x02, focus: 0)
         holder = (pid, target, front ? focused : nil)
         Thread.sleep(forTimeInterval: 0.02)
+        // Now and then an app behind the others does not note it (Finder, once in five times), and what follows would go to the window that had
+        // the keys before. It does when it is told by name as well. That moves nothing on the screen.
+        if target != focused, !front, let window {
+            let app = appElement(pid), began = CACurrentMediaTime()
+            func noted() -> Bool { focusedWindowID(pid) == target }
+            var told = 0.0
+            while !noted(), case let gone = CACurrentMediaTime() - began, gone < 0.5 {
+                if gone > 0.06 + told * 0.1 { _ = setAttr(app, kAXFocusedWindowAttribute, window); told += 1 }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
     }
 
     /// The same for a panel that another process draws in the app's window.
