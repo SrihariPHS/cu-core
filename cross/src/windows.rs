@@ -1823,6 +1823,11 @@ impl Platform for Windows {
         // What is clicked takes the keyboard.
         if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
+        // What gets the keyboard is scrolled into view by Windows Forms, and with the first of two clicks the second would go elsewhere.
+        if let (Mouse::Click { right: false, count: 2.. }, Some(_)) = (&what, &aim) {
+            let h = self.under(top, at).0;
+            if h != top && class(h).starts_with("WindowsForms") && gui(top).hwndFocus != h && self.give_keys(top, h) && !caught_up(h, 1000) { return Err(GONE.into()); }
+        }
         if self.real(w) {
             at = place(self, at).ok_or(GONE)?;
             // The real mouse touches whatever lies on top there.
