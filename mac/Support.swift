@@ -49,14 +49,24 @@ private nonisolated(unsafe) var anySilent = false
 private let silentLock = NSLock()
 private func pidOf(_ e: AXUIElement) -> pid_t { var pid: pid_t = 0; AXUIElementGetPid(e, &pid); return pid }
 private func isSilent(_ e: AXUIElement) -> Bool { let pid = pidOf(e); return silentLock.withLock { silent[pid].map { $0.times >= 3 && CACurrentMediaTime() - $0.last < 0.25 } ?? false } }
-private func noteSilence(_ e: AXUIElement) { let pid = pidOf(e); silentLock.withLock { silent[pid] = ((silent[pid]?.times ?? 0) + 1, CACurrentMediaTime()); anySilent = true } }
+/// Several are asked side by side, and one moment of silence is one silence.
+private func noteSilence(_ e: AXUIElement) {
+    let pid = pidOf(e), now = CACurrentMediaTime()
+    silentLock.withLock { let was = silent[pid]; silent[pid] = was.map { now - $0.last < 0.35 ? ($0.times, now) : ($0.times + 1, now) } ?? (1, now); anySilent = true }
+}
+/// Has it been silent for so long that it is no longer asked each time?
+func isSilent(_ pid: pid_t) -> Bool { anySilent && silentLock.withLock { (silent[pid]?.times ?? 0) >= 3 } }
+/// Only what is gone for good, not what a busy app says nothing about.
+func isGone(_ e: AXUIElement) -> Bool { var v: CFTypeRef?; return asking(e) { AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &v) } == .invalidUIElement }
 private func noteAnswer(_ e: AXUIElement) { let pid = pidOf(e); silentLock.withLock { silent[pid] = nil; anySilent = !silent.isEmpty } }
 /// Does the app answer at all? One that is only busy is given this long.
 func answers(_ pid: pid_t, within seconds: Double) -> Bool {
     let app = appElement(pid), stop = CACurrentMediaTime() + seconds
     while true {
         var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value) != .cannotComplete { if anySilent { noteAnswer(app) }; return true }
+        // Some apps, games above all, say at once that they cannot: they are not frozen, only without accessibility.
+        let asked = CACurrentMediaTime(), r = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value)
+        if r != .cannotComplete || CACurrentMediaTime() - asked < 0.4 { if anySilent { noteAnswer(app) }; return true }
         if CACurrentMediaTime() > stop || kill(pid, 0) != 0 { return false }
         nap(0.02)
     }

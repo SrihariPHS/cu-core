@@ -172,6 +172,7 @@ private final class Node {
     var more = 0                    // things in it in all, when they are not all read
     var chosen: [AXUIElement] = []  // what a list says is chosen in it
     var table: (columns: [String], total: Int)?
+    var unheard = false             // the app was too busy to say anything about it
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
     var lost: Bool { values.isEmpty }
@@ -182,7 +183,9 @@ private final class Node {
 
     func load(_ options: ReadOptions) {
         var raw: CFArray?
-        guard asking(element, { AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) }) == .success,
+        let said = asking(element) { AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) }
+        unheard = said == .cannotComplete
+        guard said == .success,
               let v = raw as? [AnyObject], v.count == A.allCases.count else { return }
         values = v
         role = text(v[A.role.rawValue]).replacingOccurrences(of: "AX", with: "")
@@ -364,6 +367,11 @@ private func fetch(_ root: Node, _ pid: pid_t, _ options: ReadOptions, _ until: 
                     nodes[i].load(options)
                 }
             }
+        }
+        // An app that froze for a moment said nothing about some of them. That is not the same as that they are gone.
+        if level.contains(where: \.unheard) {
+            if answers(pid, within: max(0, min(1, deadline - CACurrentMediaTime()))) { for n in level where n.unheard { if CACurrentMediaTime() > deadline { break }; n.load(options) } }
+            if level.contains(where: \.unheard) { root.unheard = true; return false }
         }
         for page in level where page.role == "WebArea" && page.page == nil {
             guard CACurrentMediaTime() < deadline else { return false }
@@ -767,7 +775,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             root = Node(element); deadline = CACurrentMediaTime() + options.budget - time.used
             whole = fetch(root, pid, options, deadline, time)
         }
-        if !whole { snap.partial = true; if time.done || CACurrentMediaTime() > deadline + time.used { snap.unanswered = true } }
+        if !whole { snap.partial = true; if root.unheard || time.done || CACurrentMediaTime() > deadline + time.used { snap.unanswered = true } }
         if root.values.isEmpty { snap.unanswered = true }
         show(root)
     }
@@ -916,8 +924,10 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         for (text, ids) in byText where ids.count != counts[text] ?? 0 && (ids.count > 1 || counts[text] ?? 0 > 1) { byText[text] = nil }
         // Drawn anew and changed in one go, such as the choice that was just made: the same thing, if nothing else is called that.
         var byName: [String: [String]] = [:], named: [String: Int] = [:]
-        let name = { (e: Entry) in e.role + "\u{1}" + e.label }
-        if let last = mem.latest, last.windows == snap.windows, !snap.long {
+        // A box that reads something else can be the same box of the next record: that is another thing.
+        let name = { (e: Entry) in e.role + "\u{1}" + e.label + (holdsValue.contains(e.role) ? "\u{1}" + e.value : "") }
+        let titles = { (s: Snapshot) in s.entries.filter { $0.role == "Heading" || $0.id == nil && $0.text.hasPrefix("# window ") }.map(\.text) }
+        if let last = mem.latest, last.windows == snap.windows, !snap.long, titles(last) == titles(snap) {
             let same = Set(byText.values.joined())
             for old in last.entries { if let id = old.id, !old.label.isEmpty, !claimed.contains(id) { byName[name(old), default: []].append(same.contains(id) && counts[old.text] != nil ? "" : id) } }
             for e in snap.entries where e.id != nil { named[name(e), default: 0] += 1 }

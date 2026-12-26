@@ -859,6 +859,7 @@ final class Act {
     /// The same for a field that is typed over because it cannot be written to.
     /// `softly`: a new line with shift held, since Return alone sends the message in many a chat.
     private func typeOver(_ s: String, softly: Bool = false) throws {
+        listClosed()
         if softly { for (i, line) in s.split(separator: "\n", omittingEmptySubsequences: false).enumerated() { if i > 0 { try pressKey("shift+return", pid, keys: true) }; if !line.isEmpty { typeKeys(String(line), pid) } }; return }
         if guarded, s.contains(where: { $0.isNewline || $0 == "\t" }) { try typeGuarded(s) } else { typeKeys(s, pid) }
     }
@@ -963,7 +964,12 @@ final class Act {
         defer { if let (w, looks) = written, let f = focusedElement(pid), roleOf(f) == "TextArea", !isWeb(f) { mem.wrote = (w, looks, CACurrentMediaTime()) } }
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
-            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
+            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil
+                var item: AXUIElement?
+                if case .name(let id) = ref, case .element(let e)? = mem.targets[id]?.target { item = e }
+                defer { pressedOnPage = CACurrentMediaTime(); pressedBox = nil }
+                return try pick(option, from: list.of, item: item)
+            }
             if let menu = mem.menu {
                 mem.menu = nil
                 // Another program's menu, or a window that came up, closes the one that a step before opened.
@@ -973,7 +979,7 @@ final class Act {
             if case .element(let e) = t {
                 onPage = isWeb(e)
                 // A list that was slow to open: its options are there all the same, and one pressed just like that shows without the page being told.
-                if !right, count == 1, times == 1, mods.isEmpty, onPage, isChromium(pid), roleOf(e) == "MenuItem", let list = dropDown(around: e) { calm(); try ask([nameOf(e)]); return try pick(nameOf(e), from: list) }
+                if !right, count == 1, times == 1, mods.isEmpty, onPage, isChromium(pid), roleOf(e) == "MenuItem", let list = dropDown(around: e) { calm(); try ask([nameOf(e)]); defer { pressedOnPage = CACurrentMediaTime(); pressedBox = nil }; return try pick(nameOf(e), from: list, item: e) }
             }
             defer { if onPage { pressedOnPage = CACurrentMediaTime(); if onText, case .element(let e) = t { pressedBox = e } else { pressedBox = nil } } }
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
@@ -1722,6 +1728,7 @@ final class Act {
         var e = e
         let now = { e = self.successor(e); return Double(text(attr(e, kAXValueAttribute))) }
         if now() == want { return }
+        listClosed()
         try focusField(e)
         try pressKey("cmd+a", pid, keys: true)
         syncEvents()
@@ -1733,7 +1740,8 @@ final class Act {
 
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
         var e = e
-        let read = { e = self.successor(e); return (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
+        guard var known = (patiently(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? Double(text(attr(e, kAXValueAttribute))) else { throw CUError("it does not say where it stands: use its arrow keys, or a click, and look at the picture") }
+        let read = { e = self.successor(e); known = (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? known; return known }  // a busy app says nothing, which is not 0
         let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
         /// How far off, and what still counts as there: only what is lost in the rounding.
         let off = { abs(read() - want) }, exact = max((hi - lo) * 1e-6, 1e-9), near = max((hi - lo) * 0.002, exact)
@@ -1758,13 +1766,10 @@ final class Act {
         // the arrow keys, and a click on its track.
         let byKeys = isSlider && isWeb(e) && isChromium(pid)
         var step = 0.0
-        func nudge() -> Bool {
+        func oneStep() -> Bool {
             let was = read()
-            if byKeys {
-                if !same(focusedElement(pid), e) { _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue) }
-                do { try pressKey(was < want ? "up" : "down", pid, keys: true) } catch { return false }
-            } else { guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return false } }
-            guard settledFor(byKeys ? 0.6 : 1.2, { read() != was }) else { return false }
+            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return false }
+            guard settledFor(1.2, { read() != was }) else { return false }
             step = abs(read() - was)
             return true
         }
@@ -1772,15 +1777,39 @@ final class Act {
             let vertical = f.height > f.width, t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
             return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
         }
-        if byKeys, hi > lo, off() > (hi - lo) * 0.02 {
-            let was = read()
-            _ = try point(.element(e))  // brings it into view
-            _ = read()                  // it can have been drawn anew meanwhile
-            if let f = frame(e) { let p = spot(want, in: f); clickAt(p, pid, ground(of: .element(e), at: p)); syncEvents(); _ = settledFor(0.8) { read() != was } }
+        if byKeys, hi > lo {
+            if off() > (hi - lo) * 0.02 {
+                let was = read()
+                _ = try point(.element(e))  // brings it into view
+                _ = read()                  // it can have been drawn anew meanwhile
+                if let f = frame(e) { let p = spot(want, in: f); clickAt(p, pid, ground(of: .element(e), at: p)); syncEvents(); _ = settledFor(0.3) { nudge(pid, e); return read() != was } }
+            }
+            // A page out of sight tells late what it reads, so nothing is concluded from one look: only what is on both sides of the
+            // value, a step apart, shows that it cannot be reached.
+            var below: Double?, above: Double?, steps: [Double] = [], away = 0
+            listClosed()
+            while steps.count < 120, CACurrentMediaTime() < deadline, !session.isCancelled {
+                let was = read()
+                if off() <= exact { return }
+                if was < want { below = was } else { above = was }
+                if steps.count > 1, let b = below, let a = above, a - b <= steps.min()! * 1.01 {
+                    if abs((was == a ? b : a) - want) < abs(was - want) { try pressKey(was < want ? "up" : "down", pid, keys: true); _ = settledFor(0.6) { nudge(pid, e); return read() != was } }
+                    notes.append("closest reachable value is \(read())")
+                    return
+                }
+                // Without the caret the key would go to whatever has it.
+                if !hasCaret(e) { _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue); guard settledFor(0.4, { nudge(pid, e); return hasCaret(successor(e)) }) else { break } }
+                try pressKey(was < want ? "up" : "down", pid, keys: true)
+                guard settledFor(0.6, { nudge(pid, e); return read() != was }) else { break }
+                steps.append(abs(read() - was))
+                away = abs(read() - want) > abs(was - want) && steps.count > 1 ? away + 1 : 0
+                if away > 1 { break }  // its keys go the other way
+            }
             if off() <= exact { return }
+            if !steps.isEmpty { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
         }
         let start = off()
-        if nudge(), off() > start { _ = nudge() }  // it was as near as a step can bring it: back
+        if oneStep(), off() > start { _ = oneStep() }  // it was as near as a step can bring it: back
         // Far away, click the track where the value sits (the knob jumps there), then correct for the knob's own width.
         // The same for one that goes further in a step than it has to: a value between two steps is only reached with the pointer.
         let between = step > 0 && abs((off() / step).rounded() * step - off()) > near
@@ -1797,11 +1826,12 @@ final class Act {
             }
         }
         // The rest in steps, if whole ones land on it.
-        if step > 0, off() / step <= 100, off() > near || step <= near { while off() >= step * 0.98, nudge() {} }
+        if step > 0, off() / step <= 100, off() > near || step <= near { var left = off()
+            while off() >= step * 0.98, CACurrentMediaTime() < deadline, !session.isCancelled, oneStep(), off() < left { left = off() } }
         if off() <= exact { return }
         /// It goes in steps, and this is the nearest one. Further off is not what was asked for.
         func nearest() throws {
-            guard off() <= max(step, byKeys ? 0 : (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
+            guard off() <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
             notes.append("closest reachable value is \(read())")
         }
         try nearest()
@@ -1910,14 +1940,22 @@ final class Act {
     /// The drop-down of a page that this is an option of.
     private func dropDown(around option: AXUIElement) -> AXUIElement? {
         var node = attrElement(option, kAXParentAttribute)
-        for _ in 0..<4 { guard let n = node else { return nil }; if roleOf(n) == "PopUpButton" { return n }; node = attrElement(n, kAXParentAttribute) }
+        for _ in 0..<4 { guard let n = node else { return nil }; if roleOf(n) == "PopUpButton" { return ["", nameOf(n)].contains(text(attr(n, kAXValueAttribute))) ? nil : n }; node = attrElement(n, kAXParentAttribute) }
         return nil
     }
 
     /// Click an option of a list that a step before opened. The browser closes the list when the act that opened it ends, and
     /// can be told to press an option without doing so: look, and open it again if need be.
-    private func pick(_ option: String, from e: AXUIElement) throws {
+    /// `item`: the very one, if it is known. Two can have the same name.
+    private func pick(_ option: String, from e: AXUIElement, item: AXUIElement? = nil) throws {
         var e = e
+        let alike = webOptions(e).filter { nameOf($0) == option }, twins = alike.count > 1
+        if twins, let item, attached(item) {
+            guard perform(item, kAXPressAction), settledFor(0.5, { text(attr(successor(e), kAXValueAttribute)).lowercased() == option.lowercased() }) else { throw CUError("more than one option is called \"\(option)\", and this one did not take the press", .several) }
+            try closeList(successor(e))
+            return
+        }
+        if twins { throw CUError("more than one option is called \"\(option)\": click the one you mean by its id, in the same act that opens the list", .several) }
         let shows = { e = self.successor(e); return text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
         if shows() { try closeList(e); return }  // Chromium takes the choice back when the chosen one is pressed again
         if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) {
@@ -1949,6 +1987,7 @@ final class Act {
         return kids.flatMap { roleOf($0) == "Incrementor" ? [$0] : depth > 0 ? dateParts($0, depth - 1) : [] }
     }
     private func typePart(_ e: AXUIElement, _ digits: String) throws {
+        listClosed()
         try focusField(e)
         typeKeys(digits, pid)
         syncEvents()
@@ -1999,13 +2038,14 @@ final class Act {
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {
         // Time in which the app was too busy to answer is no time it had to do what it was asked.
         let began = CACurrentMediaTime(), chromium = isChromium(pid) && !isFront(pid)
-        var stop = began + seconds, nudged = 0.0
+        var stop = began + seconds, nudged = 0.0, before = began
         let last = stop + 3
         repeat {
             let asked = CACurrentMediaTime()
             if ok() { return true }
             let took = CACurrentMediaTime() - asked
-            if took > 0.15 { stop = min(last, stop + took) }
+            if took > 0.15 { stop = min(last, stop + took) } else if isSilent(pid) { stop = min(last, stop + CACurrentMediaTime() - before) }
+            before = CACurrentMediaTime()
             // Most things are there within a few ms: look often at first, and ask a page that nobody sees to tell what is new.
             if chromium, CACurrentMediaTime() - nudged > 0.04 {
                 let asked = CACurrentMediaTime()
@@ -2026,7 +2066,7 @@ final class Act {
         var gone = false  // drawn anew: this one says nothing any more
         while true {
             nudge(pid, e)
-            if settledFor(0.25, { if ok() { return true }; gone = attr(e, kAXRoleAttribute) == nil; return gone }) { return !gone }
+            if settledFor(0.25, { if ok() { return true }; gone = isGone(e); return gone }) { return !gone }
             if CACurrentMediaTime() > stop - (textNow(e) == old ? 0 : max(0, 2.5 - max(seconds, 1.3))) { return false }
             nudge(pid, e)
         }
