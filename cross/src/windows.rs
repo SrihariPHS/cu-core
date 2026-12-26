@@ -1843,11 +1843,15 @@ impl Platform for Windows {
         if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
         // What gets the keyboard is scrolled into view by Windows Forms, and with the first of two clicks the second would go elsewhere.
+        let mut control = false;
         if let (Mouse::Click { right: false, count: 2.. }, Some(_)) = (&what, &aim) {
             let h = self.under(top, at).0;
-            if h != top && class(h).starts_with("WindowsForms") && gui(top).hwndFocus != h && self.give_keys(top, h) && !caught_up(h, 1000) { return Err(GONE.into()); }
+            control = h != top && class(h).starts_with("WindowsForms");
+            if control && gui(top).hwndFocus != h && self.give_keys(top, h) && !caught_up(h, 1000) { return Err(GONE.into()); }
         }
-        if self.real(w) {
+        // The real mouse goes to a place on the screen, and a window that moves just then slips away under it. What is told to a control
+        // of its own moves along with that.
+        if self.real(w) && !(control && mods == Mods::default()) {
             at = place(self, at).ok_or(GONE)?;
             // The real mouse touches whatever lies on top there.
             let ends = if let Mouse::Drag { to } = &what { vec![at, *to] } else { vec![at] };
