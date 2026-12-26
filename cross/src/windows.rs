@@ -1692,7 +1692,9 @@ impl Platform for Windows {
             return write_over(to, &t);
         }
         let Some(el) = self.focus.get(&app_pid(h)).cloned() else { return false };
-        self.splice(&el, text) == Some(true)
+        let inserted = self.splice(&el, text);
+        eprintln!("{} typed through selection {:?}", tick(), inserted);
+        inserted == Some(true)
     }
 
     fn select_text(&mut self, el: &El, start: usize, len: usize) -> bool {
@@ -1933,6 +1935,7 @@ impl Platform for Windows {
     fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> {
         let h = window_of(w.key);
         if self.real(w) {
+            eprintln!("{} typing through real keys", tick());
             let one = |u: u16, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | flags, time: 0, dwExtraInfo: 0 } } };
             for c in text.chars() {
                 match c { '\n' => { strike(VK_RETURN.0, false, true); strike(VK_RETURN.0, false, false); } '\t' => { strike(VK_TAB.0, false, true); strike(VK_TAB.0, false, false); }

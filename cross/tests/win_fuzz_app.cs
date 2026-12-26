@@ -43,8 +43,10 @@ abstract class Host {
         Redraw(); Send();
     }
     int drawn;
-    protected void Redraw() { drawn++; drawing = true; try { Draw(); } finally { drawing = false; } }
-    void Send() { var s = json.Serialize(new Dictionary<string, object> { { "n", ++n }, { "seed", seed }, { "state", state.ToDictionary(k => k.Key.ToString(), k => k.Value) }, { "open", open.ToDictionary(k => k.ToString(), k => true) } }); lock (post) post.Enqueue(s); }
+    protected void Redraw() { drawn++; Trace("draw " + drawn); drawing = true; try { Draw(); } finally { drawing = false; } }
+    readonly Queue<string> heard = new Queue<string>();
+    protected void Trace(string what) { heard.Enqueue(Environment.TickCount + " " + what); if (heard.Count > 64) heard.Dequeue(); }
+    void Send() { var s = json.Serialize(new Dictionary<string, object> { { "heard", heard.ToArray() }, { "n", ++n }, { "seed", seed }, { "state", state.ToDictionary(k => k.Key.ToString(), k => k.Value) }, { "open", open.ToDictionary(k => k.ToString(), k => true) } }); lock (post) post.Enqueue(s); }
     /* The app hears of it now, or in a while; `all`: this kind of control is drawn anew by a page that does so. If everything was drawn
        meanwhile, from what the app knew then, it is drawn once more: an app that goes on showing what it no longer holds is wrong by itself. */
     protected void Commit(Control c, Func<object, object> v, bool all = true, bool part = false) {
@@ -78,6 +80,12 @@ class Wpf : Host {
     }
     C.TextBox Box(Control c, bool lines) {
         var t = new C.TextBox { Text = Text(c), AcceptsReturn = lines }; if (lines) t.Height = 50;
+        Action<string> probe = ev => Trace(c.id + ":" + ev + " " + t.Text.Length + "@" + t.SelectionStart + "+" + t.SelectionLength + (t.Text.EndsWith("\n") ? " LF" : ""));
+        probe("new");
+        t.GotKeyboardFocus += (s, e) => probe("focus");
+        t.LostKeyboardFocus += (s, e) => probe("blur");
+        t.TextChanged += (s, e) => probe("text");
+        t.SelectionChanged += (s, e) => { if (t.SelectionLength > 0) probe("select"); };
         if (c.on == "input" || c.kind == "late") t.TextChanged += (s, e) => { var v = Plain(t.Text); Commit(c, x => v, false); }; else { var had = Plain(t.Text); t.LostFocus += (s, e) => { var v = Plain(t.Text); if (v != had) { had = v; Commit(c, x => v); } }; }
         return t;
     }

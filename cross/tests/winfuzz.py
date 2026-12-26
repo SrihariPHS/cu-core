@@ -22,4 +22,16 @@ r = subprocess.run([sys.executable, os.path.join(here, "..", "..", "tests", "fuz
 [subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True) for p in started]
 crash = os.environ["CU_USER_LOG"] + ".crash"
 if os.path.exists(crash): print("the app ended with", open(crash, encoding="utf-8").read())
-sys.exit(r.returncode)
+# Extra runs only on the measurement branch. Keep the result of every run.
+result = r.returncode
+if kind == "winforms":
+    for engine, seed, port in [("wpf", 170611, 8951), ("edge", 172611, 8952)]:
+        for i in range(2):
+            print("Replay", engine, seed, i, flush=True)
+            trial = [sys.executable, __file__, exe, engine, "--front", "--seed", str(seed), "--pages", "1", "--port", str(port + 10 * i), "-v"]
+            result |= subprocess.run(trial).returncode
+        start = 2000000 + int(rest[rest.index("--seed") + 1])
+        thing = "area" if engine == "wpf" else "count"
+        print("Fresh", engine, start, flush=True)
+        result |= subprocess.run([sys.executable, __file__, exe, engine, "--front", "--seed", str(start), "--mood", "slow", "--kind", thing, "--pages", "100", "--seconds", "55", "--port", str(port+20), "-v"]).returncode
+sys.exit(result)
