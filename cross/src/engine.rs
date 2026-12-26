@@ -937,6 +937,11 @@ impl<P: Platform> Engine<P> {
                         return Ok(());
                     }
                     if all && !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
+                    // Or the app put another box there while the keys were on their way, with what it knew before: all of it was to be this.
+                    if all && !s.contains('\n') && e != *original && !now.is_empty() && !hidden(&now) && !same(&now, s) && !took(&now, s, old) {
+                        act.notes.truncate(notes);
+                        return self.set(act, &e, &Value::from(s.as_str()));
+                    }
                 } }
                 if let Some((e, old)) = was {
                     let now = self.p.text(&e);
