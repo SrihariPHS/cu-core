@@ -77,6 +77,7 @@ final class AppMemory {
     var menu: (of: AXUIElement, options: [String])?  // the same for the menu of a button in an app
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
+    var fading: (menu: AXUIElement, until: CFTimeInterval)?  // a menu that something was chosen from
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
     var saysNothing: AXUIElement?  // a window whose title bar did not show that its text had changed, though it was given time
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
@@ -786,7 +787,10 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         walk(window)
     }
     // An open context menu hangs off the app, not a window.
-    for child in attrList(app, kAXChildrenAttribute) where roleOf(child) == "Menu" { note("# open menu"); walk(child) }
+    for child in attrList(app, kAXChildrenAttribute) where roleOf(child) == "Menu" {
+        if let f = mem.fading, CACurrentMediaTime() < f.until, same(f.menu, child) { continue }
+        note("# open menu"); walk(child)
+    }
     if let focused, windows.isEmpty { walk(focused) }
     // A file's name being edited is a field of its own, laid over the window.
     else if let focused, textRoles.contains(roleOf(focused)), let top = topWindow(attrElement(focused, kAXWindowAttribute)), isOverlay(top), !windows.contains(where: { same($0, top) }) { walk(focused) }

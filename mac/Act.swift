@@ -37,6 +37,7 @@ final class Act {
     private var userTab: AXUIElement?  // the tab the user was looking at, put back afterwards
     private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
+    private var confirmed = false  // the last thing done was to give something a value, which is only over once it has it
     private var menuPressed = false, choicePressed = false  // the second: one that opens no menu of its own
     private var itemPressed: AXUIElement?                    // the item itself, but not on a page: there it can stay for good
     private var menuAsked = false  // the last step that did something opened a menu, which can take a moment to be there
@@ -937,6 +938,8 @@ final class Act {
         case .wait: break
         default: commanded = false
         }
+        // It looks for itself whether the value is there.
+        switch step { case .set, .replace: confirmed = true; case .waitFor, .expect: break; default: confirmed = false }
         if case .click = step {} else if !step.isWait { mem.list = nil; mem.menu = nil }
         if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
             // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
@@ -1823,7 +1826,11 @@ final class Act {
         let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
         // A page's list goes on being there after it has closed, and says that it is closed.
         let shut = { self.isWeb(now) && attr(now, kAXExpandedAttribute) != nil ? !attrBool(now, kAXExpandedAttribute) : menu() == nil }
-        _ = settledFor(0.5) { shows() && shut() }
+        let page = isWeb(e), over = menu()
+        _ = settledFor(0.5, shows)
+        // Chosen. A page nobody sees often never tells that its list has closed, and a native menu only fades out now:
+        // it is left out of what is read, and whatever opens the next menu waits for it.
+        if page { _ = settledFor(0.1, shut) } else if let over { mem.fading = (over, CACurrentMediaTime() + 0.6) }
         // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
         if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"", .effect) }
     }
@@ -2321,7 +2328,7 @@ final class Act {
         let itemThere = { self.itemPressed.map { i in snap.entries.contains { $0.element.map { same($0, i) } ?? false } } ?? false }
         while menuPressed && (snap.entries.contains(where: { $0.text == "# open menu" }) || itemThere()) && CACurrentMediaTime() - start < (choicePressed ? 2 : 0.6) { nap(0.05); snap = read() }
         // Finder lists files that were pasted or moved about a second later.
-        while !waitedInVain && !hasQuit(app) && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
+        while !waitedInVain && !hasQuit(app) && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : confirmed ? 0.1 : 0.5) {
             nap(0.05)
             if lastChange(pid) > snap.takenAt || CACurrentMediaTime() - start > 0.4 { snap = read() }
         }
