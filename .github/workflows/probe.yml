@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         v: [new]
-        how: ["winforms --seed 950000 --kind fold --front --mood shift", "winforms --seed 960000 --kind fold --front --mood shift", "winforms --seed 980000 --kind fold --front"]
+        how: ["edge --seed 182600 --front --pages 30", "edge --seed 300000 --kind list --front --mood slow", "edge --seed 310000 --kind list --mood slow", "edge --seed 320000 --kind list --covered --mood redraw", "edge --seed 330000 --kind tabs --mood slow", "edge --seed 340000 --kind radio --mood redraw", "edge --seed 350000 --kind count --front --mood slow", "edge --seed 360000 --front"]
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
