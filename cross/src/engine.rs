@@ -312,11 +312,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-<<<<<<< HEAD
     fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
-=======
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
->>>>>>> fix-3.2.1
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -919,16 +915,6 @@ impl<P: Platform> Engine<P> {
                 let notes = act.notes.len();
                 self.type_in(act, s, at, into.is_some())?;
                 // Drawn anew between the choice of all of it and the first letter: then the old text is still there, beside the new.
-<<<<<<< HEAD
-                if let (true, Some((original, old))) = (all && !s.is_empty(), &was) { if let Some(mut e) = self.now(act, original) {
-                    let now = self.p.text(&e);
-                    if interrupted(&now, s, old, e != *original) {
-                        // The line break was part of the text. Set the complete value only if that exact fragment
-                        // is still there. Replaying the keys could submit a form twice or type in another field.
-                        act.miss = Miss::Final;
-                        if self.p.text(&e) != now || !self.p.set_text(&e, s) ||
-                            !self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == *s) {
-=======
                 // Or at a line end in it, where a box may be done with what it has: then the rest of the lines went nowhere.
                 if let (true, Some((original, old))) = (!s.is_empty() && (all || s.contains('\n')), &was) { if let Some(mut e) = self.now(act, original) {
                     let now = self.p.text(&e);
@@ -939,7 +925,6 @@ impl<P: Platform> Engine<P> {
                         act.miss = Miss::Final;
                         if self.p.text(&e) != now || !self.p.set_text(&e, &whole) ||
                             !self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == whole) {
->>>>>>> fix-3.2.1
                             return Err("the field took only part of the replacement; check it before typing again".into());
                         }
                         act.notes.truncate(notes);
@@ -947,19 +932,11 @@ impl<P: Platform> Engine<P> {
                         let w = self.enter(act)?;
                         if !self.p.focus(&w, &e) { return Err("the replacement was saved but the new editor did not take the caret".into()); }
                         self.writing = Some(e.clone());
-<<<<<<< HEAD
-                        self.filled = Some((e.clone(), false));
-                        self.wrote = Some((e, Value::from(s.as_str()), now));
-                        return Ok(());
-                    }
-                    if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
-=======
                         self.filled = Some((e.clone(), into.is_some()));
                         self.wrote = Some((e, Value::from(whole), now));
                         return Ok(());
                     }
                     if all && !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
->>>>>>> fix-3.2.1
                 } }
                 if let Some((e, old)) = was {
                     let now = self.p.text(&e);
