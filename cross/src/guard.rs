@@ -78,6 +78,12 @@ pub fn mark() -> String { format!("cu-{}_TIME0", std::process::id()) }
 
 fn uptime() -> f64 { std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split(' ').next()?.parse().ok()).unwrap_or(0.0) }
 
+/// How long a process has been there, in seconds.
+pub fn age(pid: u32) -> Option<f64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    Some(uptime() - s.rsplit(')').next()?.split_whitespace().nth(19)?.parse::<f64>().ok()? / 100.0)
+}
+
 /// Did the user start this app just now, while an agent was working? Then its window is theirs to have in front.
 fn users_own(pid: u32, app: u32, since: f64) -> bool {
     let stat = |pid: u32| -> Option<(u32, f64)> {

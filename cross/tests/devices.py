@@ -70,6 +70,20 @@ a = Agent(); a.act(str(p.pid), *steps(10)); a.p.kill(); a.p.wait(); check(until(
 typing = False; t.join(); time.sleep(0.3); text = json.load(open(USER))["text"]
 check(text == "u" * typed, f"the user's {typed} keys all arrived", (typed, len(text)))
 
+# GTK 4 asks for the pointers there are as it starts, and only then to hear of new ones. An app that starts while an agent's come and go must not end up
+# with half of the story: it would complain about it, or end.
+broken = []; n = 0; going = True
+def work():
+    while going: b = Agent(); b.act("Alpha", *steps(n)); time.sleep(0.05); b.close()
+t = threading.Thread(target=work, daemon=True); t.start()
+for i in range(12):
+    logs = [f"{d}/start{i}{k}" for k in "ab"]
+    two = [subprocess.Popen([sys.executable, f"{here}/gtk4_app.py", f"Start{i}{k}"], env={**os.environ, "CU_FIXTURE_LOG": f"{d}/s{k}"}, stdout=open(l, "w"), stderr=subprocess.STDOUT) for k, l in zip("ab", logs)]
+    until(lambda: all(sh("xdotool", "search", "--name", f"^Start{i}{k}$") for k in "ab"), 8); time.sleep(0.8)
+    broken += [(i, x.poll(), open(l).read()[:300]) for x, l in zip(two, logs) if x.poll() is not None or "CRITICAL" in open(l).read()]; n += 2; [(x.kill(), x.wait()) for x in two]
+going = False; t.join()
+check(not broken, f"{n} apps started while agents came and went, and none was broken by it", broken)
+
 # On this private display an unrelated master has the name of a dead agent. Neither the agent nor its helper owns it.
 other = "cu 2147483647 1"
 subprocess.run(["xinput", "create-master", other], check=True)
