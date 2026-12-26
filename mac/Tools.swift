@@ -28,7 +28,7 @@ func state(_ args: [String: Any]) throws -> Reply {
     _ = watch(pid)
     // An app that is only just starting has no window yet.
     let starting = (app.launchDate ?? .distantPast).addingTimeInterval(3)
-    while Date() < starting, snap.elementCount == 0 { Thread.sleep(forTimeInterval: 0.08); snap = snapshot(pid, options) }
+    while Date() < starting, snap.elementCount == 0 { nap(0.08); snap = snapshot(pid, options) }
     let loading = CACurrentMediaTime() + 4
     snap = loaded(pid, snap, by: loading) { snapshot(pid, options) }
     func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.says(find) } }
@@ -146,7 +146,7 @@ func act(_ args: [String: Any]) throws -> Reply {
             return reply
         }
         if let box, !isFront(pid) {
-            Thread.sleep(forTimeInterval: 0.15)
+            nap(0.15)
             if attr(box.window, kAXRoleAttribute) == nil { reply.text += "\nnote: \"\(box.title)\" closed as this act ended and the app went behind again: open it and use it in one act" }
         }
         return reply
@@ -190,8 +190,10 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
     let quit = "\(run.app.localizedName ?? "app") has quit"
-    let after = hasQuit(run.app) ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
-    if hasQuit(run.app) { out += quit } else {
+    // One that is frozen has nothing to come to rest from.
+    let mute = !failure.isEmpty && !hasQuit(run.app) && !answers(pid, within: 1.5)
+    let after = hasQuit(run.app) || mute ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
+    if hasQuit(run.app) { out += quit } else if mute { out += "(the app is not answering, so what it shows now is not known)" } else {
         var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {
@@ -271,7 +273,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
     guard let app = app ?? runningApp(name) else { throw CUError("\(name) did not start") }
     sharedLock.withLock { appCache[name] = app }
     let stop = Date().addingTimeInterval(running == nil ? 6 : 1.5)
-    while Date() < stop, windowList(appElement(app.processIdentifier)).isEmpty { Thread.sleep(forTimeInterval: 0.03) }
+    while Date() < stop, windowList(appElement(app.processIdentifier)).isEmpty { nap(0.03) }
     return app
 }
 
@@ -331,7 +333,7 @@ private func open(_ name: String, _ document: String?, _ before: [AXUIElement]) 
             if found == nil, local, let tab = windows.flatMap({ tabButtons($0) }).first(where: { title($0).lowercased() == name }) { _ = perform(tab, kAXPressAction) }
             if found != nil { break }
             if windows.isEmpty { opened = CACurrentMediaTime() } else if CACurrentMediaTime() - max(opened, lastChange(pid)) > (local ? 2 : 0.7) { break }
-            Thread.sleep(forTimeInterval: 0.05)
+            nap(0.05)
         }
         memory(pid).window = found
         // Two copies of an app that run side by side are one to the system, which opens things in the one it likes.

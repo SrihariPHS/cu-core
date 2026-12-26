@@ -3,6 +3,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 
 let keyCodes: [String: CGKeyCode] = [
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
@@ -18,13 +19,19 @@ let keyCodes: [String: CGKeyCode] = [
 /// step, let the app drain them so steps always happen in the order given.
 func syncEvents() {
     let s = Session.current
-    if s.postedEvents { Thread.sleep(forTimeInterval: 0.03); s.postedEvents = false }
+    // Counted from the last one: what was waited for since then need not be waited for again.
+    if s.postedEvents { nap(s.postedAt + 0.03 - CACurrentMediaTime()); s.postedEvents = false }
 }
+
+/// An app that was just given the keys takes 20 ms to note it. Only what needs the keys waits for that.
+func keysReady() { let s = Session.current; if s.keysAt > 0 { nap(s.keysAt - CACurrentMediaTime()); s.keysAt = 0 } }
 
 func post(_ event: CGEvent?, _ pid: pid_t) {
     guard let event else { return }
+    keysReady()
     event.postToPid(pid)
     Session.current.postedEvents = true
+    Session.current.postedAt = CACurrentMediaTime()
 }
 
 typealias SetWindowLocationFn = @convention(c) (CGEvent, CGPoint) -> Void
@@ -131,7 +138,7 @@ func pressKey(_ combo: String, _ pid: pid_t, keys: Bool, command: ((AXUIElement)
     // A page tells the menu late that there is something to select, so whether it is selected is seen in the box itself.
     let box = flags == .maskCommand && keyName == "a" ? focusedElement(pid).flatMap { textRoles.contains(roleOf($0)) && attrString($0, kAXValueAttribute)?.isEmpty == false ? $0 : nil } : nil
     func selected(_ e: AXUIElement) -> Bool {
-        for i in 0..<30 { if i > 0 { Thread.sleep(forTimeInterval: 0.01) }; if attrString(e, kAXSelectedTextAttribute)?.isEmpty == false { return true } }
+        for i in 0..<30 { if i > 0 { nap(0.01) }; if attrString(e, kAXSelectedTextAttribute)?.isEmpty == false { return true } }
         return false
     }
     defer {
@@ -171,6 +178,7 @@ func write(_ e: AXUIElement, _ attribute: String, _ string: String) -> Bool {
     guard setAttr(e, attribute, string as CFString) else { return false }
     var pid: pid_t = 0
     if AXUIElementGetPid(e, &pid) == .success {
+        memory(pid).wroteAt = CACurrentMediaTime()
         // Not through `post`: no step has to wait for this one.
         NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent?.postToPid(pid)
     }
@@ -185,7 +193,7 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
         let before = textNow(f), picked = attrString(f, kAXSelectedTextAttribute)
         if insertText(string, into: f) {
             if picked == string { return }
-            for i in 0..<12 { if i > 0 { Thread.sleep(forTimeInterval: 0.02) }; if textNow(f) != before { return } }
+            for i in 0..<12 { if i > 0 { nap(0.02) }; if textNow(f) != before { return } }
         } else if textNow(f) != before { return }  // too busy to say yes, and it did it
     }
     typeKeys(string, pid)
@@ -195,17 +203,19 @@ func typeText(_ string: String, _ pid: pid_t, keys: Bool) {
 /// has got as much longer as it should, or has stopped changing (it may leave letters out), or shows nothing of them at all.
 private func arrived(_ string: String, in field: AXUIElement, after before: String, replacing picked: Int) {
     let want = (before as NSString).length - picked + (string as NSString).length, began = CACurrentMediaTime()
-    var last = before, since = began, nudged = began, pid: pid_t = 0
+    var last = before, since = began, nudged = 0.0, pid: pid_t = 0
     AXUIElementGetPid(field, &pid)
     while CACurrentMediaTime() - began < 4 {
         let asked = CACurrentMediaTime()
         guard let now = textNow(field) else { return }
         since += CACurrentMediaTime() - asked  // an app that is busy answers late, and has not got to the keys yet either
         if now != last { last = now; since = CACurrentMediaTime() }
-        if CACurrentMediaTime() - since > 0.1, CACurrentMediaTime() - nudged > 0.15 { nudged = CACurrentMediaTime(); nudge(pid, field) }
+        if CACurrentMediaTime() - nudged > 0.04 { nudged = CACurrentMediaTime(); nudge(pid, field) }
         if now != before, (now as NSString).length >= want { return }
+        // What was chosen, and is gone now, is not always told: all of the new text is there, and was not before.
+        if now != before, CACurrentMediaTime() - since > 0.05, !string.isEmpty, now.contains(string), !before.contains(string) { return }
         if CACurrentMediaTime() - since > (now == before ? 0.6 : 1) { return }
-        Thread.sleep(forTimeInterval: 0.01)
+        nap(0.01)
     }
 }
 
@@ -217,7 +227,7 @@ func typeKeys(_ string: String, _ pid: pid_t) {
         if ch.isNewline { postKey(36, [], to, chars: "\r") }
         else if ch == "\t" { postKey(48, [], to, chars: "\t") }
         else { postKey(0, [], to, chars: String(ch)) }
-        if i % 40 == 39 { Thread.sleep(forTimeInterval: 0.004) }  // let the app's event queue drain
+        if i % 40 == 39 { nap(0.004) }  // let the app's event queue drain
     }
 }
 
@@ -264,7 +274,7 @@ func typingPause(within limit: Double, sure: Double) -> Bool {
         if quiet > sure { return true }
         if quiet < 0.6 { calm = nil } else if let since = calm { if now - since > 0.7 { return true } } else { calm = now }
         if now > stop { return false }
-        Thread.sleep(forTimeInterval: 0.03)
+        nap(0.03)
     }
 }
 
@@ -290,14 +300,14 @@ func hoverAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?) { mouse(.mouseMov
 func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, _ window: AppWindow?, flags: CGEventFlags = []) {
     mouse(.mouseMoved, a, pid, window)
     mouse(.leftMouseDown, a, pid, window, clicks: 1, flags: flags)
-    Thread.sleep(forTimeInterval: 0.04)
+    nap(0.04)
     let steps = 12
     for i in 1...steps {
         let t = CGFloat(i) / CGFloat(steps)
         mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), pid, window, clicks: 1, flags: flags)
-        Thread.sleep(forTimeInterval: 0.008)
+        nap(0.008)
     }
-    Thread.sleep(forTimeInterval: 0.04)
+    nap(0.04)
     mouse(.leftMouseUp, b, pid, window, clicks: 1, flags: flags)
 }
 
@@ -346,7 +356,7 @@ func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags =
         let shown = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid }.compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
         let real = appWindows(pid).filter { !$0.parked && $0.bounds.contains(a) }.map(\.bounds)
         still = real.contains { r in shown.contains { abs($0.minX - r.minX) < 2 && abs($0.minY - r.minY) < 2 && abs($0.width - r.width) < 2 } } ? still + 1 : 0
-        Thread.sleep(forTimeInterval: 0.05)
+        nap(0.05)
     }
     guard isFront(pid) else { throw CUError("the app did not stay in front") }
     for (p, end) in [(a, "from"), (b, "to")] { if let who = cover(at: p, pid) { throw CUError("\(NSRunningApplication(processIdentifier: who)?.localizedName ?? "another window") covers the place to drag \(end)") } }
@@ -360,19 +370,19 @@ func dragPointer(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, flags: CGEventFlags =
     // What is carried by the system (a file, a card on a page) is put on the drag pasteboard once the app has understood that a
     // drag begins, and until then it must not be let go. A slider or a drawing never does that.
     let carried = NSPasteboard(name: .drag), before = carried.changeCount
-    send(.mouseMoved, a); Thread.sleep(forTimeInterval: 0.05)
-    send(.leftMouseDown, a); Thread.sleep(forTimeInterval: 0.12)
+    send(.mouseMoved, a); nap(0.05)
+    send(.leftMouseDown, a); nap(0.12)
     let way = hypot(b.x - a.x, b.y - a.y), begin = CACurrentMediaTime()
     var t: CGFloat = 0, taken = false
     for i in 1...20 {
         t = CGFloat(i) / 20
-        send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)); Thread.sleep(forTimeInterval: 0.012)
-        if !taken, t * way > 12 { while !taken, CACurrentMediaTime() - begin < 0.4 { taken = carried.changeCount != before; if !taken { Thread.sleep(forTimeInterval: 0.02) } } }
+        send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)); nap(0.012)
+        if !taken, t * way > 12 { while !taken, CACurrentMediaTime() - begin < 0.4 { taken = carried.changeCount != before; if !taken { nap(0.02) } } }
     }
     if ProcessInfo.processInfo.environment["CU_TRACE"] != nil { fputs("drag \(a) -> \(b), carried: \(taken)\n", stderr) }
-    Thread.sleep(forTimeInterval: 0.12)  // the place to drop on has to notice
-    send(.leftMouseDragged, b); Thread.sleep(forTimeInterval: taken ? 0.25 : 0.05)
-    send(.leftMouseUp, b); Thread.sleep(forTimeInterval: 0.08)
+    nap(0.12)  // the place to drop on has to notice
+    send(.leftMouseDragged, b); nap(taken ? 0.25 : 0.05)
+    send(.leftMouseUp, b); nap(0.08)
     if let home { CGWarpMouseCursorPosition(home); CGAssociateMouseAndMouseCursorPosition(1) }
 }
 
