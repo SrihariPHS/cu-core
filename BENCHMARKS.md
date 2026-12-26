@@ -1,5 +1,33 @@
 # Benchmarks
 
+## The Mac side after 3.2: faster, and fewer false "did" (2026-12-26)
+
+A MacBook Air (M5, macOS 27.2.1), Chrome behind other windows, every outcome checked by what the app or page itself logged or saved.
+
+**22 fixed tasks, 4 rounds**, medians added up:
+
+| | 3.1 | 3.2 | now |
+|---|---|---|---|
+| time | 6.2 s | 9.3 s | **6.4 s** |
+| right | 84/88 | 88/88 | **88/88** |
+
+3.1 is still faster at small things (one box filled: 87 ms, now 223, 3.2 289; a web form: 216, now 570, 3.2 2225; 8 rounds). It looks
+less at what came of them: on hidden pages it could not choose in a drop-down in 5 of 8 rounds.
+
+**318 turns on pages made up from a seed** (`tests/fuzz.py` with English words only; the same pages for both, two browsers at once):
+
+| | right | wrong | a step | letters the agent reads |
+|---|---|---|---|---|
+| 3.2 | 314 | 4 | 506 ms | 92,604 |
+| **now** | **316** | **2** | **209 ms** | **81,171** |
+
+These seeds were chosen while the work went on, with more pages of the kinds that had been slow or wrong (text on stalling pages, sliders,
+drop-downs), so they show what was fixed and not how a new page will go. On mixed pages alone it was 321 against 164 ms.
+
+**13 whole tasks by a real model** (GPT-6.1 Terra, low effort, one run each): 3.2 12/13 in 320 s with 64 calls, now 13/13 in 232 s with 44.
+Nearly all of that is one task, drawing on a canvas, where 3.2 took 114 s and failed. The other twelve took 206 and 196 s: most of
+the time is the model thinking, and one run does not tell the two apart. (The script counts one more miss for both: it expects an M4, and this Mac has an M5.)
+
 ## cu-core 3.2 beside 3.1: pages made up from a seed (2026-12-25)
 
 `tests/fuzz.py` makes up pages and windows from a number: which controls, what they are called, how the app behaves (calm, slow,
