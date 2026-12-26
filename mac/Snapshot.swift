@@ -79,6 +79,7 @@ final class AppMemory {
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var fading: (menu: AXUIElement, until: CFTimeInterval)?  // a menu that something was chosen from
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
+    var wroteAt: CFTimeInterval = 0      // when text was last written through accessibility
     var saysNothing: AXUIElement?  // a window whose title bar did not show that its text had changed, though it was given time
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }
@@ -416,9 +417,20 @@ struct ReadOptions {
 private nonisolated(unsafe) var pageSeen: [pid_t: AXUIElement] = [:]
 private nonisolated(unsafe) var nudgedAt: [pid_t: CFTimeInterval] = [:]
 func nudge(_ pid: pid_t, _ e: AXUIElement? = nil) {
+    let box = e != nil
     guard isChromium(pid), !isFront(pid), let e = e ?? sharedLock.withLock({ pageSeen[pid] }) else { return }
+    // A box on a page that can be seen brings itself into view, and must not go on doing so while somebody scrolls.
+    if box, CACurrentMediaTime() - sharedLock.withLock({ nudgedAt[pid] ?? 0 }) < 0.25, !hidden(pid) { return }
     _ = AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
     sharedLock.withLock { nudgedAt[pid] = CACurrentMediaTime() }
+}
+/// The same as `outOfSight`, asked at most twice a second.
+private nonisolated(unsafe) var sight: [pid_t: (hidden: Bool, at: CFTimeInterval)] = [:]
+private func hidden(_ pid: pid_t) -> Bool {
+    if let known = sharedLock.withLock({ sight[pid] }), CACurrentMediaTime() - known.at < 0.5 { return known.hidden }
+    let now = outOfSight(pid)
+    sharedLock.withLock { sight[pid] = (now, CACurrentMediaTime()) }
+    return now
 }
 /// Is its window parked, or all of it under another one?
 func outOfSight(_ pid: pid_t) -> Bool {
@@ -469,7 +481,7 @@ private func mayHavePage(_ snap: Snapshot) -> Bool {
 private func pageSnapshot(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     if isChromium(pid), outOfSight(pid) {
         let asked = sharedLock.withLock { nudgedAt[pid] ?? 0 }
-        if CACurrentMediaTime() - asked > 0.08 { nudge(pid) }
+        if CACurrentMediaTime() - asked > 0.03 { nudge(pid) }
         nap(sharedLock.withLock { nudgedAt[pid] ?? 0 } + 0.03 - CACurrentMediaTime())
     }
     var snap = readOnce(pid, options)
@@ -566,7 +578,12 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func show(_ node: Node, cell: String = "", row: RowText? = nil) {
         let role = node.role, subrole = node.subrole, element = node.element
         if role == "WebArea" { webDepth += 1 }
-        defer { if role == "WebArea" { webDepth -= 1 }; if node.gaps.contains(node.children.count) { gap() } }
+        defer {
+            if role == "WebArea" { webDepth -= 1 }
+            if node.gaps.contains(node.children.count) { gap() }
+            // The last choice of a list is no name for the box after it: a click on it would go into the box.
+            if role == "List", subrole.isEmpty { edge = snap.entries.count }
+        }
         if skipRoles.contains(role) || ["MinimizeButton", "ZoomButton", "FullScreenButton"].contains(subrole) { return }
         if role == "Sheet" || role == "Drawer" { snap.windows.append(ElementKey(element)) }
         if role == "Sheet", !node.children.contains(where: { $0.role == "Sheet" }) { note("# sheet \"\(clip(text(node[.description]), 40))\" (answer it first)") }

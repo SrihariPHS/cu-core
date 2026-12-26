@@ -178,6 +178,7 @@ func write(_ e: AXUIElement, _ attribute: String, _ string: String) -> Bool {
     guard setAttr(e, attribute, string as CFString) else { return false }
     var pid: pid_t = 0
     if AXUIElementGetPid(e, &pid) == .success {
+        memory(pid).wroteAt = CACurrentMediaTime()
         // Not through `post`: no step has to wait for this one.
         NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent?.postToPid(pid)
     }
@@ -212,7 +213,7 @@ private func arrived(_ string: String, in field: AXUIElement, after before: Stri
         if CACurrentMediaTime() - nudged > 0.04 { nudged = CACurrentMediaTime(); nudge(pid, field) }
         if now != before, (now as NSString).length >= want { return }
         // What was chosen, and is gone now, is not always told: all of the new text is there, and was not before.
-        if now != before, !string.isEmpty, now.contains(string), !before.contains(string) { return }
+        if now != before, CACurrentMediaTime() - since > 0.05, !string.isEmpty, now.contains(string), !before.contains(string) { return }
         if CACurrentMediaTime() - since > (now == before ? 0.6 : 1) { return }
         nap(0.01)
     }
