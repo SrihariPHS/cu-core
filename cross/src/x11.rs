@@ -319,8 +319,7 @@ impl X {
                 self.device = None;
                 self.changes = 0;
             }
-            // A desktop that never settles can wait for the next act or the next agent.
-            if self.going.is_empty() || self.changes >= 8 { return true; }
+            if self.going.is_empty() { return true; }
             if Instant::now() < self.retry { return false; }
             if !self.park() { return self.try_later(); }
             self.rounds = 3;
@@ -341,9 +340,11 @@ impl X {
         self.old.is_empty() && free.is_none() && self.device.is_none()
     }
 
+    /// How long the guard may sleep: a desktop that does not settle is tried again every few seconds.
+    pub fn nap(&self) -> Duration { if self.rounds == 0 { self.retry.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(5), Duration::from_millis(200)) } else { Duration::from_millis(5) } }
     fn try_later(&mut self) -> bool {
         self.retry = Instant::now() + Duration::from_millis(50 << self.changes);
-        self.changes += 1;
+        self.changes = (self.changes + 1).min(6);
         false
     }
 
