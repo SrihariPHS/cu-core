@@ -19,7 +19,7 @@
 <label>Delivery time <input id=at type=time></label>
 <button id=ask onclick="setTimeout(()=>{state.asked=confirm('Really?');send()},300)">Ask me</button>
 <button id=submit>Place order</button><p id=out></p>
-<p id=cake></p>
+<p id=cake></p><p id=tickets></p>
 <table id=bills border=1><tr><th></th><th>January<th>February<th>March<tr><th>Water<td><input value=24><td><input value=27><td><input value=12><tr><th>Gas<td>7<td>7<td>9</table>
 <input id=find role=combobox aria-label="Find a command" aria-expanded=true aria-controls=commands><ul id=commands role=listbox aria-label=Commands><li id=c0 role=option>Add project<li id=c1 role=option>Archive project<li id=c2 role=option>Remove project</ul>
 <div id=crowd aria-label=Crowd></div>
@@ -42,6 +42,12 @@ for(const t of['mousedown','mouseup','contextmenu','dblclick'])$('c').addEventLi
 $('submit').onclick=()=>{state.submitted=true;send();$('out').textContent='Order placed for '+(state.name||'nobody')};
 // Redraws itself after every press, as many pages do: the button that was pressed is gone.
 const draw=()=>{$('cake').innerHTML='<button id=more>Add a candle</button> '+(state.candles||0)+' candles';$('more').onclick=()=>{state.candles=(state.candles||0)+1;send();draw()}};draw();
+// A previous action can replace a button while the next press is on its way.
+function tickets() {
+  $('tickets').innerHTML='<button>Add a ticket</button> '+(state.tickets||0)+' tickets';
+  $('tickets').firstChild.onclick=()=>setTimeout(()=>{state.tickets=(state.tickets||0)+1;tickets();send()}, 100+Math.random()*400);
+}
+tickets();
 // Saved when a box is left, as most sheets on pages do.
 $('bills').addEventListener('change',e=>{state.bill=e.target.closest('td').cellIndex+'='+e.target.value;send()});
 $('tray').addEventListener('dragover',e=>e.preventDefault());
