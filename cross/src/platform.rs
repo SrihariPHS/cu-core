@@ -137,8 +137,8 @@ pub trait Platform {
     fn front(&mut self) -> Option<u64>;
     /// `back`: it is the user's window, which gets the front back after an agent was asked to work in front.
     fn bring_to_front(&mut self, key: u64, back: bool) -> bool;
-    /// A new act begins, and no window is the agent's to use with the real mouse and keyboard until it is brought to the front for that.
-    fn own_front(&mut self) {}
+    /// Real input is allowed only during the act that brought a window forward.
+    fn release_front(&mut self) {}
     /// Is the user in this window, while the agent's own one is still there? Then the app calling it the active one is no news.
     fn users(&mut self, _key: u64, _own: u64) -> bool { false }
     /// Is this window one of that app's, also if it is none to work in?

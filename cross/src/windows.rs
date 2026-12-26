@@ -92,7 +92,7 @@ pub struct Windows {
     /// When something was last done to a page, which may answer by drawing itself anew.
     stirred: Cell<Option<Instant>>,
     /// The button of a page that was pressed last.
-    pressed: RefCell<Option<El>>,
+    pressed: Option<(El, Instant)>,
     /// What the next click is meant for.
     aim: Option<El>,
     /// The window an act with `foreground` brought up. While it is in front, real input is used.
@@ -554,7 +554,7 @@ impl Windows {
             let step = Step { walk: e(control().and_then(|c| uia.CreateTreeWalker(&c)), "UI Automation")?, ask: e(ask(), "UI Automation")? };
             let all = request(true).ok();
             let view = request(false).ok().or_else(|| all.clone());
-            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), why: None, stirred: Cell::new(None), pressed: RefCell::default(), aim: None, front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
+            Ok(Windows { uia, view, all, step, turn: None, guard: Guard::new(), focus: HashMap::new(), why: None, stirred: Cell::new(None), pressed: None, aim: None, front: None, woken: HashSet::new(), work: RefCell::default(), awake: Awake::new() })
         }
     }
 
@@ -1448,13 +1448,28 @@ impl Platform for Windows {
             const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
             let (mut aside, mut alike) = (None, None);
             if on_page(el) && matches!(x_kind(el), UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId) {
-                let last = self.pressed.replace(Some(el.clone()));
+                let last = self.pressed.take();
+                // An Invoke on the old button can succeed without reaching the page if the previous press replaces
+                // it in flight. Only a repeat on that same instance needs to wait for its reply. If it disappears,
+                // resolve the next press afresh, before sending anything. Never replay a press in doubt.
+                if let Some((previous, sent)) = &last {
+                    if previous == el && x_kind(el) == UIA_ButtonControlTypeId {
+                        if let Some(x) = &el.e {
+                            while sent.elapsed() < Duration::from_secs(1) {
+                                if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
+                                if x.CurrentControlType().is_err() { return Err(REPLACED.into()); }
+                                std::thread::sleep(Duration::from_millis(16));
+                            }
+                        }
+                    }
+                }
                 if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                    aside = self.step_aside(el, last.as_ref());
+                    aside = self.step_aside(el, last.as_ref().map(|(e, _)| e));
                     if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let kind = x_kind(el); let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
                     if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
                     if !(if aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
                 }
+                self.pressed = Some((el.clone(), Instant::now()));
             }
             // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
             // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
@@ -1843,11 +1858,15 @@ impl Platform for Windows {
         if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
         // What gets the keyboard is scrolled into view by Windows Forms, and with the first of two clicks the second would go elsewhere.
+        let mut control = false;
         if let (Mouse::Click { right: false, count: 2.. }, Some(_)) = (&what, &aim) {
             let h = self.under(top, at).0;
-            if h != top && class(h).starts_with("WindowsForms") && gui(top).hwndFocus != h && self.give_keys(top, h) && !caught_up(h, 1000) { return Err(GONE.into()); }
+            control = h != top && class(h).starts_with("WindowsForms");
+            if control && gui(top).hwndFocus != h && self.give_keys(top, h) && !caught_up(h, 1000) { return Err(GONE.into()); }
         }
-        if self.real(w) {
+        // The real mouse goes to a place on the screen, and a window that moves just then slips away under it. What is told to a control
+        // of its own moves along with that.
+        if self.real(w) && !(control && mods == Mods::default()) {
             at = place(self, at).ok_or(GONE)?;
             // The real mouse touches whatever lies on top there.
             let ends = if let Mouse::Drag { to } = &what { vec![at, *to] } else { vec![at] };
@@ -1955,7 +1974,7 @@ impl Platform for Windows {
         if let Some(h) = from.filter(|_| ok) { self.guard.arm(app_pid(h), "", Duration::from_secs(3)); self.guard.0 .0.lock().unwrap().user = key as isize; }
         ok
     }
-    fn own_front(&mut self) { self.front = None; }
+    fn release_front(&mut self) { self.front = None; }
     fn users(&mut self, key: u64, own: u64) -> bool {
         let (user, own) = (window_of(key), window_of(own));
         let there = unsafe { IsWindow(Some(own)).as_bool() && IsWindowVisible(own).as_bool() && GetForegroundWindow() == user };
