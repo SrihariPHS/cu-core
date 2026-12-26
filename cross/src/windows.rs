@@ -424,6 +424,19 @@ fn covered(ours: HWND, at: Point) -> Option<String> {
 
 /// For the trace.
 fn tick() -> u32 { unsafe { windows::Win32::System::SystemInformation::GetTickCount() } }
+/// Bring an app to the front together with it. Otherwise it only hears later that it is there, and one that is just drawing itself anew
+/// loses the front again, so that the user's window has it for a blink in between. Not one that hangs, which would hold us up.
+fn join_front(h: HWND) -> bool {
+    unsafe {
+        if IsIconic(h).as_bool() || send(h, WM_NULL, 0, 0).is_none() { return false; }
+        let (me, there) = (GetCurrentThreadId(), thread(h).0);
+        if there == me || !AttachThreadInput(me, there, true).as_bool() { return false; }
+        let ok = SetForegroundWindow(h).as_bool() && GetForegroundWindow() == h;
+        let _ = AttachThreadInput(me, there, false);
+        if !ok && std::env::var_os("CU_TRACE").is_some() { eprintln!("{} the front was not taken at once", tick()); }
+        ok
+    }
+}
 fn to_front(h: HWND) -> bool {
     unsafe {
         if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
@@ -1904,11 +1917,9 @@ impl Platform for Windows {
     fn turn(&self, name: &str, ms: u64) -> Option<Turn> { Turn::take(name, ms) }
     fn front(&mut self) -> Option<u64> { Some(self.hidden_front().unwrap_or_else(|| unsafe { GetForegroundWindow() })).filter(|h| !h.is_invalid()).map(key_of) }
     fn bring_to_front(&mut self, key: u64, back: bool) -> bool {
-        // One that is just drawing itself anew loses the front again while it does, and the user's window has it for a blink in between.
-        if !back { send(window_of(key), WM_NULL, 0, 0); }
         let from = self.guard.stand_down(key as isize, back);
         unlock_front();
-        let ok = to_front(window_of(key));
+        let ok = !back && join_front(window_of(key)) || to_front(window_of(key));
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} front {} \"{}\"{}", tick(), if back { "given back to" } else { "given to" }, title(window_of(key)), if ok { "" } else { ", which did not take it" }); }
         // Only the window an agent was given may get real keys and the real mouse, not the one the user has back.
         self.front = (ok && !back).then_some(key as isize);
