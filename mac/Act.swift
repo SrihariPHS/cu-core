@@ -1751,13 +1751,30 @@ final class Act {
         let said: CFTypeRef = isWeb(e) ? (want == want.rounded() ? String(Int(want)) : String(want)) as CFString : want as CFNumber
         if !(isWeb(e) && isChromium(pid)), setAttr(e, kAXValueAttribute, said) { _ = arrive() }  // Chromium says yes to that and does nothing
         if off() <= exact { return }
-        // One step up or down shows how far a step goes.
+        // One step up or down shows how far a step goes. A slider in Chromium says yes to that too and stays where it is, but it takes
+        // the arrow keys, and a click on its track.
+        let byKeys = isSlider && isWeb(e) && isChromium(pid)
         var step = 0.0
         func nudge() -> Bool {
             let was = read()
-            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction), settledFor(1.2, { read() != was }) else { return false }
+            if byKeys {
+                if !same(focusedElement(pid), e) { _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue) }
+                do { try pressKey(was < want ? "up" : "down", pid, keys: true) } catch { return false }
+            } else { guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return false } }
+            guard settledFor(byKeys ? 0.6 : 1.2, { read() != was }) else { return false }
             step = abs(read() - was)
             return true
+        }
+        func spot(_ v: Double, in f: CGRect) -> CGPoint {
+            let vertical = f.height > f.width, t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
+            return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
+        }
+        if byKeys, hi > lo, off() > (hi - lo) * 0.02 {
+            let was = read()
+            _ = try point(.element(e))  // brings it into view
+            _ = read()                  // it can have been drawn anew meanwhile
+            if let f = frame(e) { let p = spot(want, in: f); clickAt(p, pid, ground(of: .element(e), at: p)); syncEvents(); _ = settledFor(0.8) { read() != was } }
+            if off() <= exact { return }
         }
         let start = off()
         if nudge(), off() > start { _ = nudge() }  // it was as near as a step can bring it: back
@@ -1767,14 +1784,9 @@ final class Act {
         if off() > near, between || off() > step * 6, isSlider, hi > lo {
             _ = try point(.element(e))  // brings it into view: out of it, it has no place to click
             guard let f = frame(e) else { throw CUError(gone, .unfound) }
-            let vertical = f.height > f.width
-            func spot(_ v: Double) -> CGPoint {
-                let t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
-                return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
-            }
             var aim = want
             for _ in 0..<6 {
-                let start = read(), p = spot(min(hi, max(lo, aim)))
+                let start = read(), p = spot(min(hi, max(lo, aim)), in: f)
                 clickAt(p, pid, ground(of: .element(e), at: p))
                 syncEvents()
                 guard settledFor(0.8, { read() != start }), off() > (between ? near : max(near, step * 2)) else { break }
@@ -1786,7 +1798,7 @@ final class Act {
         if off() <= exact { return }
         /// It goes in steps, and this is the nearest one. Further off is not what was asked for.
         func nearest() throws {
-            guard off() <= max(step, (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
+            guard off() <= max(step, byKeys ? 0 : (hi - lo) * 0.02) else { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
             notes.append("closest reachable value is \(read())")
         }
         try nearest()

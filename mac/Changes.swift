@@ -7,6 +7,10 @@ let changeLock = NSLock()
 var changedAt: [pid_t: CFTimeInterval] = [:]
 var observers: [pid_t: AXObserver] = [:]
 private var subscribing = Set<pid_t>()
+/// What was handed to macOS for an app, kept for good even if the app would not have it yet: macOS goes on using it on a thread of
+/// its own after the call has come back, and letting go of it there ended this whole program.
+private struct Handed { let observer: AXObserver, app: AXUIElement, refcon: UnsafeMutableRawPointer }
+private var handed: [pid_t: Handed] = [:]
 var observerLoop: CFRunLoop?
 
 func lastChange(_ pid: pid_t) -> CFTimeInterval {
@@ -32,16 +36,21 @@ func watch(_ pid: pid_t) -> Bool {
     guard mine else { return known }
     defer { sharedLock.withLock { _ = subscribing.remove(pid) } }
     guard let loop = observerLoop else { return false }
-    var observer: AXObserver?
-    guard AXObserverCreate(pid, onChange, &observer) == .success, let observer else { return false }
-    let app = AXUIElementCreateApplication(pid)
-    let refcon = Unmanaged.passRetained(Watched(pid)).toOpaque()
+    var mineToUse = sharedLock.withLock { handed[pid] }
+    if mineToUse == nil {
+        var observer: AXObserver?
+        guard AXObserverCreate(pid, onChange, &observer) == .success, let observer else { return false }
+        let new = Handed(observer: observer, app: AXUIElementCreateApplication(pid), refcon: Unmanaged.passRetained(Watched(pid)).toOpaque())
+        sharedLock.withLock { handed[pid] = new }
+        mineToUse = new
+    }
+    guard let observer = mineToUse?.observer, let app = mineToUse?.app, let refcon = mineToUse?.refcon else { return false }
     var any = false
     for n in [kAXValueChangedNotification, kAXUIElementDestroyedNotification, kAXCreatedNotification,
               kAXFocusedUIElementChangedNotification, kAXTitleChangedNotification, kAXSelectedChildrenChangedNotification,
               kAXSelectedTextChangedNotification, kAXLayoutChangedNotification, kAXWindowCreatedNotification,
               kAXSelectedRowsChangedNotification, kAXRowCountChangedNotification, kAXMenuOpenedNotification] {
-        if AXObserverAddNotification(observer, app, n as CFString, refcon) == .success { any = true }
+        if [.success, .notificationAlreadyRegistered].contains(AXObserverAddNotification(observer, app, n as CFString, refcon)) { any = true }
     }
     guard any else { return false }
     CFRunLoopAddSource(loop, AXObserverGetRunLoopSource(observer), .defaultMode)
