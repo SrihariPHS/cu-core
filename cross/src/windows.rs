@@ -594,14 +594,8 @@ impl Windows {
         shut();
         trace("shut");
         if done || !self.keyboard(window_of(w.key), el) { return Ok(done); }
-        // One by one, as with the arrow keys, and only while they go to this box. One that cannot be chosen is passed over.
-        for _ in 0..names.len() * 2 {
-            let was = reads();
-            let Some(now) = names.iter().position(|n| *n == was).filter(|_| !took()) else { break };
-            if !unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool()) { trace("it has lost the caret"); break; }
-            self.key(w, if at > now { "down" } else { "up" }, Mods::default())?;
-            if !self.wait(window_of(w.key), 400, &|| took() || reads() != was) { break; }
-        }
+        // One by one, as with the arrow keys. All at once: the page may put another box there after the first, which gets the rest.
+        if let Some(now) = names.iter().position(|n| *n == reads()) { for _ in 0..at.abs_diff(now) { self.key(w, if at > now { "down" } else { "up" }, Mods::default())?; } }
         Ok(self.wait(window_of(w.key), 600, &took))
     }
 

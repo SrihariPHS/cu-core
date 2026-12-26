@@ -56,6 +56,8 @@ struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<S
     /// What was on the screen when the act began, and that until something was written into a box since.
     begun: HashSet<String>, start: HashSet<String>,
     miss: Miss,
+    /// The screen was read since the act began.
+    looked: bool,
     /// This step is being done once more.
     again: bool,
 }
@@ -296,12 +298,12 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
     fn reread(&mut self, act: &mut Act, search: Option<&str>) -> Res<Screen<P::El>> {
-        act.stale = false;
+        (act.stale, act.looked) = (false, true);
         self.follow(act)?;
         self.read(&act.app.clone(), search, false)
     }
@@ -347,7 +349,10 @@ impl<P: Platform> Engine<P> {
         let Some((e, v, old)) = self.wrote.clone() else { return false };
         if self.p.alive(&e) { return false; }
         self.wrote = None;
-        let Some(now) = self.now(act, &e) else { return false };
+        // While the app draws, what takes its place may not be there yet, or not have its name.
+        let (app, mut there) = (act.app.clone(), None);
+        self.until(&app, 400, |s| { there = s.now(act, &e); there.is_some() });
+        let Some(now) = there else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         if self.p.text(&now) != old || same(&old, &said) { return false; }
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
@@ -371,8 +376,9 @@ impl<P: Platform> Engine<P> {
         left
     }
 
-    /// What is there before a box is written into: whatever comes up later may be an answer to that.
-    fn before_writing(&self, act: &mut Act) { if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
+    /// What is there before a box is written into: whatever comes up later may be an answer to that. The last look of the act before can
+    /// be of a screen that was only half drawn, and then the rest of it would be taken for new.
+    fn before_writing(&mut self, act: &mut Act) { if !act.looked { self.p.quiet(&act.app, 60); let _ = self.reread(act, None); } if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
 
     /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows the
     /// new text and nothing has been saved. `back`: the caret goes back into it afterwards, because a Return may be next.
