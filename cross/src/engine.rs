@@ -27,6 +27,13 @@ struct Memory<E> { screen: Option<Screen<E>>, ids: Ids<E>, window: Option<u64>, 
 /// there to press yet. Undone: nothing came of it, and trying again does no harm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Miss { Final, Unfound, Undone }
+
+/// The app put another thing where the one to be pressed was, and it is certain that nothing was pressed. This is no failed attempt: an app
+/// can do so any number of times in a row, so what limits it is time and not a number of tries.
+fn replaced(why: &str) -> bool { why.contains("has just put") }
+/// It may have been pressed: never again without a look.
+fn doubtful(why: &str) -> bool { why.contains("cannot be told if the press counted") }
+fn out_of_time(act: &Act, begun: Instant) -> bool { begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() }
 /// How the pixels of the last picture map to the screen: its window, its size and the screen's pixels in one of its own.
 #[derive(Clone, Copy)]
 struct Shot { window: u64, w: f64, h: f64, scale: f64 }
@@ -48,9 +55,11 @@ pub struct Engine<P: Platform> { p: P, apps: HashMap<u32, Memory<P::El>>,
 struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<String>, look: Option<Vec<u8>>, focused: Option<u64>, seen: Vec<u64>,
     /// The dialogs that were open before the last step, and the windows, if that step gave a command that asks something first.
     modals: Vec<u64>, question: Option<Vec<u64>>,
-    /// What was on the screen when the act began.
-    start: HashSet<String>,
+    /// What was on the screen when the act began, and that until something was written into a box since.
+    begun: HashSet<String>, start: HashSet<String>,
     miss: Miss,
+    /// The screen was read since the act began.
+    looked: bool,
     /// This step is being done once more.
     again: bool,
 }
@@ -291,12 +300,12 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.writing, self.wrote) = (None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
     fn reread(&mut self, act: &mut Act, search: Option<&str>) -> Res<Screen<P::El>> {
-        act.stale = false;
+        (act.stale, act.looked) = (false, true);
         self.follow(act)?;
         self.read(&act.app.clone(), search, false)
     }
@@ -332,23 +341,46 @@ impl<P: Platform> Engine<P> {
         let id = |s: &Self, e: &P::El| s.apps.get(&act.app.pid).and_then(|m| m.ids.id(e)).cloned();
         let (to, from) = (id(self, e), id(self, filled));
         // A cell is known by its row: "e12c3" is in e12.
-        if to == from || !to.is_some_and(|id| act.start.contains(id.split('c').next().unwrap_or(&id))) { return Ok(t); }
-        self.written_still(act);
-        if self.leave_box(act, false) { self.resolve(act, r, need) } else { Ok(t) }
+        if to == from || !to.is_some_and(|id| self.was_there(act, id.split('c').next().unwrap_or(&id))) { return Ok(t); }
+        if self.leave_written(act, false) { self.resolve(act, r, need) } else { Ok(t) }
     }
 
     /// The app may have drawn a box anew after it was set and before it was left, from what it knew until then. Then it is set again.
-    fn written_still(&mut self, act: &mut Act) {
-        let Some((e, v, old)) = self.wrote.take() else { return };
-        if self.p.alive(&e) { return; }
-        let Some(now) = self.now(act, &e) else { return };
+    /// True if it was.
+    fn written_still(&mut self, act: &mut Act) -> bool {
+        let Some((e, v, old)) = self.wrote.clone() else { return false };
+        if self.p.alive(&e) { return false; }
+        self.wrote = None;
+        // While the app draws, what takes its place may not be there yet, or not have its name.
+        let (app, mut there) = (act.app.clone(), None);
+        self.until(&app, 400, |s| { there = s.now(act, &e); there.is_some() });
+        let Some(now) = there else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-        if self.p.text(&now) != old || same(&old, &said) { return; }
+        if self.p.text(&now) != old || same(&old, &said) { return false; }
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
         if let Err(why) = self.set(act, &now, &v) { act.notes.push(format!("the app drew a box anew that had been set, and it could not be set again: {why}")); }
+        true
     }
 
-    /// What is there before a box is written into: whatever comes up later may be an answer to that.
-    fn before_writing(&self, act: &mut Act) { if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
+    /// Leave the box that was written into with that in it. The app can draw it anew at any moment until it has been left, also between
+    /// a look at it and the leaving, and then what was left was an empty one. So it is looked at again after that.
+    fn leave_written(&mut self, act: &mut Act, back: bool) -> bool {
+        let mut left = false;
+        let begun = Instant::now();
+        loop {
+            self.written_still(act);
+            if self.leave_box(act, back) { left = true; }
+            // Also if it was not left: the app can have drawn it anew, without the caret, just before that.
+            if !self.written_still(act) { break; }
+            if out_of_time(act, begun) { act.notes.push("the app keeps drawing the box anew while it is being set: look at what it says now".into()); break; }
+        }
+        self.wrote = None;
+        left
+    }
+
+    /// What is there before a box is written into: whatever comes up later may be an answer to that. The last look of the act before can
+    /// be of a screen that was only half drawn, and then the rest of it would be taken for new.
+    fn before_writing(&mut self, act: &mut Act) { if !act.looked { self.p.quiet(&act.app, 60); let _ = self.reread(act, None); } if let Some(s) = self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()) { act.start = s.entries.iter().map(|e| e.id.clone()).collect(); } }
 
     /// Many pages take note of a box only when it is left, which a person does by pressing somewhere else. Until then it shows the
     /// new text and nothing has been saved. `back`: the caret goes back into it afterwards, because a Return may be next.
@@ -376,6 +408,18 @@ impl<P: Platform> Engine<P> {
         Some(e)
     }
 
+    /// What was read while the app drew its page anew had no name yet and got an id of its own. So it is known by its kind and name, if there
+    /// is one such thing, and if this is still the page the step began on: the next page of a form can ask for a name as well.
+    fn called_the_same(&self, act: &Act, id: &str, screen: &Screen<P::El>) -> Option<P::El> {
+        let known = &self.apps.get(&act.app.pid)?.ids.known;
+        let e = known.get(id).filter(|e| !e.label.is_empty())?;
+        let alike = |a: &Entry<P::El>, b: &Entry<P::El>| a.role == b.role && a.label == b.label;
+        let was: Vec<_> = act.start.iter().filter_map(|id| known.get(id)).filter(|x| !x.label.is_empty()).collect();
+        if was.iter().filter(|x| screen.entries.iter().any(|y| alike(x, y))).count() * 5 < was.len() * 4 { return None; }
+        let mut same = screen.entries.iter().filter(|x| alike(x, e));
+        match (same.next().and_then(|x| x.target.clone()), same.next()) { (Some(Target::El(t)), None) => Some(t), _ => None }
+    }
+
     /// The element itself, or what took its place if the app has made that part of its screen anew. None if it is gone.
     fn now(&mut self, act: &mut Act, e: &P::El) -> Option<P::El> {
         if self.p.alive(e) { return Some(e.clone()); }
@@ -383,7 +427,7 @@ impl<P: Platform> Engine<P> {
         let stale = act.stale;
         let screen = self.reread(act, None).ok()?;
         act.stale = stale;
-        Ids::on(&id, &screen)
+        Ids::on(&id, &screen).or_else(|| self.called_the_same(act, &id, &screen))
     }
 
     /// Wait until this is true of an element, or of what takes its place meanwhile.
@@ -630,7 +674,7 @@ impl<P: Platform> Engine<P> {
                     if entry.role == "Row" && self.p.select(e) { return Ok(()); }
                 }
                 // An error says that it was not pressed.
-                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") { Miss::Final } else { Miss::Undone })?;
+                let pressed = self.p.press(e).inspect_err(|x| act.miss = if x.contains("disabled") || doubtful(x) { Miss::Final } else { Miss::Undone })?;
                 if pressed || self.p.select(e) { return Ok(()); }
             }
         }
@@ -643,7 +687,9 @@ impl<P: Platform> Engine<P> {
         // The picture takes a while, in which the thing can move: it comes before the place is looked up, not after.
         if act.look.is_none() { act.look = self.look(&act.app.clone()); }
         let at = self.point(act, t)?;
+        self.p.aim(if let Target::El(e) = t { Some(e) } else { None });
         let r = self.mouse(act, at, Mouse::Click { right, count }, mods);
+        self.p.aim(None);
         // Something else was there: a page may have moved in that very moment.
         if r.is_err() { act.miss = Miss::Undone; }
         r
@@ -669,7 +715,7 @@ impl<P: Platform> Engine<P> {
             let said = act.notes.len();
             (act.miss, act.again) = (Miss::Final, turn > 0);
             let Err(why) = self.run(act, step) else { return Ok(()) };
-            if waits || act.miss == Miss::Final || turn == 2 || begun.elapsed() > Duration::from_secs(5) || Instant::now() >= act.end || stopped() { return Err(why); }
+            if waits || act.miss == Miss::Final || doubtful(&why) || turn >= 2 && !replaced(&why) || out_of_time(act, begun) { return Err(why); }
             // An option of a drop-down that the step before opened, and that says what it offers only while it is open.
             if let (Some((e, names)), Step::Click { on: Ref::Name(n), right: false, count: 1, mods, .. }, Miss::Unfound) = (&list, step, act.miss) {
                 if names.is_empty() && *mods == Mods::default() && self.set(act, &e.clone(), &Value::from(n.as_str())).is_ok() { act.notes.truncate(said); act.stale = true; return Ok(()); }
@@ -684,7 +730,7 @@ impl<P: Platform> Engine<P> {
             self.p.quiet(&act.app, 600);
             act.stale = true;
         }
-        unreachable!("the third turn is the last")
+        unreachable!("one of the turns is the last")
     }
 
     fn open_again(&mut self, act: &mut Act, e: &P::El) -> bool {
@@ -762,7 +808,7 @@ impl<P: Platform> Engine<P> {
                     let entry = self.entry(act, e);
                     let role = entry.as_ref().map_or("", |x| x.role);
                     // One that was open closes now, and what is clicked next may be in it all the same.
-                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) || x.open() == Some(true) && x.role != "Row" || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); }
+                    if role != "PopUpButton" && entry.is_some_and(|x| x.open() == Some(false) && x.role != "Row" || x.open() == Some(true) && x.role != "Row" || x.open().is_none() && matches!(x.role, "MenuButton" | "MenuItem")) { self.opened = Some(e.clone()); }
                     if role == "PopUpButton" {
                         let names = self.p.offers(e);
                         if names.is_empty() { if let Some(m) = self.apps.get_mut(&act.app.pid) { m.list = Some((e.clone(), names)); } }
@@ -774,17 +820,27 @@ impl<P: Platform> Engine<P> {
                     }
                 }
                 for i in 0..*times {
+                    act.miss = Miss::Final;
+                    let mut r = Ok(());
                     if i > 0 {
                         self.p.quiet(&act.app, 300);
                         act.stale = true;
-                        if let Target::El(e) = &t { t = match self.now(act, e) { Some(e) => Target::El(e), None => self.resolve(act, on, Need::Any)? }; }
+                        if let Target::El(e) = &t { match self.now(act, e).map_or_else(|| self.resolve(act, on, Need::Any), |e| Ok(Target::El(e))) { Ok(now) => t = now, Err(why) => r = Err(why) } }
                     }
-                    act.miss = Miss::Final;
-                    let mut r = self.click(act, &t, *right, *count, *mods);
+                    if r.is_ok() { act.miss = Miss::Final; r = self.click(act, &t, *right, *count, *mods); }
                     // Pressed twice of three times is not to be begun again: only the one that did not come about is.
-                    if i > 0 && r.is_err() {
-                        if act.miss == Miss::Undone { self.p.quiet(&act.app, 300); t = self.resolve(act, on, Need::Any)?; r = self.click(act, &t, *right, *count, *mods); }
+                    if i > 0 {
+                        let begun = Instant::now();
+                        while let Err(why) = &r {
+                            if act.miss != Miss::Undone || act.again && !replaced(why) || out_of_time(act, begun) { break; }
+                            act.again = true;
+                            self.p.quiet(&act.app, 300);
+                            act.stale = true;
+                            act.miss = Miss::Final;
+                            r = match self.resolve(act, on, Need::Any) { Ok(now) => { t = now; self.click(act, &t, *right, *count, *mods) } Err(why) => Err(why) };
+                        }
                         act.miss = Miss::Final;
+                        r = r.map_err(|why| format!("pressed {i} of {times} times, and then: {why}"));
                     }
                     r?;
                 }
@@ -815,21 +871,58 @@ impl<P: Platform> Engine<P> {
                 if into.is_none() { at = self.caret_back(act); }
                 let all = std::mem::take(&mut self.all);
                 let was = at.as_ref().map(|e| (e.clone(), self.p.text(e)));
+                let notes = act.notes.len();
                 self.type_in(act, s, at, into.is_some())?;
                 // Drawn anew between the choice of all of it and the first letter: then the old text is still there, beside the new.
-                if let (true, Some((e, old))) = (all && !s.is_empty(), &was) { if let Some(e) = self.now(act, e) {
+                // Or at a line end in it, where a box may be done with what it has: then the rest of the lines went nowhere.
+                if let (true, Some((original, old))) = (!s.is_empty() && (all || s.contains('\n')), &was) { if let Some(mut e) = self.now(act, original) {
                     let now = self.p.text(&e);
-                    if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
+                    let whole = if all { s.clone() } else { format!("{old}{s}") };
+                    if (all || now.len() > old.len()) && interrupted(&now, &whole, if all { old } else { "" }, e != *original) {
+                        // The line break was part of the text. Set the complete value only if that exact fragment
+                        // is still there. Replaying the keys could submit a form twice or type in another field.
+                        act.miss = Miss::Final;
+                        if self.p.text(&e) != now || !self.p.set_text(&e, &whole) ||
+                            !self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == whole) {
+                            return Err("the field took only part of the replacement; check it before typing again".into());
+                        }
+                        act.notes.truncate(notes);
+                        // A following Tab must leave this editor, even if the old one had the focus.
+                        let w = self.enter(act)?;
+                        if !self.p.focus(&w, &e) { return Err("the replacement was saved but the new editor did not take the caret".into()); }
+                        self.writing = Some(e.clone());
+                        self.filled = Some((e.clone(), into.is_some()));
+                        self.wrote = Some((e, Value::from(whole), now));
+                        return Ok(());
+                    }
+                    if all && !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
                 } }
-                if let Some((e, old)) = was.filter(|x| self.p.alive(&x.0)) {
+                if let Some((e, old)) = was {
                     let now = self.p.text(&e);
-                    if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
+                    if !self.p.alive(&e) {
+                        // Drawn anew already, before anybody could look at it: what it said then is known if it was all of it.
+                        if (all || old.is_empty()) && !s.is_empty() && !s.contains(['\n', '\t']) { self.wrote = Some((e, Value::from(s.as_str()), old)); }
+                    } else if now != old && !now.is_empty() && !hidden(&now) { self.wrote = Some((e, Value::from(now), old)); }
                 }
             }
             Step::Key(keys, times) => {
                 self.caret_back(act);
-                self.wrote = None; // from here on the app may send it off or tidy it up
+                let wrote = self.wrote.take(); // from here on the app may send it off or tidy it up
                 for _ in 0..*times { for (k, m) in keys { self.with_input(act, |x, w| x.p.key(w, k, *m))?; } }
+                // Tab only leaves the box. The app can have drawn that anew just before, and then an empty one was left.
+                if let ([(k, m)], 1, Some(_)) = (&keys[..], *times, &wrote) { if k == "tab" && !(m.ctrl || m.alt || m.meta) {
+                    self.wrote = wrote;
+                    let begun = Instant::now();
+                    self.p.quiet(&act.app, 150);
+                    while self.written_still(act) && !out_of_time(act, begun) {
+                        let (Some((e, ..)), Ok(w)) = (self.wrote.clone(), self.enter(act)) else { break };
+                        if !self.p.focus(&w, &e) { break; }
+                        self.with_input(act, |x, w| x.p.key(w, k, *m))?;
+                        self.filled = None;
+                        self.p.quiet(&act.app, 150);
+                    }
+                    self.wrote = None;
+                } }
                 if keys.iter().any(|(k, _)| matches!(k.as_str(), "tab" | "return" | "enter" | "escape" | "esc")) { self.writing = None; }
                 self.all = self.writing.is_some() && keys.last().is_some_and(|(k, m)| k == "a" && *m == Mods { ctrl: true, ..Mods::default() });
             }
@@ -862,7 +955,8 @@ impl<P: Platform> Engine<P> {
                 let w = self.enter(act)?;
                 if !self.p.focus(&w, &e) && is_text(self.role(act, &e)) { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?; }
                 let now = self.p.text(&e);
-                if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
+                if !self.p.alive(&e) { self.wrote = Some((e.clone(), Value::from(want), whole)); }
+                else if now != whole && !now.is_empty() { self.wrote = Some((e.clone(), Value::from(now), whole)); }
                 self.filled = Some((e, true));
                 if *all { act.notes.push(format!("replaced \"{}\" in {turns} place{}", clip(find, 40), if turns == 1 { "" } else { "s" })); }
                 else if found.len() > 1 { act.notes.push(format!("\"{}\" occurs {} times; replaced the first (all:true replaces every one)", clip(find, 40), found.len())); }
@@ -904,7 +998,7 @@ impl<P: Platform> Engine<P> {
             Step::ScrollTo(on) => { let e = self.element(act, on, Need::Any)?; if !self.p.scroll_into_view(&e) { return Err("this element cannot scroll into view by itself: use scroll".into()); } }
             Step::Move(p) => { let w = self.window(&act.app.clone())?.0; self.p.place(&w, Some(*p), None); }
             Step::Size(p) => { let w = self.window(&act.app.clone())?.0; self.p.place(&w, None, Some(*p)); }
-            Step::Focus => { let w = self.window(&act.app.clone())?.0; if !self.p.bring_to_front(w.key) { return Err("could not bring it to the front".into()); } }
+            Step::Focus => { let w = self.window(&act.app.clone())?.0; if !self.p.bring_to_front(w.key, false) { return Err("could not bring it to the front".into()); } }
             Step::Quit => { for w in self.p.windows(&act.app)? { if !w.popup && !self.p.close(&w) { return Err("could not close its window".into()); } } }
             _ => unreachable!("handled in run"),
         }
@@ -1103,15 +1197,18 @@ impl<P: Platform> Engine<P> {
     fn write(&mut self, act: &mut Act, e: &mut P::El, s: &str) -> Res<()> {
         if self.p.set_text(e, s) && self.becomes(act, e, 300, |x, e| x.p.text(e) == s) {
             // The next key belongs in this field.
-            let w = self.enter(act)?;
-            for _ in 0..3 {
-                // The page may have taken note of it at once, and drawn the box anew.
+            let (w, begun, mut lost) = (self.enter(act)?, Instant::now(), false);
+            loop {
+                if out_of_time(act, begun) { return Err("the app keeps drawing this box anew, and what was written into it was lost".into()); }
+                // The page may have taken note of it at once, and drawn the box anew. Or it knew nothing of it yet when it did, and the new
+                // one says what the old one said before.
                 let Some(now) = self.now(act, e) else { return Ok(()) };
+                lost |= now != *e;
                 *e = now;
-                if self.p.focus(&w, e) { return Ok(()); }
-                if self.p.alive(e) { return self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()); }
+                if lost && self.p.text(e) != s && !(self.p.set_text(e, s) && self.p.text(e) == s) { sleep(20); continue; }
+                let focused = self.p.focus(&w, e);
+                if self.p.alive(e) { return if focused { Ok(()) } else { self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default()) }; }
             }
-            return Ok(());
         }
         // The app ignores set values: select everything and type over it. Once more if the box was made anew under the keys.
         let (mut said, app) = (String::new(), act.app.clone());
@@ -1333,28 +1430,38 @@ impl<P: Platform> Engine<P> {
         let app = self.launch(arg(a, "app").unwrap_or(""), None)?;
         // One agent at a time, or the second would take the first one's app for the user's and go back to that.
         let _turn = if flag(a, "foreground") { Some(self.p.turn("front", 20000).ok_or("another agent is using the foreground; try again, or work in the background")?) } else { None };
+        // If the first read fails, the user's window must still be in front.
+        let first = app.pid;
+        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
         let before_front = if flag(a, "foreground") {
             let front = self.p.front();
             let w = self.window(&app)?.0;
-            if !self.p.bring_to_front(w.key) { return Err(format!("could not bring {} to the front", app.name)); }
+            if !self.p.bring_to_front(w.key, false) { return Err(format!("could not bring {} to the front", app.name)); }
             Some((front, w.key))
         } else { None };
-        let first = app.pid;
-        let before = match self.apps.get(&first).and_then(|m| m.screen.clone()) { Some(s) => s, None => self.read(&app, None, false)? };
         let there = app.clone();
         let mut act = self.begin(app);
         let result = self.run_all(&mut act, &steps, first, &before, a);
         self.exit(&mut act);
-        let Some((Some(front), ours)) = before_front else { return result };
+        // A {focus} step also grants real input, even without a window to restore.
+        let result = match before_front {
+            Some((Some(front), ours)) => self.restore_front(front, ours, &there, result),
+            _ => result,
+        };
+        self.p.release_front();
+        result
+    }
+
+    fn restore_front(&mut self, front: u64, ours: u64, there: &AppInfo, result: Res<Reply>) -> Res<Reply> {
         // The user may have moved on to something else meanwhile: then it is theirs. What the steps set off can still
         // pull the app forward again just after, so look once more.
         // A dialog that is just closing has the front, or nobody has it for a moment, and then the window behind it does.
-        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, &there) };
-        let was_theirs = front == ours || self.p.belongs(front, &there);
+        let still_ours = |s: &mut Self| match s.p.front() { None => true, Some(now) => now == ours || now != front && s.p.belongs(now, there) };
+        let was_theirs = front == ours || self.p.belongs(front, there);
         let mut back = true;
         for _ in 0..3 {
             if was_theirs || !still_ours(self) { break; }
-            back = self.p.bring_to_front(front);
+            back = self.p.bring_to_front(front, true);
             sleep(60);
         }
         if back && (was_theirs || self.p.front() == Some(front) || !still_ours(self)) { return result; }
@@ -1379,15 +1486,18 @@ impl<P: Platform> Engine<P> {
             done.push(said);
         }
         if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) {
+            // What was written counts only once the box is left.
+            if self.wrote.is_some() || self.filled.as_ref().is_some_and(|f| f.1) { let _ = self.settle(act, None); }
             let notes: String = act.notes.iter().map(|n| format!("note: {n}\n")).collect();
             return if failed { Err(out + &notes) } else { Ok(if notes.is_empty() { "ok".to_string() } else { format!("ok\n{notes}") }.into()) };
         }
         match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
-        for n in &act.notes { out += &format!("note: {n}\n"); }
-
         let mut wants_picture = flag(a, "screenshot");
         let same_app = act.app.pid == first;
-        match self.settle(act, if same_app { Some(before) } else { None }) {
+        // It has its own to say about a box that is left only now.
+        let after = self.settle(act, if same_app { Some(before) } else { None });
+        for n in &act.notes { out += &format!("note: {n}\n"); }
+        match after {
             Err(_) => out += &format!("{} has closed", act.app.name),
             Ok(after) => {
                 let change = if same_app { diff(before, &after) } else { format!("(now in {})\n{}", act.app.name, after.entries.iter().take(120).map(|e| e.line()).collect::<Vec<_>>().join("\n")) };
@@ -1416,7 +1526,10 @@ impl<P: Platform> Engine<P> {
         let mut s = self.reread(act, None)?;
         self.written_still(act);
         // Leave the box that was written into last, unless something turned up for it, such as towns to choose from.
-        if self.filled.as_ref().is_some_and(|f| f.1) && !self.anything_new(act, &s) && self.leave_box(act, true) {
+        let mut new = self.anything_new(act, &s);
+        // While an app draws its page anew, half of it is there without its names, which looks like something new.
+        if new && self.filled.as_ref().is_some_and(|f| f.1) { sleep(60); self.p.quiet(&act.app, 200); s = self.reread(act, None)?; new = self.anything_new(act, &s); }
+        if self.filled.as_ref().is_some_and(|f| f.1) && !new && self.leave_written(act, true) {
             self.p.quiet(&act.app, 300);
             s = self.reread(act, None)?;
         }
@@ -1429,9 +1542,16 @@ impl<P: Platform> Engine<P> {
 
     /// Is there something to press that was not there before? What an app has only drawn anew is the same as it was.
     fn anything_new(&self, act: &Act, s: &Screen<P::El>) -> bool {
-        let known = self.apps.get(&act.app.pid).map(|m| &m.ids.known);
-        let mut before: Option<HashSet<(&str, &str)>> = None;
-        s.entries.iter().filter(|e| e.is_control() && !act.start.contains(&e.id)).any(|e| !before.get_or_insert_with(|| known.into_iter().flat_map(|k| act.start.iter().filter_map(|id| k.get(id))).map(|e| (e.role, e.label.as_str())).collect()).contains(&(e.role, e.label.as_str())))
+        s.entries.iter().any(|e| e.is_control() && !self.was_there(act, &e.id))
+    }
+
+    /// Was this there before the act wrote into a box, or when it began? Known by its kind and name if the app has drawn it anew: a look at
+    /// the screen right then finds half of it, and what is drawn after that gets new ids.
+    fn was_there(&self, act: &Act, id: &str) -> bool {
+        if act.start.contains(id) || act.begun.contains(id) { return true; }
+        let Some(known) = self.apps.get(&act.app.pid).map(|m| &m.ids.known) else { return false };
+        let Some(e) = known.get(id) else { return false };
+        act.start.iter().chain(&act.begun).filter_map(|id| known.get(id)).any(|b| b.role == e.role && b.label == e.label)
     }
 
     fn describe(&self, act: &Act, step: &Step) -> String {
@@ -1495,6 +1615,13 @@ impl<P: Platform> Engine<P> {
     }
 }
 
+/// Ctrl+A followed by typing. If the editor was replaced at a line break, the next one can hold
+/// just the lines typed up to that point. A final line break left from the old selection can also survive.
+fn interrupted(now: &str, want: &str, old: &str, redrawn: bool) -> bool {
+    if now == old || now == want || want.is_empty() || want.contains('\t') || !now.ends_with('\n') { return false; }
+    redrawn && want.starts_with(now) || old.ends_with('\n') && now.strip_suffix('\n') == Some(want)
+}
+
 /// The field took the text, perhaps in its own way of writing it: 1000 as 1,000, a name completed. Not when what is over is a
 /// piece of the text itself or of what was there before: then it was typed next to it, or twice.
 fn took(now: &str, want: &str, old: &str) -> bool {
@@ -1543,6 +1670,25 @@ fn choices<E>(all: &[&Entry<E>], entries: &[Entry<E>]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_recognisable_interrupted_replacement_can_be_completed() {
+        use super::interrupted;
+        assert!(interrupted("one\n", "one\ntwo", "old", true));
+        assert!(interrupted("δ\n一\n", "δ\n一\n二", "", true));
+        assert!(interrupted("new\n", "new", "old\n", false));
+        for (now, want, old, redrawn) in [
+            ("one\n", "one\ntwo", "old", false),
+            ("one\n", "one\n", "old", true),
+            ("one", "one\ntwo", "old", true),
+            ("one\n", "one\ntwo", "one\n", true),
+            ("one\n", "one\ntwo\tmore", "", true),
+            ("", "one\ntwo", "old", true),
+            ("new\n", "new", "old", true),
+            ("new \n", "new", "old\n", true),
+            ("different\n", "one\ntwo", "", true),
+        ] { assert!(!interrupted(now, want, old, redrawn), "{now:?} {want:?}"); }
+    }
+
     #[test]
     fn a_field_may_write_things_its_own_way_but_not_drop_them() {
         for (now, want) in [("1,000", "1000"), ("24/12/2026", "2026-12-24"), ("New York", "new yo"), ("", ""), ("(555) 123", "555123")] { assert!(super::took(now, want, ""), "{now} {want}"); }
