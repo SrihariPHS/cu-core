@@ -120,6 +120,7 @@ func legacy(_ line: String) -> String {
 
 /// One client. Reading never waits for a call to finish, so "cancelled" and a dropped connection stop work at once.
 func serve(_ client: Int32, _ number: Int) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
     let session = Session(id: number, name: "agent \(number)")
     let shell = "shell \(number)"  // a `cu` command: they share a session, but each can be interrupted by itself
     let writeLock = NSLock()

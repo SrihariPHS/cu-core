@@ -66,7 +66,7 @@ func listMenu(_ pid: pid_t, _ path: String) throws -> String {
         let stop = CACurrentMediaTime() + 0.6
         var list = try menuLines(pid, path), same = 0
         while !isFront(pid), same < 3, CACurrentMediaTime() < stop {
-            Thread.sleep(forTimeInterval: 0.05)
+            nap(0.05)
             let now = try menuLines(pid, path)
             same = now == list ? same + 1 : 0
             list = now
@@ -98,6 +98,7 @@ func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
     // An app in the background greys its menus out, and once it has the keys again it looks at them anew only about once a
     // second: a disabled item means nothing before that. On a busy computer one look can take most of a second: so many looks,
     // not only so much time.
+    keysReady()
     let began = CACurrentMediaTime()
     var looks = 0
     var over: Bool { let t = CACurrentMediaTime() - began; return t > 1.4 && looks >= 12 || t > 3 }
@@ -108,7 +109,7 @@ func pressMenuItem(_ find: () throws -> AXUIElement?) throws -> Bool {
             if (attr(item, kAXEnabledAttribute) as? Bool) != false { return perform(item, kAXPressAction) }
             if over { return false }
         } catch { if error is NeedsYes || over { throw error } }
-        Thread.sleep(forTimeInterval: 0.04)
+        nap(0.04)
     }
 }
 

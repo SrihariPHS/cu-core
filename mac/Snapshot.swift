@@ -78,6 +78,7 @@ final class AppMemory {
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
+    var saysNothing: AXUIElement?  // a window whose title bar did not show that its text had changed, though it was given time
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }
 
@@ -436,10 +437,10 @@ private func wakePage(_ pid: pid_t) {
     defer { turn.give(session) }
     guard (attr(app, kAXHiddenAttribute) as? Bool) == false else { return }
     _ = setAttr(app, kAXHiddenAttribute, kCFBooleanTrue)
-    Thread.sleep(forTimeInterval: 0.05)  // done in one go it does not notice
+    nap(0.05)  // done in one go it does not notice
     // Whatever it said to the first, it must not stay hidden.
     let stop = CACurrentMediaTime() + 3
-    repeat { _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse); if (attr(app, kAXHiddenAttribute) as? Bool) == false { return }; Thread.sleep(forTimeInterval: 0.05) } while CACurrentMediaTime() < stop
+    repeat { _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse); if (attr(app, kAXHiddenAttribute) as? Bool) == false { return }; nap(0.05) } while CACurrentMediaTime() < stop
     _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse)
     if tracing { fputs("   could not confirm that app \(pid) was unhidden after 3 s; asked once more\n", stderr) }
 }
@@ -463,10 +464,10 @@ private func mayHavePage(_ snap: Snapshot) -> Bool {
 }
 
 private func pageSnapshot(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
-    if isChromium(pid), outOfSight(pid) { nudge(pid); Thread.sleep(forTimeInterval: 0.03) }
+    if isChromium(pid), outOfSight(pid) { nudge(pid); nap(0.03) }
     var snap = readOnce(pid, options)
     // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
-    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
+    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { nap(0.05); snap = readOnce(pid, options) } }
     if snap.unanswered || !isChromium(pid) { return snap }
     let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
     let due = sharedLock.withLock {
@@ -482,7 +483,7 @@ private func pageSnapshot(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     }
     var woken = false
     while !snap.hasWebContent && CACurrentMediaTime() < now + 4 {
-        Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options)
+        nap(0.1); snap = readOnce(pid, options)
         if !woken, !snap.hasPage, !snap.unanswered, CACurrentMediaTime() > now + 0.3 { woken = true; wakePage(pid) }
     }
     if snap.hasWebContent { let shown = snap.focusedWindow.map(ElementKey.init); sharedLock.withLock { webSwitch[pid]?.shown = shown; webSwitch[pid]?.times = 1 } }
@@ -497,7 +498,7 @@ func loaded(_ pid: pid_t, _ first: Snapshot, by stop: CFTimeInterval, _ read: ()
     while snap.busy, CACurrentMediaTime() < stop {
         let only = !snap.loading && !snap.unanswered  // a spinner in a page or window that is there
         if only, CACurrentMediaTime() - since > (mem.spinning ? 0.3 : 1.5) { mem.spinning = true; return snap }
-        Thread.sleep(forTimeInterval: 0.15)
+        nap(0.15)
         guard let next = read() else { return snap }
         snap = next
         if snap.lines != lines { lines = snap.lines; since = CACurrentMediaTime() }
@@ -825,7 +826,7 @@ func showTab(_ w: AXUIElement, _ pid: pid_t) -> Bool {
     let name = title(w)
     func shown(_ seconds: Double) -> Bool {
         let stop = Date().addingTimeInterval(seconds)
-        repeat { if windowsOf(pid).contains(where: { same($0, w) }) { return true }; Thread.sleep(forTimeInterval: 0.02) } while Date() < stop
+        repeat { if windowsOf(pid).contains(where: { same($0, w) }) { return true }; nap(0.02) } while Date() < stop
         return false
     }
     // Two documents can have the same name: go on until it is really this one.
@@ -846,7 +847,7 @@ func window(titled wanted: String, _ pid: pid_t) throws -> AXUIElement {
     for (w, list) in inTabs {
         guard let tab = best(list), perform(tab, kAXPressAction) else { continue }
         let stop = Date().addingTimeInterval(1)
-        while Date() < stop { if let now = best(windowsOf(pid)) { return now }; Thread.sleep(forTimeInterval: 0.03) }
+        while Date() < stop { if let now = best(windowsOf(pid)) { return now }; nap(0.03) }
         return w
     }
     let names = (all + inTabs.flatMap(\.1)).map(title).filter { !$0.isEmpty }

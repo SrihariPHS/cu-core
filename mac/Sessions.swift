@@ -11,6 +11,8 @@ final class Session {
     let queue: DispatchQueue            // calls of one agent run in order; different agents run in parallel
     var memories: [pid_t: AppMemory] = [:]
     var postedEvents = false
+    var postedAt = CFTimeInterval(0)
+    var keysAt = CFTimeInterval(0)  // when the app that was given the keys has noted it
     var asked = false                  // for the front (foreground:true), so the real pointer may be used
     var screenPixel: CGFloat?          // the last picture was of the whole screen: how many points one of its pixels is
     var host: Host?                     // what the program behind this call asked for

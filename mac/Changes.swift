@@ -22,6 +22,7 @@ let onChange: AXObserverCallback = { _, _, _, refcon in
     guard let refcon else { return }
     let pid = Unmanaged<Watched>.fromOpaque(refcon).takeUnretainedValue().pid
     changeLock.lock(); changedAt[pid] = CACurrentMediaTime(); changeLock.unlock()
+    changeSignal.lock(); changeCount[pid, default: 0] += 1; changeSignal.broadcast(); changeSignal.unlock()
 }
 
 /// Subscribe to the app's UI-change notifications once. Returns false if the app does not support them.

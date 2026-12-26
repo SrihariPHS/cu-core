@@ -63,7 +63,7 @@ final class KeyFocus {
         record(pid, target, type: 0x01, focus: 0)
         record(pid, target, type: 0x02, focus: 0)
         holder = (pid, target, front ? focused : nil)
-        Thread.sleep(forTimeInterval: 0.02)
+        Session.current.keysAt = CACurrentMediaTime() + 0.02
         // Now and then an app behind the others does not note it (Finder, once in five times), and what follows would go to the window that had
         // the keys before. It does when it is told by name as well. That moves nothing on the screen.
         if target != focused, !front, let window {
@@ -72,7 +72,7 @@ final class KeyFocus {
             var told = 0.0
             while !noted(), case let gone = CACurrentMediaTime() - began, gone < 0.5 {
                 if gone > 0.06 + told * 0.1 { _ = setAttr(app, kAXFocusedWindowAttribute, window); told += 1 }
-                Thread.sleep(forTimeInterval: 0.005)
+                nap(0.005)
             }
         }
     }
@@ -85,7 +85,7 @@ final class KeyFocus {
         record(pid, window, type: 0x01, focus: 0)
         record(pid, window, type: 0x02, focus: 0)
         holder = (pid, window, nil)
-        Thread.sleep(forTimeInterval: 0.02)
+        nap(0.02)
     }
 
     func release() {
@@ -212,7 +212,7 @@ final class FrontGuard {
         watched[app] = now + seconds
         if running { return }
         running = true; user = front; since = now; command = 0
-        Thread.detachNewThread { while self.look() { Thread.sleep(forTimeInterval: 0.015) } }
+        Thread.detachNewThread { while self.look() { nap(0.015) } }
     }
 
     /// An agent wants this app in front, whatever was opened a moment ago.
@@ -221,7 +221,7 @@ final class FrontGuard {
         if let p = path(pid) { watched[p] = nil }
         let moving = CACurrentMediaTime() - returned < 0.3  // the front may just be on its way back
         lock.unlock()
-        if moving { Thread.sleep(forTimeInterval: 0.3) }
+        if moving { nap(0.3) }
     }
 
     private func look() -> Bool {
@@ -252,9 +252,9 @@ func bringToFront(_ app: NSRunningApplication) -> Bool {
     for _ in 0..<2 {
         _ = setAttr(appElement(pid), kAXFrontmostAttribute, kCFBooleanTrue)
         let stop = Date().addingTimeInterval(1)
-        while Date() < stop { if up() { return true }; Thread.sleep(forTimeInterval: 0.02) }
+        while Date() < stop { if up() { return true }; nap(0.02) }
         // In front in name only (Stage Manager still has it parked): step to Finder and back.
-        if let finder = runningApp("com.apple.finder") { _ = setAttr(appElement(finder.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue); Thread.sleep(forTimeInterval: 0.3) }
+        if let finder = runningApp("com.apple.finder") { _ = setAttr(appElement(finder.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue); nap(0.3) }
     }
     return up()
 }

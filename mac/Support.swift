@@ -51,7 +51,7 @@ var appCache: [String: NSRunningApplication] = [:]
 func runningApp(_ query: String) -> NSRunningApplication? {
     if let pid = Int32(query) {
         // On a busy Mac the system can have no answer for a moment about an app that is running.
-        for _ in 0..<20 { if let app = NSRunningApplication(processIdentifier: pid) { return app }; if kill(pid, 0) != 0 { break }; Thread.sleep(forTimeInterval: 0.025) }
+        for _ in 0..<20 { if let app = NSRunningApplication(processIdentifier: pid) { return app }; if kill(pid, 0) != 0 { break }; nap(0.025) }
         return nil
     }
     sharedLock.lock(); defer { sharedLock.unlock() }
