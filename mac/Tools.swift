@@ -23,11 +23,12 @@ func state(_ args: [String: Any]) throws -> Reply {
     if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
     let find = (args["find"] as? String ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     var options = ReadOptions(allWindows: (args["all"] as? Bool) ?? false, frames: (args["frames"] as? Bool) ?? false)
+    if !find.isEmpty { options.words = wordsFor(find) }
     var snap = snapshot(pid, options)
     _ = watch(pid)
     // An app that is only just starting has no window yet.
     let starting = (app.launchDate ?? .distantPast).addingTimeInterval(3)
-    while Date() < starting, snap.elementCount == 0 { Thread.sleep(forTimeInterval: 0.08); snap = snapshot(pid, options) }
+    while Date() < starting, snap.elementCount == 0 { nap(0.08); snap = snapshot(pid, options) }
     let loading = CACurrentMediaTime() + 4
     snap = loaded(pid, snap, by: loading) { snapshot(pid, options) }
     func hits() -> [Entry] { snap.entries.filter { $0.id != nil && $0.says(find) } }
@@ -57,13 +58,13 @@ func state(_ args: [String: Any]) throws -> Reply {
         }
     }
     if options.frames, place == nil { lines.append("# no places: this window has no picture they could be in" + (windowInfo(pid)?.parked == true ? " (Stage Manager has parked it as a thumbnail); act [{\"focus\":true}] brings it back" : "")) }
-    if find.isEmpty, snap.elementCount >= 3, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, hasDrawing(pid, snap) {
+    if find.isEmpty, snap.elementCount >= 3, !snap.unreadablePage, let window = memory(pid).window, memory(pid).examined.insert(ElementKey(window)).inserted, hasDrawing(pid, snap) {
         // Not where: a model that has seen no picture yet takes such numbers for a place to click.
         lines.append("# part of this window has no elements (a canvas or picture?): a screenshot shows it; words in it can be clicked by name")
     }
     var more = snap.partial ? "\n(app answered slowly: list may be partial; a dialog or busy app can cause this)" : ""
     if lines.count > maxLines {
-        more = "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
+        more += "\n(+\(lines.count - maxLines) more lines: pass find to narrow)"
         lines = Array(lines.prefix(maxLines))
     }
     let head = "\(app.localizedName ?? "?") pid=\(pid)\(isFront(pid) ? " front" : "")"
@@ -145,7 +146,7 @@ func act(_ args: [String: Any]) throws -> Reply {
             return reply
         }
         if let box, !isFront(pid) {
-            Thread.sleep(forTimeInterval: 0.15)
+            nap(0.15)
             if attr(box.window, kAXRoleAttribute) == nil { reply.text += "\nnote: \"\(box.title)\" closed as this act ended and the app went behind again: open it and use it in one act" }
         }
         return reply
@@ -189,8 +190,10 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
     let quit = "\(run.app.localizedName ?? "app") has quit"
-    let after = hasQuit(run.app) ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
-    if hasQuit(run.app) { out += quit } else {
+    // One that is frozen has nothing to come to rest from.
+    let mute = !failure.isEmpty && !hasQuit(run.app) && !answers(pid, within: 1.5)
+    let after = hasQuit(run.app) || mute ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
+    if hasQuit(run.app) { out += quit } else if mute { out += "(the app is not answering, so what it shows now is not known)" } else {
         var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {
@@ -207,7 +210,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         } else if !says {
             // The steps may well have worked and ended where they began (the same sum again), so show what is there.
             let there = after.entries.filter { $0.role == "Text" || $0.focused }.prefix(8).map(\.line)
-            out += (change.isEmpty ? "(looks the same as before" + (drew == false ? ", the picture too" : "") : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
+            out += (change.isEmpty ? "(looks the same as before" + (drew == false ? ", the picture too" : "") + (after.long ? ", as far as it is in view on this long page" : "") : "\n(nothing else changed") + (there.isEmpty ? ")" : "; now on screen:)\n" + there.joined(separator: "\n"))
         }
     }
     var shot: Picture?
@@ -270,7 +273,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
     guard let app = app ?? runningApp(name) else { throw CUError("\(name) did not start") }
     sharedLock.withLock { appCache[name] = app }
     let stop = Date().addingTimeInterval(running == nil ? 6 : 1.5)
-    while Date() < stop, windowList(appElement(app.processIdentifier)).isEmpty { Thread.sleep(forTimeInterval: 0.03) }
+    while Date() < stop, windowList(appElement(app.processIdentifier)).isEmpty { nap(0.03) }
     return app
 }
 
@@ -330,7 +333,7 @@ private func open(_ name: String, _ document: String?, _ before: [AXUIElement]) 
             if found == nil, local, let tab = windows.flatMap({ tabButtons($0) }).first(where: { title($0).lowercased() == name }) { _ = perform(tab, kAXPressAction) }
             if found != nil { break }
             if windows.isEmpty { opened = CACurrentMediaTime() } else if CACurrentMediaTime() - max(opened, lastChange(pid)) > (local ? 2 : 0.7) { break }
-            Thread.sleep(forTimeInterval: 0.05)
+            nap(0.05)
         }
         memory(pid).window = found
         // Two copies of an app that run side by side are one to the system, which opens things in the one it likes.

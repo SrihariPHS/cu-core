@@ -32,6 +32,10 @@ One daemon holds the permissions and the warm state; `cu` is a small C client th
   the text, not when the keys are sent.
 - Rows out of view cost an app milliseconds each. What they said is remembered as a hint where to look, never as an answer: a hit is
   read again, and a search that ran out of time goes on where it stopped. "Gone" says so when not every row was looked at.
+- A long page (more than 5000 elements, or more than there is time for) is not walked: the browser is asked what is in view and
+  where a name is, with the search it has for screen readers (`Page.swift`). That is quicker than a walk and covers the whole page.
+  What was left out leaves a gap, and nothing takes its name or its id from across one. What the steps used is always read again,
+  in view or not. That search does not look at the hint in an empty box, so those are looked through too.
 - Nothing goes by an app's name. What a control is follows from what it can do (it has an on and an off, it opens, it holds text),
   and `tests/strange.py` drives apps built to be unfamiliar. What cannot be told that way is per toolkit, not per app: Chromium
   describes its pages only when asked, and has to be asked again when another program switched that off.

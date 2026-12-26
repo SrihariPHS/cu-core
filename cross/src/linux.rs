@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const ROOT: &str = "/org/a11y/atspi/accessible/root";
+pub const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const ACTION: &str = "org.a11y.atspi.Action";
@@ -51,6 +51,8 @@ struct App { bus: Rc<str>, name: String, pid: u32, toolkit: String, version: Str
 struct Raw { el: El, role: u32, name: String, states: States, faces: Vec<String>, children: Vec<El> }
 
 pub struct Linux { bus: Bus, x: Option<X>, apps: HashMap<Rc<str>, Rc<App>>, focus: HashMap<u32, El>, turn: Option<std::fs::File>, watching: bool, guard: Guard,
+    /// The guard may take our pointer away.
+    given: bool,
     /// Ctrl+A was the last input. X lets only one app at a time keep text highlighted, so another agent's app may have
     /// cleared it by the time we type over it.
     /// The window where ctrl+a was the last thing done: its app may not say yet that everything is selected.
@@ -67,21 +69,32 @@ fn env_address() -> Res<String> {
     if std::path::Path::new(&p).exists() { Ok(format!("unix:path={p}")) } else { Err("no D-Bus session here: run inside the desktop session, or use --space for a private one".into()) }
 }
 
-impl Drop for Linux { fn drop(&mut self) { self.leave(); } }
+/// A connection to the bus that apps show themselves on.
+pub fn accessibility() -> Res<Bus> {
+    let mut session = Bus::connect(&env_address()?)?;
+    let call = |interface, member, args| Call { to: "org.a11y.Bus".into(), path: "/org/a11y/bus".into(), interface, member, args };
+    let address = session.call(call("org.a11y.Bus", "GetAddress", vec![]), 5000).map_err(|e| format!("this desktop has no accessibility service (install at-spi2-core): {e:?}"))?;
+    // Apps that build their tree only when asked look at this switch.
+    let _ = session.call(call(PROPERTIES, "Set", vec![Arg::S("org.a11y.Status".into()), Arg::S("IsEnabled".into()), Arg::Var(Box::new(Arg::B(true)))]), 1000);
+    Bus::connect(address.str())
+}
+
+impl Linux { fn take_back(&mut self) { 
+    if !std::mem::take(&mut self.given) { return; }
+    let (lent, Some(x)) = (self.guard.take_back(), self.x.as_mut()) else { return };
+    match lent { Some(all) => for w in all { x.lend(w, None); }, None => x.forget() }
+} }
+impl Drop for Linux { fn drop(&mut self) { if self.turn.is_some() { self.leave(); } crate::x11::helper_stays(); } }
 
 impl Linux {
     pub fn new() -> Res<Self> {
-        let mut session = Bus::connect(&env_address()?)?;
-        let call = |interface, member, args| Call { to: "org.a11y.Bus".into(), path: "/org/a11y/bus".into(), interface, member, args };
-        let address = session.call(call("org.a11y.Bus", "GetAddress", vec![]), 5000).map_err(|e| format!("this desktop has no accessibility service (install at-spi2-core): {e:?}"))?;
-        // Apps that build their tree only when asked look at this switch.
-        let _ = session.call(call(PROPERTIES, "Set", vec![Arg::S("org.a11y.Status".into()), Arg::S("IsEnabled".into()), Arg::Var(Box::new(Arg::B(true)))]), 1000);
-        let mut bus = Bus::connect(address.str())?;
+        crate::x11::outlive();
+        let mut bus = accessibility()?;
         // Ask apps to announce changes; the messages themselves are only delivered while we act (see `watch`).
         let events = ["object:children-changed", "object:state-changed", "object:text-changed", "object:property-change", "window:"];
         let calls: Vec<Call> = events.iter().map(|e| Call { to: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/registry".into(), interface: "org.a11y.atspi.Registry", member: "RegisterEvent", args: vec![Arg::S(e.to_string())] }).collect();
         bus.batch(&calls, 1000);
-        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), all_selected: None, adopted: vec![], warm: vec![], work: Work::default() })
+        Ok(Linux { bus, x: X::connect().ok(), apps: HashMap::new(), focus: HashMap::new(), turn: None, watching: false, guard: Guard::new(), given: false, all_selected: None, adopted: vec![], warm: vec![], work: Work::default() })
     }
 
     fn x(&mut self) -> Res<&mut X> { self.x.as_mut().ok_or_else(|| "keys, mouse and pictures need X11 or XWayland; here use click, set and menu on ids".into()) }
@@ -455,12 +468,13 @@ impl Platform for Linux {
 
     fn expand(&mut self, e: &El, open: bool) -> bool {
         // Firefox offers to, says that it did, and does nothing. On a page a press does it.
-        if self.browser(e) { return !open && self.real_select(e) && self.fold(e); }
+        if self.browser(e) { if open || !self.real_select(e) { return false; } self.fold(e); return true; }
         // In a table the cell knows how, not the row.
         let e = El { grid: None, ..e.clone() };
         let names = self.actions(&e);
         let Some(i) = ["expand or contract", "expand", "toggle", "activate"].iter().find_map(|w| names.iter().position(|n| n == w)) else { return false };
-        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)])).is_some_and(|v| v.yes())
+        self.ask(e.call(ACTION, "DoAction", vec![Arg::I(i as i32)]));
+        true
     }
 
     fn focus(&mut self, w: &Window<El>, e: &El) -> bool {
@@ -762,7 +776,7 @@ impl Platform for Linux {
 
     fn turn(&self, name: &str, ms: u64) -> Option<std::fs::File> { lock(&on_this_screen(name), ms) }
     fn front(&mut self) -> Option<u64> { self.x.as_ref().map(|x| x.active() as u64).filter(|w| *w != 0) }
-    fn bring_to_front(&mut self, key: u64) -> bool { self.guard.stand_down(); self.x.as_ref().is_some_and(|x| x.bring_to_front(key as u32)) }
+    fn bring_to_front(&mut self, key: u64, _back: bool) -> bool { self.guard.stand_down(); self.x.as_ref().is_some_and(|x| x.bring_to_front(key as u32)) }
     fn close(&mut self, w: &Window<El>) -> bool { self.x.as_ref().is_some_and(|x| x.close(w.key as u32)) }
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool { self.x.as_ref().is_some_and(|x| x.place(w.key as u32, at, size)) }
 
@@ -836,14 +850,21 @@ impl Platform for Linux {
     /// Works between separate agent processes.
     fn enter(&mut self, app: &AppInfo, ms: u64) -> bool {
         let Some(turn) = lock(&app.pid.to_string(), ms) else { return false };
+        self.take_back();
         self.turn = Some(turn);
         self.watch(true);
         self.guard.arm(app.pid, Duration::from_secs(30));
+        self.guard.ready();
         if let Some(x) = self.x.as_mut() { if let Some(w) = x.windows().iter().find(|w| w.pid == app.pid) { x.adopt(w.id, true); self.adopted.push(w.id); } }
         true
     }
     fn leave(&mut self) {
-        if let Some(x) = self.x.as_mut() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
+        if let Some(x) = self.x.as_mut() {
+            let spare = if self.given { None } else { x.spare() };
+            if spare.is_none() { for w in self.adopted.drain(..) { x.adopt(w, false); } }
+            self.adopted.clear();
+            if !self.given { self.given = spare.is_some(); let lent = x.hand_over(); self.guard.give(spare, x.old(), lent); }
+        }
         self.turn = None; self.guard.ease(); self.watch(false); }
 }
 

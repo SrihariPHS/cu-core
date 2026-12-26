@@ -49,7 +49,7 @@ func mcp(_ msg: [String: Any]) -> String? {
     case "initialize":
         let version = (msg["params"] as? [String: Any])?["protocolVersion"] as? String ?? "2025-06-18"
         result = ["protocolVersion": version, "capabilities": ["tools": [:] as [String: Any]],
-                  "serverInfo": ["name": "cu-core", "version": "3.2.0"], "instructions": guide]
+                  "serverInfo": ["name": "cu-core", "version": "3.2.1"], "instructions": guide]
     case "tools/list":
         result = ["tools": tools]
     case "tools/call":
@@ -120,6 +120,7 @@ func legacy(_ line: String) -> String {
 
 /// One client. Reading never waits for a call to finish, so "cancelled" and a dropped connection stop work at once.
 func serve(_ client: Int32, _ number: Int) {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
     let session = Session(id: number, name: "agent \(number)")
     let shell = "shell \(number)"  // a `cu` command: they share a session, but each can be interrupted by itself
     let writeLock = NSLock()

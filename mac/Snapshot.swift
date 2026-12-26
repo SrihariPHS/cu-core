@@ -38,6 +38,9 @@ struct Entry {
         return value.range(of: q, options: .caseInsensitive) != nil || label.range(of: q, options: .caseInsensitive) != nil
     }
     var isControl: Bool { actionable.contains(role) }
+    var element: AXUIElement? { if case .element(let e)? = target { return e }; return nil }
+    /// Out of view or not, it is still a part of its app.
+    var isThere: Bool { element.map(attached) ?? false }
 }
 
 final class Snapshot {
@@ -46,10 +49,14 @@ final class Snapshot {
     var unanswered = false     // the app did not answer, or not in time: what is missing here can still be on screen
     var busy = false           // a spinner, or a page still loading
     var hasWebContent = false
+    var hasPage = false          // a page, though it may be empty
     var short = false            // a search ran out of time before it had seen every row
     var loading = false        // a page still loading
-    var cut = false            // more things side by side than are read
-    var narrowed = false       // read while searching a table: its rows are the hits, not what is in view
+    var long = false           // a long page: what is out of view was not read, but for what was looked for
+    var cut = false            // more siblings or search results than are read
+    var unreadablePage = false
+    var searchCut = false      // what was looked for is in more places than are read: another one may fit better
+    var narrowed = false       // read while searching: a table's rows are the hits, not what is in view, and a long page has the hits too
     var takenAt: CFTimeInterval = 0
     var focusedWindow: AXUIElement?
     var windows: [ElementKey] = []  // windows and sheets read, to notice when a dialog opened
@@ -64,12 +71,16 @@ final class AppMemory {
     var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives
     var nextId = 0
     var spinning = false                 // a spinner here goes on and on: no reason to wait for it each time
+    var longPages = Set<ElementKey>()    // pages that a walk did not get through
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var popup: AXUIElement?              // the drop-down or menu that was pressed last, if nothing was done since
     var menu: (of: AXUIElement, options: [String])?  // the same for the menu of a button in an app
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
+    var fading: (menu: AXUIElement, until: CFTimeInterval)?  // a menu that something was chosen from
     var wrote: (window: AXUIElement, looks: String, at: CFTimeInterval)?  // text just written into a document, and its title bar before
+    var wroteAt: CFTimeInterval = 0      // when text was last written through accessibility
+    var saysNothing: AXUIElement?  // a window whose title bar did not show that its text had changed, though it was given time
     var shotScale: (window: CGWindowID, origin: CGPoint, perPixel: CGFloat)?  // how pixels of the last picture map to the screen
 }
 
@@ -156,9 +167,12 @@ private final class Node {
     var searched = 0  // rows or items looked through when searching
     var loading = false
     var submenu = false
+    var page: Page?                 // on a long page: which of the things in it are read
+    var gaps = Set<Int>()           // the children before which some were left out
     var more = 0                    // things in it in all, when they are not all read
     var chosen: [AXUIElement] = []  // what a list says is chosen in it
     var table: (columns: [String], total: Int)?
+    var unheard = false             // the app was too busy to say anything about it
     init(_ e: AXUIElement) { element = e }
     subscript(_ a: A) -> AnyObject? { values.isEmpty ? nil : values[a.rawValue] }
     var lost: Bool { values.isEmpty }
@@ -169,7 +183,9 @@ private final class Node {
 
     func load(_ options: ReadOptions) {
         var raw: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+        let said = asking(element) { AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) }
+        unheard = said == .cannotComplete
+        guard said == .success,
               let v = raw as? [AnyObject], v.count == A.allCases.count else { return }
         values = v
         role = text(v[A.role.rawValue]).replacingOccurrences(of: "AX", with: "")
@@ -182,10 +198,10 @@ private final class Node {
         case "Table", "Outline":
             var total: CFIndex = 0
             AXUIElementGetAttributeValueCount(element, kAXRowsAttribute as CFString, &total)
-            var rows = attrList(element, kAXVisibleRowsAttribute)
+            var rows = page.map { $0.part(of: attrList(element, kAXRowsAttribute), in: role).kept } ?? attrList(element, kAXVisibleRowsAttribute)
             if rows.isEmpty { rows = Array(attrList(element, kAXRowsAttribute).prefix(200)) }
             if rows.isEmpty { rows = Array(kids.filter { roleOf($0) == "Row" }.prefix(200)) }
-            if let q = options.search, rows.count < total { (rows, searched) = matching(attrList(element, kAXRowsAttribute), q, first: options.first, limit: options.searchLimit) }
+            if page == nil, let q = options.search, rows.count < total { (rows, searched) = matching(attrList(element, kAXRowsAttribute), q, first: options.first, limit: options.searchLimit) }
             // A selected row matters even when it is scrolled away: it is what the next command acts on.
             for r in attrList(element, kAXSelectedRowsAttribute).prefix(5) where !rows.contains(where: { same($0, r) }) { rows.append(r) }
             let header = attrElement(element, "AXHeader")
@@ -195,6 +211,7 @@ private final class Node {
             kids = rows + (kids.count - total < 20 ? kids.suffix(20).filter { k in !rows.contains { same($0, k) } && !["Row", "Column"].contains(roleOf(k)) && !same(k, header) } : [])
         case "List", "Collection":
             if !kids.isEmpty { chosen = attrList(element, kAXSelectedChildrenAttribute) }
+            if page != nil { break }
             var visible = attrList(element, kAXVisibleChildrenAttribute)
             if visible.isEmpty, kids.count > 40 { visible = inView(kids, of: element) }
             if !visible.isEmpty, visible.count < kids.count {
@@ -205,8 +222,25 @@ private final class Node {
         case "WebArea": loading = (attr(element, "AXLoaded") as? Bool) == false
         default: break
         }
+        if let page, table == nil, role != "Row" {
+            let part = page.part(of: kids, in: role)
+            if role == "WebArea", part.kept.isEmpty { self.page = nil } else { (kids, gaps) = part }
+        }
+        take(kids)
+    }
+    private func take(_ kids: [AXUIElement]) {
         children = kids.prefix(1000).map(Node.init)
-        if kids.count > 1000 { more = kids.count }
+        more = kids.count > 1000 ? kids.count : 0
+        // A row is read whole.
+        if role != "Row" { for c in children { c.page = page } }
+    }
+    /// Read this page by what is in view and what is looked for.
+    func shorten(_ options: ReadOptions, _ time: PageTime) {
+        guard let p = Page(element, words: options.words + (options.search.map { [$0] } ?? []), also: options.also, controls: options.controls, time: time), !time.expired else { return }
+        page = p
+        let part = p.part(of: attrList(element, kAXChildrenAttribute), in: role)
+        gaps = part.gaps
+        take(part.kept)
     }
 }
 
@@ -253,7 +287,7 @@ private func matching(_ items: [AXUIElement], _ query: String, first: Bool, limi
     }
     var hits: [AXUIElement] = [], searched = 0
     if let n = q.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }).flatMap({ Int($0) }), n < items.count + 2 {
-        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0), exact { hits = [items[i]]; break } }
+        for i in [n - 1, n, n + 1, n - 2] where items.indices.contains(i) { exact = false; if contains(items[i], 0) { if exact { hits = [items[i]]; break }; if !first { hits.append(items[i]) } } }
         if first, !hits.isEmpty { return (hits, items.count) }
     }
     // As in a phone book: a dozen looks instead of one at every row. In a list with another order this finds nothing, or a
@@ -320,7 +354,8 @@ struct UncheckedBuffer<T>: @unchecked Sendable { let base: UnsafeMutableBufferPo
 
 /// Load a whole tree, one level at a time, several elements at once: the app answers queued requests in one go,
 /// which is about 2.5 times faster than asking one by one. False if time ran out first.
-private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInterval) -> Bool {
+private func fetch(_ root: Node, _ pid: pid_t, _ options: ReadOptions, _ until: CFTimeInterval, _ time: PageTime) -> Bool {
+    var deadline = until + time.used
     var level = [root], seen = 0, depth = 0
     while !level.isEmpty, depth < 60 {
         if level.count == 1 { level[0].load(options) } else {
@@ -332,6 +367,20 @@ private func fetch(_ root: Node, _ options: ReadOptions, _ deadline: CFTimeInter
                     nodes[i].load(options)
                 }
             }
+        }
+        // An app that froze for a moment said nothing about some of them. That is not the same as that they are gone.
+        if level.contains(where: \.unheard) {
+            if answers(pid, within: max(0, min(1, deadline - CACurrentMediaTime()))) { for n in level where n.unheard { if CACurrentMediaTime() > deadline { break }; n.load(options) } }
+            if level.contains(where: \.unheard) { root.unheard = true; return false }
+        }
+        for page in level where page.role == "WebArea" && page.page == nil {
+            guard CACurrentMediaTime() < deadline else { return false }
+            time.search {
+                let known = memory(pid).longPages.contains(ElementKey(page.element))
+                if known ? canSearch(page.element, time) : isLong(page.element, time) { page.shorten(options, time) }
+            }
+            if time.done { return false }
+            deadline = until + time.used
         }
         seen += level.count
         if CACurrentMediaTime() > deadline || seen > 6000 || Session.current.isCancelled { return false }
@@ -362,6 +411,9 @@ struct ReadOptions {
     var allWindows = false
     var followFocus = false   // move to the window the app has focused now
     var search: String?       // also find table rows and list items containing this, scrolled out of view or not
+    var words: [String] = []  // on a long page: also what has one of these in it, in view or not
+    var also: [AXUIElement] = []  // the same for these
+    var controls = false      // the same for everything that can be pressed or filled in
     var first = false         // with search: stop at the first row that says exactly this
     var searchLimit = 5.0     // seconds; 0 looks only at the likeliest rows
     var frames = false        // add each element's place on screen
@@ -371,9 +423,22 @@ struct ReadOptions {
 /// Chromium says nothing more about a page that is out of sight (covered, or parked by Stage Manager) until something is asked of it. To
 /// scroll to what is in view already changes nothing, and it tells everything within 30 ms. `e`: what is worked on, else the page seen last.
 private nonisolated(unsafe) var pageSeen: [pid_t: AXUIElement] = [:]
+private nonisolated(unsafe) var nudgedAt: [pid_t: CFTimeInterval] = [:]
 func nudge(_ pid: pid_t, _ e: AXUIElement? = nil) {
+    let box = e != nil
     guard isChromium(pid), !isFront(pid), let e = e ?? sharedLock.withLock({ pageSeen[pid] }) else { return }
+    // A box on a page that can be seen brings itself into view, and must not go on doing so while somebody scrolls.
+    if box, CACurrentMediaTime() - sharedLock.withLock({ nudgedAt[pid] ?? 0 }) < 0.25, !hidden(pid) { return }
     _ = AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
+    sharedLock.withLock { nudgedAt[pid] = CACurrentMediaTime() }
+}
+/// The same as `outOfSight`, asked at most twice a second.
+private nonisolated(unsafe) var sight: [pid_t: (hidden: Bool, at: CFTimeInterval)] = [:]
+private func hidden(_ pid: pid_t) -> Bool {
+    if let known = sharedLock.withLock({ sight[pid] }), CACurrentMediaTime() - known.at < 0.5 { return known.hidden }
+    let now = outOfSight(pid)
+    sharedLock.withLock { sight[pid] = (now, CACurrentMediaTime()) }
+    return now
 }
 /// Is its window parked, or all of it under another one?
 func outOfSight(_ pid: pid_t) -> Bool {
@@ -386,20 +451,56 @@ func outOfSight(_ pid: pid_t) -> Bool {
     return true  // not on this screen at all
 }
 
+/// Chromium says nothing about a page that was out of sight when its accessibility was switched on, until its window is shown
+/// again. To raise, move or resize the window does not count, but an app that is hidden and comes back is taken for shown, wherever
+/// its windows are. Only while Stage Manager has all of them parked: anywhere else the user could see them go and come.
+private func wakePage(_ pid: pid_t) {
+    let app = appElement(pid), windows = appWindows(pid).filter { $0.bounds.height > 40 }, turn = appTurn(pid), session = Session.current
+    guard !isFront(pid), !windows.isEmpty, windows.allSatisfy(\.parked), turn.take(session, within: 0) else { return }
+    defer { turn.give(session) }
+    guard (attr(app, kAXHiddenAttribute) as? Bool) == false else { return }
+    _ = setAttr(app, kAXHiddenAttribute, kCFBooleanTrue)
+    nap(0.05)  // done in one go it does not notice
+    // Whatever it said to the first, it must not stay hidden.
+    let stop = CACurrentMediaTime() + 3
+    repeat { _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse); if (attr(app, kAXHiddenAttribute) as? Bool) == false { return }; nap(0.05) } while CACurrentMediaTime() < stop
+    _ = setAttr(app, kAXHiddenAttribute, kCFBooleanFalse)
+    if tracing { fputs("   could not confirm that app \(pid) was unhidden after 3 s; asked once more\n", stderr) }
+}
+
+let unseenPage = "# window note: the page in this window cannot be read yet: the browser has not shown it since it was asked to describe its pages. act with foreground:true and steps [{\"wait\":500}] shows it once and gives the front back"
+
 /// Read the app's UI. The first look at a Chromium or Electron app also switches its accessibility on and waits
 /// for the page to appear in the tree, which takes it a second or two.
 func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot {
-    if isChromium(pid), outOfSight(pid) { nudge(pid); Thread.sleep(forTimeInterval: 0.03) }
+    let snap = pageSnapshot(pid, options)
+    guard !snap.hasPage, !snap.unanswered, isChromium(pid), sharedLock.withLock({ webSwitch[pid] != nil }), !isFront(pid), mayHavePage(snap) else { return snap }
+    snap.unreadablePage = true
+    snap.entries.append(Entry(id: nil, text: unseenPage))
+    return snap
+}
+
+/// A question or a panel has no page, neither has an app without a window, and what lies under a sheet is not read.
+private func mayHavePage(_ snap: Snapshot) -> Bool {
+    guard snap.elementCount > 0, !snap.entries.contains(where: { $0.text.hasPrefix("# sheet") }), let w = snap.focusedWindow else { return false }
+    return ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? "") && !attrBool(w, kAXModalAttribute)
+}
+
+private func pageSnapshot(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
+    if isChromium(pid), outOfSight(pid) {
+        let asked = sharedLock.withLock { nudgedAt[pid] ?? 0 }
+        if CACurrentMediaTime() - asked > 0.03 { nudge(pid) }
+        nap(sharedLock.withLock { nudgedAt[pid] ?? 0 } + 0.03 - CACurrentMediaTime())
+    }
     var snap = readOnce(pid, options)
     // Many apps only begin to put this together when they are asked for the first time, and at first have nothing but a window.
-    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { Thread.sleep(forTimeInterval: 0.05); snap = readOnce(pid, options) } }
+    if memory(pid).targets.count < 3 { let start = CACurrentMediaTime(); while !snap.windows.isEmpty, snap.elementCount < 3, CACurrentMediaTime() - start < 0.8 { nap(0.05); snap = readOnce(pid, options) } }
     if snap.unanswered || !isChromium(pid) { return snap }
     let window = snap.focusedWindow.map(ElementKey.init), now = CACurrentMediaTime()
     let due = sharedLock.withLock {
         guard let last = webSwitch[pid] else { webSwitch[pid] = WebSwitch(at: now); return true }
         if snap.hasWebContent { webSwitch[pid]!.shown = window; webSwitch[pid]!.times = 1; return false }
-        // A question or a panel has no page, neither has an app without a window, and what lies under a sheet is not read.
-        guard snap.elementCount > 0, !snap.entries.contains(where: { $0.text.hasPrefix("# sheet") }), let w = snap.focusedWindow, ["AXStandardWindow", ""].contains(attrString(w, kAXSubroleAttribute) ?? ""), !attrBool(w, kAXModalAttribute) else { return false }
+        guard mayHavePage(snap) else { return false }
         guard now - last.at > (last.shown == window ? 3 : min(60, 5 * pow(4, Double(last.times - 1)))) else { return false }
         webSwitch[pid]!.at = now; webSwitch[pid]!.times += 1; return true
     }
@@ -407,7 +508,11 @@ func snapshot(_ pid: pid_t, _ options: ReadOptions = ReadOptions()) -> Snapshot 
     for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {  // reports an error but works
         AXUIElementSetAttributeValue(appElement(pid), name as CFString, kCFBooleanTrue)
     }
-    while !snap.hasWebContent && CACurrentMediaTime() < now + 4 { Thread.sleep(forTimeInterval: 0.1); snap = readOnce(pid, options) }
+    var woken = false
+    while !snap.hasWebContent && CACurrentMediaTime() < now + 4 {
+        nap(0.1); snap = readOnce(pid, options)
+        if !woken, !snap.hasPage, !snap.unanswered, CACurrentMediaTime() > now + 0.3 { woken = true; wakePage(pid) }
+    }
     if snap.hasWebContent { let shown = snap.focusedWindow.map(ElementKey.init); sharedLock.withLock { webSwitch[pid]?.shown = shown; webSwitch[pid]?.times = 1 } }
     return snap
 }
@@ -420,7 +525,7 @@ func loaded(_ pid: pid_t, _ first: Snapshot, by stop: CFTimeInterval, _ read: ()
     while snap.busy, CACurrentMediaTime() < stop {
         let only = !snap.loading && !snap.unanswered  // a spinner in a page or window that is there
         if only, CACurrentMediaTime() - since > (mem.spinning ? 0.3 : 1.5) { mem.spinning = true; return snap }
-        Thread.sleep(forTimeInterval: 0.15)
+        nap(0.15)
         guard let next = read() else { return snap }
         snap = next
         if snap.lines != lines { lines = snap.lines; since = CACurrentMediaTime() }
@@ -435,15 +540,18 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     AXUIElementSetMessagingTimeout(app, 0.5)
     snap.takenAt = CACurrentMediaTime()
     snap.narrowed = options.search != nil
-    let deadline = snap.takenAt + options.budget
+    let time = PageTime()
+    var deadline = snap.takenAt + options.budget
     // An app that is stuck would let every question below run into its time limit. What was on screen before still counts.
     var list: CFTypeRef?
-    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .cannotComplete {
+    if asking(app, { AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) }) == .cannotComplete {
         snap.partial = true; snap.busy = true; snap.unanswered = true
         snap.entries = [Entry(id: nil, text: "(the app is not answering)")]
         return snap
     }
-    let focused = focusedElement(pid)
+    let focused = focusedElement(pid), mem = memory(pid)
+    var options = options
+    if let focused { options.also.append(focused) }
     var lastLabel = "", windowTitle = ""
     var chosenBefore: [Int] = []  // lines marked in the columns further left of a file browser
 
@@ -467,6 +575,9 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         }
     }
     var webDepth = 0, headings: [String] = []  // of the table being read
+    var noted: Page?
+    var edge = 0  // of a long page something was left out here: what stands before it is no name for what follows
+    func gap() { edge = snap.entries.count; lastLabel = "" }
 
     func noteSearch(_ node: Node, of total: Int) {
         if node.searched > 0, node.searched < total { snap.short = true; note("# window note: looked through \(node.searched) of \(total) rows so far; the same again goes on from there, or use the app's own search") }
@@ -475,7 +586,12 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     func show(_ node: Node, cell: String = "", row: RowText? = nil) {
         let role = node.role, subrole = node.subrole, element = node.element
         if role == "WebArea" { webDepth += 1 }
-        defer { if role == "WebArea" { webDepth -= 1 } }
+        defer {
+            if role == "WebArea" { webDepth -= 1 }
+            if node.gaps.contains(node.children.count) { gap() }
+            // The last choice of a list is no name for the box after it: a click on it would go into the box.
+            if role == "List", subrole.isEmpty { edge = snap.entries.count }
+        }
         if skipRoles.contains(role) || ["MinimizeButton", "ZoomButton", "FullScreenButton"].contains(subrole) { return }
         if role == "Sheet" || role == "Drawer" { snap.windows.append(ElementKey(element)) }
         if role == "Sheet", !node.children.contains(where: { $0.role == "Sheet" }) { note("# sheet \"\(clip(text(node[.description]), 40))\" (answer it first)") }
@@ -483,7 +599,17 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if node.loading { snap.loading = true }
         if node.more > 0 { snap.cut = true; note("# window note: only the first 1000 of \(node.more) things here are listed; scroll or use the app's own search for the rest") }
 
+        if role == "WebArea" { snap.hasPage = true }
         if role == "WebArea", !node.children.isEmpty { if !snap.hasWebContent { sharedLock.withLock { pageSeen[pid] = node.element } }; snap.hasWebContent = true }
+        if role == "WebArea", node.page != nil, !snap.long { snap.long = true; note("# a long page: only what is in view is listed; state with find searches all of it, and steps find things by name anywhere on it") }
+        if role == "WebArea", let page = node.page, page !== noted {
+            if page.missedControls { snap.cut = true }
+            for words in page.many {
+                snap.cut = true; snap.searchCut = true
+                note("# window note: only some matches for \"\(clip(words, 40))\" were read; the search stops at 200 matches or hints and checks at most 20000 fields")
+            }
+            noted = page
+        }
 
         if ["ApplicationDialog", "ApplicationAlertDialog"].contains(subrole) {
             let name = [text(node[.title]), text(node[.description])].first { !$0.isEmpty } ?? ""
@@ -506,7 +632,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         if isActionable && role != "Cell" && role != "Row" {
             if label.isEmpty, let t = node.titleElement { label = attrString(t, kAXValueAttribute) ?? attrString(t, kAXTitleAttribute) ?? "" }
             if label.isEmpty { label = subroleNames[subrole] ?? "" }
-            if wantsCaption.contains(shownRole), row == nil, let last = snap.entries.last, last.role == "Text", last.id != nil, last.label.count <= 40 {
+            if wantsCaption.contains(shownRole), row == nil, snap.entries.count > edge, let last = snap.entries.last, last.role == "Text", last.id != nil, last.label.count <= 40 {
                 let caption = last.label.trimmingCharacters(in: CharacterSet(charactersIn: ": "))
                 if label.isEmpty { label = caption } else if label == text(node[.placeholder]) { also = caption }
                 if label.trimmingCharacters(in: CharacterSet(charactersIn: ": ")) == caption { snap.entries.removeLast() }  // now the control's own name
@@ -578,6 +704,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
                 headings = attrList(top, kAXChildrenAttribute).prefix(60).map { words($0, 3) }
             }
             for (i, r) in rows.enumerated() {
+                if r.more > 0 { snap.cut = true; note("# window note: only the first 1000 cells of this row are listed") }
                 let number = number(r, i)
                 let slot = snap.entries.count
                 snap.entries.append(Entry(id: "", text: "", role: "Row", target: .element(r.element), cells: r.children.map(\.element), columns: table.columns, place: options.frames ? frame(r.element) : nil))
@@ -620,7 +747,8 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
             for i in chosenBefore { snap.entries[i].text = snap.entries[i].text.replacingOccurrences(of: " *selected", with: ""); snap.entries[i].selected = false }
             chosenBefore = []
         }
-        for child in sheets.isEmpty ? node.children : sheets {
+        for (i, child) in (sheets.isEmpty ? node.children : sheets).enumerated() {
+            if node.gaps.contains(i) { gap() }
             let from = snap.entries.count
             show(child, cell: cell, row: row)
             // Finder can say of every file that it is not selected while its list has them right.
@@ -630,9 +758,24 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         }
     }
 
+    func pagesIn(_ n: Node) -> [Node] { n.role == "WebArea" ? [n] : n.children.flatMap(pagesIn) }
+    func cut(_ n: Node) -> Bool { n.more > 0 || n.children.contains(where: cut) }
     func walk(_ element: AXUIElement) {
-        let root = Node(element)
-        if !fetch(root, options, deadline) { snap.partial = true; if CACurrentMediaTime() > deadline { snap.unanswered = true } }
+        var root = Node(element), whole = fetch(root, pid, options, deadline, time)
+        // Too much for the time there is, or for one list: then as a long page, and from now on.
+        var pages: [Node] = []
+        if !whole || cut(root) {
+            for p in pagesIn(root) where p.page == nil && !mem.longPages.contains(ElementKey(p.element)) {
+                time.search { if canSearch(p.element, time) { pages.append(p) } }
+                if time.done { whole = false; break }
+            }
+        }
+        if !pages.isEmpty, !time.done {
+            pages.forEach { mem.longPages.insert(ElementKey($0.element)) }
+            root = Node(element); deadline = CACurrentMediaTime() + options.budget - time.used
+            whole = fetch(root, pid, options, deadline, time)
+        }
+        if !whole { snap.partial = true; if root.unheard || time.done || CACurrentMediaTime() > deadline + time.used { snap.unanswered = true } }
         if root.values.isEmpty { snap.unanswered = true }
         show(root)
     }
@@ -644,7 +787,6 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     // tokens and AX calls than every window. Others are named so the agent can ask for them.
     let focusedWindow = attrElement(app, kAXFocusedWindowAttribute)
     snap.focusedWindow = focusedWindow
-    let mem = memory(pid)
     var behind: AXUIElement?  // our document, in a tab that is not in front: read all the same
     if !options.followFocus, let own = mem.window, isBehindTab(own, pid) { behind = own; allWindows.insert(own, at: 0) }
     var windows = allWindows
@@ -670,12 +812,16 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
         walk(window)
     }
     // An open context menu hangs off the app, not a window.
-    for child in attrList(app, kAXChildrenAttribute) where roleOf(child) == "Menu" { note("# open menu"); walk(child) }
+    for child in attrList(app, kAXChildrenAttribute) where roleOf(child) == "Menu" {
+        if let f = mem.fading, CACurrentMediaTime() < f.until, same(f.menu, child) { continue }
+        note("# open menu"); walk(child)
+    }
     if let focused, windows.isEmpty { walk(focused) }
     // A file's name being edited is a field of its own, laid over the window.
     else if let focused, textRoles.contains(roleOf(focused)), let top = topWindow(attrElement(focused, kAXWindowAttribute)), isOverlay(top), !windows.contains(where: { same($0, top) }) { walk(focused) }
     if windows.isEmpty && snap.entries.isEmpty { note("(no windows)") }
 
+    if snap.long, !options.words.isEmpty || options.controls { snap.narrowed = true }
     assignIds(snap, mem)
     return snap
 }
@@ -715,7 +861,7 @@ func showTab(_ w: AXUIElement, _ pid: pid_t) -> Bool {
     let name = title(w)
     func shown(_ seconds: Double) -> Bool {
         let stop = Date().addingTimeInterval(seconds)
-        repeat { if windowsOf(pid).contains(where: { same($0, w) }) { return true }; Thread.sleep(forTimeInterval: 0.02) } while Date() < stop
+        repeat { if windowsOf(pid).contains(where: { same($0, w) }) { return true }; nap(0.02) } while Date() < stop
         return false
     }
     // Two documents can have the same name: go on until it is really this one.
@@ -736,7 +882,7 @@ func window(titled wanted: String, _ pid: pid_t) throws -> AXUIElement {
     for (w, list) in inTabs {
         guard let tab = best(list), perform(tab, kAXPressAction) else { continue }
         let stop = Date().addingTimeInterval(1)
-        while Date() < stop { if let now = best(windowsOf(pid)) { return now }; Thread.sleep(forTimeInterval: 0.03) }
+        while Date() < stop { if let now = best(windowsOf(pid)) { return now }; nap(0.03) }
         return w
     }
     let names = (all + inTabs.flatMap(\.1)).map(title).filter { !$0.isEmpty }
@@ -768,7 +914,7 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
     }
     if !pending.isEmpty {
         var byText: [String: [String]] = [:]
-        for old in mem.latest?.entries ?? [] { if let id = old.id, !claimed.contains(id) { byText[old.text, default: []].append(id) } }
+        for old in mem.latest?.entries ?? [] { if let id = old.id, !claimed.contains(id), !snap.long || !old.isThere { byText[old.text, default: []].append(id) } }
         if mem.targets.count > 20000 { mem.idOf = [:]; mem.targets = [:] }
         // An app that rebuilds its elements adds new keys for the same ids on every read.
         if mem.idOf.count > 20000 { mem.idOf = mem.idOf.filter { claimed.contains($0.value) } }
@@ -776,9 +922,20 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         // there are more or fewer of them.
         let counts = Dictionary(pending.map { (snap.entries[$0].text, 1) }, uniquingKeysWith: +)
         for (text, ids) in byText where ids.count != counts[text] ?? 0 && (ids.count > 1 || counts[text] ?? 0 > 1) { byText[text] = nil }
+        // Drawn anew and changed in one go, such as the choice that was just made: the same thing, if nothing else is called that.
+        var byName: [String: [String]] = [:], named: [String: Int] = [:]
+        // A box that reads something else can be the same box of the next record: that is another thing.
+        let name = { (e: Entry) in e.role + "\u{1}" + e.label + (holdsValue.contains(e.role) ? "\u{1}" + e.value : "") }
+        let titles = { (s: Snapshot) in s.entries.filter { $0.role == "Heading" || $0.id == nil && $0.text.hasPrefix("# window ") }.map(\.text) }
+        if let last = mem.latest, last.windows == snap.windows, !snap.long, titles(last) == titles(snap) {
+            let same = Set(byText.values.joined())
+            for old in last.entries { if let id = old.id, !old.label.isEmpty, !claimed.contains(id) { byName[name(old), default: []].append(same.contains(id) && counts[old.text] != nil ? "" : id) } }
+            for e in snap.entries where e.id != nil { named[name(e), default: 0] += 1 }
+        }
         for i in pending {
-            let id: String
+            let id: String, called = name(snap.entries[i])
             if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }
+            else if named[called] == 1, let ids = byName[called], ids.count == 1, !ids[0].isEmpty { id = ids[0] }
             else { mem.nextId += 1; id = "e\(mem.nextId)" }
             snap.entries[i].id = id
             if case .element(let e)? = snap.entries[i].target { mem.idOf[ElementKey(e)] = id }
@@ -794,10 +951,10 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
     let ids = Set(after.entries.compactMap(\.id))
     var oldNotes = Set(before.entries.filter { $0.id == nil }.map(\.text))
     var out: [String] = []
-    var gone: [String] = []
+    var gone: [String] = [], away = false
     // When another window or sheet took over, everything before it is gone from view: saying so line by line is noise.
     let sameWindows = before.windows == after.windows
-    for e in before.entries where sameWindows { if let id = e.id, !ids.contains(id) { gone.append("- " + e.line) } }
+    for e in before.entries where sameWindows { if let id = e.id, !ids.contains(id) { if after.long, e.isThere { away = true } else { gone.append("- " + e.line) } } }
     for e in after.entries {
         guard let id = e.id else { if oldNotes.remove(e.text) == nil && !e.text.hasPrefix("# rows") { out.append(e.text) }; continue }
         if let was = old[id] { if was != e.text { out.append("~ " + e.line) } } else { out.append("+ " + e.line) }
@@ -809,6 +966,7 @@ func diff(_ before: Snapshot, _ after: Snapshot) -> String {
         gone.removeAll(where: isRow)
         out.append("# this list has as many items as before: rows with + came into view")
     }
+    if away, out.contains(where: { $0.hasPrefix("+ ") }) { out.append("# this long page scrolled: a line with + is new or came into view") }
     if out.isEmpty && gone.isEmpty { return "" }
     if out.count > 80 {
         let shown = after.lines.prefix(120)

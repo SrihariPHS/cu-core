@@ -37,7 +37,11 @@ final class Act {
     private var userTab: AXUIElement?  // the tab the user was looking at, put back afterwards
     private var commanded = false     // the last step gave a command that should show, by its shortcut or in the menu
     private var waitedInVain = false  // a wait ran out, so there is no point in giving the app still more time
+    private var confirmed = false  // all that was done is to give things a value, which is only over once they have it
+    private var pressedAny = false
+    private var chosenFrom: AXUIElement?  // the drop-down that something was just chosen from
     private var menuPressed = false, choicePressed = false  // the second: one that opens no menu of its own
+    private var itemPressed: AXUIElement?                    // the item itself, but not on a page: there it can stay for good
     private var menuAsked = false  // the last step that did something opened a menu, which can take a moment to be there
     private var stale = false      // a step ran since the last read
     private var waited = false     // the step before this one only waited
@@ -50,11 +54,13 @@ final class Act {
     private var offered = Set<String>()  // what was on screen when it was filled, by kind and name, and by id
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
     private var justLeft = false  // a box on a page, on the way to what is pressed now
+    private var pressedBox: AXUIElement?  // and that was a text box
     private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
     private var question: (command: String, there: Set<ElementKey>, focus: AXUIElement?)?
     private(set) var notes: [String] = []
+    private var used: [AXUIElement] = []  // what the steps named: on a long page it is read too, in view or not
     private(set) var lookBefore: [UInt8]?  // the window's picture before the first step that may only show in pixels
 
     init(_ app: NSRunningApplication, before: Snapshot? = nil) {
@@ -72,6 +78,7 @@ final class Act {
         // Our own step switched to another window: follow it. Changes made by others are ignored.
         let now = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute))
         if turn != nil, mayOpen, let now, !sameWindow(now, focusedBefore), !isOverlay(now) { options.followFocus = true; focusedBefore = now }
+        options.also += used.suffix(12)
         let seen = snapshot(pid, options)
         if let e = seen.entries.first(where: { $0.focused && textRoles.contains($0.role) }), case .element(let box)? = e.target { caretWent(to: box, pid) }
         return seen
@@ -247,7 +254,7 @@ final class Act {
         guard !attached(e) else { return e }
         guard let id = mem.idOf[ElementKey(e)], let was = mem.targets[id] else { return e }
         let alike = { (s: Snapshot?) in (s?.entries ?? []).filter { $0.id != nil && $0.role == was.role && $0.label == was.label } }
-        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read())
+        let before = alike(mem.latest), at = before.firstIndex { $0.id == id }, now = alike(read(ReadOptions(words: wordsFor(was.label))))
         let next = now.count == 1 && before.count < 2 && !was.label.isEmpty ? now[0] : now.count == before.count && at != nil ? now[at!] : nil
         if case .element(let x)? = next?.target { return x }
         return e
@@ -343,6 +350,11 @@ final class Act {
     }
 
     func resolve(_ ref: Ref) throws -> Target {
+        let target = try find(ref)
+        if case .element(let e) = target, !used.contains(where: { same($0, e) }) { used.append(e) }
+        return target
+    }
+    private func find(_ ref: Ref) throws -> Target {
         switch ref {
         case .point(let p):
             // The last picture was of the whole screen: its pixels are places on the screen.
@@ -377,7 +389,7 @@ final class Act {
                 // The app rebuilt this part of its UI: find the element that took its place. One of several with that name
                 // may be the wrong one, also when it is the only one left.
                 func alike(_ s: Snapshot?) -> [Entry] { (s?.entries ?? []).filter { $0.id != nil && $0.role == entry.role && $0.label == entry.label } }
-                let were = alike(mem.latest).count, now = read().entries, are = alike(mem.latest)
+                let were = alike(mem.latest).count, now = read(ReadOptions(words: wordsFor(entry.label))).entries, are = alike(mem.latest)
                 if let again = now.first(where: { $0.id == String(parts[0]) }), let t = again.target { return t }
                 if !entry.label.isEmpty, were <= 1, are.count == 1, let t = are[0].target { return t }
                 throw CUError("\(id) (\(entry.text)) is gone from the screen", .unfound)
@@ -402,24 +414,25 @@ final class Act {
 
     private func resolveLabel(_ name: String) throws -> Target {
         if stale { followNewWindow() }
-        if let snap = mem.latest, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
+        if let snap = mem.latest, !snap.long, snap.windows.isEmpty || mem.window.map({ snap.windows.contains(ElementKey($0)) }) ?? true,
            // Plain text is seldom what is meant: look again first, something better may have come since.
            case .one(let hit) = Act.match(name, in: snap.entries, setting: setting, whole: true), !["Text", "StaticText"].contains(hit.role), let t = hit.target {
             if case .element(let e) = t { if stillValid(e, snap) { return t } } else { return t }
         }
         // Not there yet: the previous step may still be opening it.
-        var settled = !stale || nothingOpens, looked = false
+        var settled = !stale || nothingOpens, looked = false, had = changes(pid)
         let began = CACurrentMediaTime()
         let stop = min(deadline, CACurrentMediaTime() + (stale ? 2.5 : 0.6))
         repeat {
             waitQuiet(pid, atMost: 0.3)
-            let entries = read().entries
+            had = changes(pid)
+            let snap = read(ReadOptions(words: wordsFor(name))), entries = snap.entries
             if let one = cell(name, in: entries) { return one }
             // While the step before is still at work, what is called so in part may be there before what is called so in full.
             let quiet = !stale || nothingOpens || CACurrentMediaTime() - max(began, lastChange(pid)) > 0.25 || CACurrentMediaTime() - began > 1.2
             // {click:"Size"}, {click:"No"}: the menu that has it may be on its way, and "Notes" was there all along.
             let early = afterPress && (setting || fromPopup) && CACurrentMediaTime() - began < 1.2
-            switch Act.match(name, in: entries, setting: setting, whole: !quiet, folds: folding) {
+            switch Act.match(name, in: entries, setting: setting, whole: !quiet || snap.searchCut, folds: folding) {
             case .one(let hit):
                 let inPart = hit.label.lowercased() != name.lowercased() && Act.part(name.lowercased(), of: hit.label.lowercased()) != .none
                 // {click:"Add Pearl"}, {set:"Pearl"}: the box "Pearl of mine" was there all along, and the one that is meant may take its time.
@@ -435,7 +448,7 @@ final class Act {
             // Nothing is on its way, and a table goes on out of view: no need to wait for what is most likely in there.
             // After another step only once the app has been quiet for a while, or it would be looked for in what is just going away.
             if settled || !looked && CACurrentMediaTime() - began > 0.7 && lastChange(pid) < CACurrentMediaTime() - 0.4 { settled = false; looked = true; if let row = farRow(name) ?? farCell(name) { return row } }
-            Thread.sleep(forTimeInterval: 0.05)
+            awaitChange(pid, after: had, atMost: 0.05)
         } while CACurrentMediaTime() < stop
         if let far = farCell(name) { return far }  // the table itself may only have come up since
         // Drawn without an accessibility element, or scrolled out of view in a long table. Reading the picture takes a
@@ -449,10 +462,11 @@ final class Act {
             }
         } catch { hint = " (\(error))" }
         let most = max(1, min(10, deadline - CACurrentMediaTime() - 3))
-        switch Act.match(name, in: read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2)).entries, setting: setting, folds: folding) {
+        let last = read(ReadOptions(search: name, first: true, searchLimit: most, budget: most + 2))
+        switch Act.match(name, in: last.entries, setting: setting, whole: last.searchCut, folds: folding) {
         case .one(let hit): if let t = hit.target { return t }
         case .many(let all): throw CUError("\"\(name)\" fits \(all.count) things or more, use the id of the one you mean: " + choices(all), .several)
-        case .none: break
+        case .none: if last.searchCut { throw CUError("nothing here is called exactly \"\(name)\", and it is a part of more than are read: use the whole name of the one you mean", .unfound) }
         }
         if hasMenu(pid, name) {
             throw CUError("\"\(name)\" is a menu of the app: use {menu:\"\(name) > ...\"} in one step; state with menu:\"\(name)\" lists what is in it")
@@ -516,7 +530,7 @@ final class Act {
 
     /// A clickable screen point for a target, scrolled into view first.
     /// `pointer`: for the real pointer, which presses whatever window is on top there.
-    private func point(_ target: Target, pointer: Bool = false) throws -> CGPoint {
+    private func point(_ target: Target, pointer: Bool = false, click: Bool = false) throws -> CGPoint {
         switch target {
         case .point(let p): return p
         case .element(let e):
@@ -526,7 +540,7 @@ final class Act {
             // A click goes to a place, not to a thing. So it has to be there, and stay, or whatever scrolls by gets it.
             var f = frame(e), other: AXUIElement?
             let sure = settledFor(1.2) {
-                if !inView(was) || other != nil { Thread.sleep(forTimeInterval: 0.05) }
+                if !inView(was) || other != nil { nap(0.05) }
                 let now = frame(e)
                 defer { f = now }
                 guard now == f, let now else { return false }
@@ -538,25 +552,74 @@ final class Act {
             }
             guard let f, f.width > 0, f.height > 0 else { throw CUError(gone, .unfound) }
             if !sure { throw CUError(other.map { "\"\(clip(nameOf($0), 40))\" lies over the place to click; nothing was pressed" } ?? "it keeps moving; nothing was pressed") }
-            let p = CGPoint(x: f.midX, y: f.midY)
+            let p = click && roleOf(e) == "Row" && isWeb(e) ? try rowPoint(e, f) : CGPoint(x: f.midX, y: f.midY)
             if guarded { for b in try at(p) where !isIn(b, e) && !isIn(e, b) && (pointer || !apart(b, e)) { try askAbout(b) } }
             return p
         }
     }
 
+    /// A click on the row must not press a button in it, even when what the app gives for the spot is the text of the button.
+    private func rowPoint(_ row: AXUIElement, _ f: CGRect) throws -> CGPoint {
+        func belongs(_ hit: AXUIElement) -> Bool {
+            var e = hit
+            for _ in 0..<16 {
+                if same(e, row) { return true }
+                guard ["StaticText", "Image", "Group", "Cell", "Heading"].contains(roleOf(e)),
+                      let up = attrElement(e, kAXParentAttribute) else { return false }
+                e = up
+            }
+            return false
+        }
+        // A parked window may not answer a hit test. Then go by the places of the controls in the row.
+        var places: [CGRect] = [], left = 100
+        func read(_ e: AXUIElement) -> Bool {
+            guard let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+            for child in kids {
+                left -= 1
+                guard left >= 0 else { return false }
+                switch roleOf(child) {
+                case "StaticText", "Image": break
+                case "Group", "Cell", "Heading": if !read(child) { return false }
+                default:
+                    guard let place = frame(child) else { return false }
+                    places.append(place.insetBy(dx: -1, dy: -1))
+                }
+            }
+            return true
+        }
+        var checked = false
+        for x in [0.5, 0.15, 0.85, 0.03, 0.97] {
+            let p = CGPoint(x: f.minX + x * f.width, y: f.midY)
+            if let hit = top(at: p) {
+                if belongs(hit) { return p }
+            } else {
+                if !checked { guard read(row) else { break }; checked = true }
+                if !places.contains(where: { $0.contains(p) }), frame(row) == f { return p }
+            }
+        }
+        throw CUError("cannot find a place to click the row clear of its controls; nothing was pressed")
+    }
+
     /// Before a step that could close the document: has the app noted that it changed? The title bar shows it ("Edited" appears in
     /// it, or the dot in the close button). One that said so already, or never does, is given a moment.
     private func letItNote(before step: Step) {
-        guard let (w, looks, at) = mem.wrote else { return }
+        // Every app takes note of what was written only once it is done with it.
+        guard let (w, looks, at) = mem.wrote else { return nap(mem.wroteAt + 0.03 - CACurrentMediaTime()) }
         mem.wrote = nil
-        var limit = 0.12
+        var limit = 0.12, closes = false
         switch step {
-        case .quit: limit = 1
-        case .menu, .click: limit = 0.3
-        case .key(let k, _): if k.split(separator: " ").contains(where: { let (flags, key) = parseCombo(String($0)); return flags.contains(.maskCommand) && ["w", "q"].contains(key) }) { limit = 1 }
+        case .quit: limit = 1; closes = true
+        case .menu(let path): limit = 0.3; closes = ["close", "quit"].contains { path.lowercased().contains($0) }
+        case .click(let ref, _, _, _, _): limit = 0.3; if case .name(let id) = ref, case .element(let e)? = mem.targets[id]?.target { closes = attrString(e, kAXSubroleAttribute) == kAXCloseButtonSubrole }
+        case .key(let k, _): if k.split(separator: " ").contains(where: { let (flags, key) = parseCombo(String($0)); return flags.contains(.maskCommand) && ["w", "q"].contains(key) }) { limit = 1; closes = true } else if attrElement(w, kAXCloseButtonAttribute).map({ attrBool($0, kAXEditedAttribute) }) == true { return }
         default: break
         }
-        while CACurrentMediaTime() < at + limit, titleBar(w) == looks { Thread.sleep(forTimeInterval: 0.01) }
+        // A window without a document never says so, and has nothing to lose: once is enough to find out.
+        if !closes, same(mem.saysNothing, w), attr(w, kAXDocumentAttribute) == nil { return }
+        var watched = false
+        while CACurrentMediaTime() < at + limit { if titleBar(w) != looks { return }; watched = true; nap(0.005) }
+        // One that said "edited" all along has nothing new to say, which is something else.
+        if limit >= 0.3, watched, !looks.hasSuffix("true"), !looks.contains("Edited"), titleBar(w) == looks { mem.saysNothing = w }
     }
     private func titleBar(_ w: AXUIElement) -> String {
         let edited = attrElement(w, kAXCloseButtonAttribute).map { attrBool($0, kAXEditedAttribute) } ?? false
@@ -633,8 +696,8 @@ final class Act {
 
     /// What is on screen, or nothing is pressed: a button that was not read cannot be asked about.
     private func seen() throws -> [Entry] {
-        let snap = read()
-        guard !snap.unanswered else { throw CUError("the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again") }
+        let snap = read(ReadOptions(controls: true))
+        guard !snap.unanswered, !snap.partial, !snap.cut, !snap.unreadablePage else { throw CUError(snap.unanswered ? "the app answers too slowly to tell what this would press; nothing was pressed. Wait and try again" : "this window has more in it than is read, so what this would press cannot be told; nothing was pressed. Click the button itself") }
         return snap.entries
     }
 
@@ -685,10 +748,10 @@ final class Act {
     /// In two windows, as far as can be told. A sheet is a window of its own.
     private func apart(_ a: AXUIElement, _ b: AXUIElement) -> Bool { let x = windowID(a), y = windowID(b); return x != 0 && y != 0 && x != y }
 
-    private func menuNext() throws { try beforeMenu(pid); menuAsked = true }
+    private func menuNext() throws { try beforeMenu(pid); keysReady(); mem.fading = nil; menuAsked = true }
 
     private func press(_ t: Target, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) throws {
-        let p = try point(t)
+        let p = try point(t, click: true)
         clickAt(p, pid, ground(of: t, at: p), right: right, count: count, flags: flags)
     }
 
@@ -718,7 +781,7 @@ final class Act {
             if dropping { try ask(names(e)) }
             try askAbout(e)
             // What cannot be pressed by itself gets a click, which goes to whatever lies over it.
-            if !textRoles.contains(roleOf(e)), !actions(e).contains(kAXPressAction), let p = try? point(t), let over = top(at: p), !same(over, e), same(attrElement(over, kAXWindowAttribute), attrElement(e, kAXWindowAttribute)) { try askAbout(over) }
+            if !textRoles.contains(roleOf(e)), !actions(e).contains(kAXPressAction), let p = try? point(t, click: true), let over = top(at: p), !same(over, e), same(attrElement(over, kAXWindowAttribute), attrElement(e, kAXWindowAttribute)) { try askAbout(over) }
         }
     }
 
@@ -796,6 +859,7 @@ final class Act {
     /// The same for a field that is typed over because it cannot be written to.
     /// `softly`: a new line with shift held, since Return alone sends the message in many a chat.
     private func typeOver(_ s: String, softly: Bool = false) throws {
+        listClosed()
         if softly { for (i, line) in s.split(separator: "\n", omittingEmptySubsequences: false).enumerated() { if i > 0 { try pressKey("shift+return", pid, keys: true) }; if !line.isEmpty { typeKeys(String(line), pid) } }; return }
         if guarded, s.contains(where: { $0.isNewline || $0 == "\t" }) { try typeGuarded(s) } else { typeKeys(s, pid) }
     }
@@ -807,10 +871,12 @@ final class Act {
     /// `again`: the same thing is pressed once more, which nearly always showed something the first time. A page that is busy just
     /// then takes longer.
     private func letPageAnswer(again: Bool = false) {
+        let box = pressedBox; pressedBox = nil
         guard let pressed = pressedOnPage else { return }
         pressedOnPage = nil
         guard CACurrentMediaTime() - pressed < 0.5 else { return }
-        _ = settledFor(again ? 1 : 0.1) { lastChange(pid) > pressed }
+        // A click into a box is answered once the caret is there: many a page has nothing more to say to it.
+        _ = settledFor(again ? 1 : 0.1) { lastChange(pid) > pressed || !again && box.map(hasCaret) ?? false }
         waitQuiet(pid, atMost: 0.15)
         stale = true
     }
@@ -819,6 +885,9 @@ final class Act {
     /// called a failure, it is done again from the start, with everything looked up anew, once the app has come to rest. A press is a
     /// deed, and only repeated if nothing was there to press yet.
     func carryOut(_ step: Step) throws {
+        if !step.isWait, !step.worksWithoutApp, !hasQuit(app), !answers(pid, within: 5), !hasQuit(app) {
+            throw CUError("\(app.localizedName ?? "the app") is not answering: it is busy or has frozen. This step was not begun; look again in a while")
+        }
         let popup = mem.popup, began = CACurrentMediaTime()
         fromPopup = popup != nil
         if !step.isWait { mem.popup = nil }
@@ -879,6 +948,8 @@ final class Act {
         case .wait: break
         default: commanded = false
         }
+        // It looks for itself whether the value is there.
+        switch step { case .set, .replace: confirmed = !pressedAny; case .waitFor, .expect, .wait: break; default: confirmed = false; pressedAny = true }
         if case .click = step {} else if !step.isWait { mem.list = nil; mem.menu = nil }
         if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
             // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
@@ -893,15 +964,24 @@ final class Act {
         defer { if let (w, looks) = written, let f = focusedElement(pid), roleOf(f) == "TextArea", !isWeb(f) { mem.wrote = (w, looks, CACurrentMediaTime()) } }
         switch step {
         case .click(let ref, let right, let count, let times, let mods):
-            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil; return try pick(option, from: list.of) }
+            if !right, count == 1, mods.isEmpty, let list = mem.list, let option = option(ref, of: list.options) { calm(); try ask([option]); mem.list = nil
+                var item: AXUIElement?
+                if case .name(let id) = ref, case .element(let e)? = mem.targets[id]?.target { item = e }
+                defer { pressedOnPage = CACurrentMediaTime(); pressedBox = nil }
+                return try pick(option, from: list.of, item: item)
+            }
             if let menu = mem.menu {
                 mem.menu = nil
                 // Another program's menu, or a window that came up, closes the one that a step before opened.
                 if !right, count == 1, mods.isEmpty, let option = option(ref, of: menu.options), attached(menu.of), openMenu(of: menu.of) == nil { calm(); return try choose(menu.of, option) }
             }
             var t = try resolve(ref), onPage = false
-            if case .element(let e) = t { onPage = isWeb(e) }
-            defer { if onPage { pressedOnPage = CACurrentMediaTime() } }
+            if case .element(let e) = t {
+                onPage = isWeb(e)
+                // A list that was slow to open: its options are there all the same, and one pressed just like that shows without the page being told.
+                if !right, count == 1, times == 1, mods.isEmpty, onPage, isChromium(pid), roleOf(e) == "MenuItem", let list = dropDown(around: e) { calm(); try ask([nameOf(e)]); defer { pressedOnPage = CACurrentMediaTime(); pressedBox = nil }; return try pick(nameOf(e), from: list, item: e) }
+            }
+            defer { if onPage { pressedOnPage = CACurrentMediaTime(); if onText, case .element(let e) = t { pressedBox = e } else { pressedBox = nil } } }
             if case .element(let e) = t { workIn(e); onText = !right && count == 1 && textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil }
             for i in 0..<times {
                 if i > 0 {
@@ -965,8 +1045,12 @@ final class Act {
             let e = try element(ref)
             workIn(e)
             onText = textRoles.contains(roleOf(e)) && attrString(e, kAXFilenameAttribute) == nil
+            // A tick or a choice shows a moment before the page draws itself anew for it, the same as after a click.
+            let onPage = !onText && isWeb(e), began = CACurrentMediaTime()
             try set(e, value)
+            if onPage { pressedOnPage = max(began, CACurrentMediaTime() - 0.3); pressedBox = nil }
         case .type(let s, let into):
+            listClosed()
             if let into {
                 setting = true  // the box "Cedar", which may only be on its way, not the button "Add Cedar"
                 defer { setting = false }
@@ -997,6 +1081,7 @@ final class Act {
             }
             if let into, s.last?.isNewline != true, let e = focusedElement(pid) ?? (try? element(into)) { fills(e) }
         case .key(let combo, let times):
+            listClosed()
             try confirmCaret()
             noteOpener(combo); inMenu = false
             var greyed: [String: String] = [:]
@@ -1093,14 +1178,17 @@ final class Act {
         guard hasCaret(box) else { return }
         if isWeb(box) {
             // Chromium says yes to this for a box with a number and does nothing: the page itself takes the caret from any.
-            guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) else { return }
-            if !settledFor(0.1, { !hasCaret(box) }), let page = webArea(of: box) { _ = setAttr(page, kAXFocusedAttribute, kCFBooleanTrue) }
+            // To wait for the first in vain took longer than all the rest, so the page is asked first.
+            let took = webArea(of: box).map { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) } ?? false
+            if !took || !settledFor(0.1, { !hasCaret(box) }) {
+                guard setAttr(box, kAXFocusedAttribute, kCFBooleanFalse) || took else { return }
+            }
         }
         else { guard elsewhere(box).contains(where: { setAttr($0, kAXFocusedAttribute, kCFBooleanTrue) && settledFor(0.7) { !same(focusedElement(pid), box) } }) else { return } }
         syncEvents()
         _ = settledFor(0.3) { !hasCaret(box) }
         // SwiftUI looks once a frame where the caret is. If it is back by then, it was never gone.
-        if !isWeb(box) { Thread.sleep(forTimeInterval: 0.04); waitQuiet(pid, atMost: 0.2) }
+        if !isWeb(box) { nap(0.034); waitQuiet(pid, atMost: 0.2) }
         stale = true
         let now = successor(box)
         guard attached(now), setAttr(now, kAXFocusedAttribute, kCFBooleanTrue), !isWeb(now) else { return }
@@ -1158,9 +1246,9 @@ final class Act {
     }
 
     private func holdsFocus(_ e: AXUIElement) -> Bool {
-        for _ in 0..<8 {
+        for _ in 0..<20 {
             if attrBool(e, kAXFocusedAttribute) || same(focusedElement(pid), e) { return true }
-            Thread.sleep(forTimeInterval: 0.01)
+            nap(0.004)
         }
         return false
     }
@@ -1186,6 +1274,9 @@ final class Act {
         let target = Target.element(e)
         if right {
             try menuNext()
+            // The app answers only once the menu has closed again: do not wait for that.
+            AXUIElementSetMessagingTimeout(e, 0.06)
+            defer { AXUIElementSetMessagingTimeout(e, 0) }
             if mods.isEmpty, actions(e).contains(kAXShowMenuAction), perform(e, kAXShowMenuAction) { return }
             return try press(target, right: true, flags: mods)
         }
@@ -1231,12 +1322,13 @@ final class Act {
         if selectFile(e) { return }
         if roleOf(e) == "Incrementor", isWeb(e) { return try focusField(e) }  // a part of a date: it takes keys, and has nothing to press
         if textRoles.contains(roleOf(e)), isEditable(e) { return try focusField(e) }
-        if roleOf(e) == "Row" {
+        // Not on a page: it takes the choice and is not told of any click, so a branch of a tree there would stay shut.
+        if roleOf(e) == "Row", !isWeb(e) {
             // To choose a row says nothing to an app that does something when one is clicked. In front it gets the click.
             if session.asked, let p = try? point(grip(target)), let top = top(at: p), isIn(top, e) { clickAt(p, pid, ground(of: target, at: p)); syncEvents(); if settledFor(0.3, { attrBool(e, kAXSelectedAttribute) }) { return } }
             if setAttr(e, kAXSelectedAttribute, kCFBooleanTrue) { return }
         }
-        menuPressed = roleOf(e) == "MenuItem"; choicePressed = menuPressed && attrList(e, kAXChildrenAttribute).isEmpty
+        menuPressed = roleOf(e) == "MenuItem"; itemPressed = menuPressed && !isWeb(e) ? e : nil; choicePressed = menuPressed && attrList(e, kAXChildrenAttribute).isEmpty
         // Chromium takes no press on a question for the first half second it is there, so that nobody answers it by accident.
         if roleOf(e) == "Button", isChromium(pid), !isWeb(e), let w = attrElement(e, kAXWindowAttribute), attrBool(w, kAXModalAttribute) || attrString(w, kAXSubroleAttribute) != "AXStandardWindow", perform(e, kAXPressAction) {
             let there = { attr(e, kAXRoleAttribute) != nil && windowList(appElement(self.pid)).contains { same($0, w) } }
@@ -1325,7 +1417,7 @@ final class Act {
         var node: AXUIElement? = element
         for _ in 0..<4 {
             guard let n = node else { return false }
-            if roleOf(n) == "Row" { return setAttr(n, kAXSelectedAttribute, kCFBooleanTrue) }
+            if roleOf(n) == "Row" { return !isWeb(n) && setAttr(n, kAXSelectedAttribute, kCFBooleanTrue) }
             node = attrElement(n, kAXParentAttribute)
         }
         return false
@@ -1555,6 +1647,7 @@ final class Act {
         guard settled({ attrString(field, kAXValueAttribute) == name }) else { try pressKey("escape", pid, keys: true); throw CUError("the name did not take the new text") }
         try askBeforeKey("return", naming: naming)
         try pressKey("return", pid, keys: focus.reaches(pid))
+        confirmed = false; pressedAny = true  // whether the name is free only shows now
     }
 
     private func inSheet(_ e: AXUIElement) -> Bool {
@@ -1575,7 +1668,7 @@ final class Act {
             throw CUError("the panel did not open its Go to folder sheet")
         }
         _ = write(field, kAXValueAttribute, path)
-        Thread.sleep(forTimeInterval: 0.15)  // it looks the path up as it is entered
+        nap(0.15)  // it looks the path up as it is entered
         try pressKey("return", pid, keys: true)
         syncEvents()
         if orFile { focus.release() }  // see leaveGoTo
@@ -1626,7 +1719,7 @@ final class Act {
     }
 
     private func settled(_ ok: () -> Bool) -> Bool {
-        for _ in 0..<20 { if ok() { return true }; Thread.sleep(forTimeInterval: 0.015) }
+        for _ in 0..<20 { if ok() { return true }; nap(0.015) }
         return false
     }
 
@@ -1635,6 +1728,7 @@ final class Act {
         var e = e
         let now = { e = self.successor(e); return Double(text(attr(e, kAXValueAttribute))) }
         if now() == want { return }
+        listClosed()
         try focusField(e)
         try pressKey("cmd+a", pid, keys: true)
         syncEvents()
@@ -1646,7 +1740,8 @@ final class Act {
 
     private func setNumber(_ e: AXUIElement, _ want: Double) throws {
         var e = e
-        let read = { e = self.successor(e); return (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
+        guard var known = (patiently(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? Double(text(attr(e, kAXValueAttribute))) else { throw CUError("it does not say where it stands: use its arrow keys, or a click, and look at the picture") }
+        let read = { e = self.successor(e); known = (attr(e, kAXValueAttribute) as? NSNumber)?.doubleValue ?? known; return known }  // a busy app says nothing, which is not 0
         let lo = (attr(e, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0, hi = (attr(e, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
         /// How far off, and what still counts as there: only what is lost in the rounding.
         let off = { abs(read() - want) }, exact = max((hi - lo) * 1e-6, 1e-9), near = max((hi - lo) * 0.002, exact)
@@ -1667,30 +1762,63 @@ final class Act {
         let said: CFTypeRef = isWeb(e) ? (want == want.rounded() ? String(Int(want)) : String(want)) as CFString : want as CFNumber
         if !(isWeb(e) && isChromium(pid)), setAttr(e, kAXValueAttribute, said) { _ = arrive() }  // Chromium says yes to that and does nothing
         if off() <= exact { return }
-        // One step up or down shows how far a step goes.
+        // One step up or down shows how far a step goes. A slider in Chromium says yes to that too and stays where it is, but it takes
+        // the arrow keys, and a click on its track.
+        let byKeys = isSlider && isWeb(e) && isChromium(pid)
         var step = 0.0
-        func nudge() -> Bool {
+        func oneStep() -> Bool {
             let was = read()
-            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction), settledFor(1.2, { read() != was }) else { return false }
+            guard perform(e, was < want ? kAXIncrementAction : kAXDecrementAction) else { return false }
+            guard settledFor(1.2, { read() != was }) else { return false }
             step = abs(read() - was)
             return true
         }
+        func spot(_ v: Double, in f: CGRect) -> CGPoint {
+            let vertical = f.height > f.width, t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
+            return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
+        }
+        if byKeys, hi > lo {
+            if off() > (hi - lo) * 0.02 {
+                let was = read()
+                _ = try point(.element(e))  // brings it into view
+                _ = read()                  // it can have been drawn anew meanwhile
+                if let f = frame(e) { let p = spot(want, in: f); clickAt(p, pid, ground(of: .element(e), at: p)); syncEvents(); _ = settledFor(0.3) { nudge(pid, e); return read() != was } }
+            }
+            // A page out of sight tells late what it reads, so nothing is concluded from one look: only what is on both sides of the
+            // value, a step apart, shows that it cannot be reached.
+            var below: Double?, above: Double?, steps: [Double] = [], away = 0
+            listClosed()
+            while steps.count < 120, CACurrentMediaTime() < deadline, !session.isCancelled {
+                let was = read()
+                if off() <= exact { return }
+                if was < want { below = was } else { above = was }
+                if steps.count > 1, let b = below, let a = above, a - b <= steps.min()! * 1.01 {
+                    if abs((was == a ? b : a) - want) < abs(was - want) { try pressKey(was < want ? "up" : "down", pid, keys: true); _ = settledFor(0.6) { nudge(pid, e); return read() != was } }
+                    notes.append("closest reachable value is \(read())")
+                    return
+                }
+                // Without the caret the key would go to whatever has it.
+                if !hasCaret(e) { _ = setAttr(e, kAXFocusedAttribute, kCFBooleanTrue); guard settledFor(0.4, { nudge(pid, e); return hasCaret(successor(e)) }) else { break } }
+                try pressKey(was < want ? "up" : "down", pid, keys: true)
+                guard settledFor(0.6, { nudge(pid, e); return read() != was }) else { break }
+                steps.append(abs(read() - was))
+                away = abs(read() - want) > abs(was - want) && steps.count > 1 ? away + 1 : 0
+                if away > 1 { break }  // its keys go the other way
+            }
+            if off() <= exact { return }
+            if !steps.isEmpty { throw CUError("it did not go there: it is at \(text(attr(e, kAXValueAttribute)))", .effect) }
+        }
         let start = off()
-        if nudge(), off() > start { _ = nudge() }  // it was as near as a step can bring it: back
+        if oneStep(), off() > start { _ = oneStep() }  // it was as near as a step can bring it: back
         // Far away, click the track where the value sits (the knob jumps there), then correct for the knob's own width.
         // The same for one that goes further in a step than it has to: a value between two steps is only reached with the pointer.
         let between = step > 0 && abs((off() / step).rounded() * step - off()) > near
         if off() > near, between || off() > step * 6, isSlider, hi > lo {
             _ = try point(.element(e))  // brings it into view: out of it, it has no place to click
             guard let f = frame(e) else { throw CUError(gone, .unfound) }
-            let vertical = f.height > f.width
-            func spot(_ v: Double) -> CGPoint {
-                let t = CGFloat((v - lo) / (hi - lo)), inset: CGFloat = min(f.width, f.height) / 2
-                return vertical ? CGPoint(x: f.midX, y: f.maxY - inset - t * (f.height - 2 * inset)) : CGPoint(x: f.minX + inset + t * (f.width - 2 * inset), y: f.midY)
-            }
             var aim = want
             for _ in 0..<6 {
-                let start = read(), p = spot(min(hi, max(lo, aim)))
+                let start = read(), p = spot(min(hi, max(lo, aim)), in: f)
                 clickAt(p, pid, ground(of: .element(e), at: p))
                 syncEvents()
                 guard settledFor(0.8, { read() != start }), off() > (between ? near : max(near, step * 2)) else { break }
@@ -1698,7 +1826,8 @@ final class Act {
             }
         }
         // The rest in steps, if whole ones land on it.
-        if step > 0, off() / step <= 100, off() > near || step <= near { while off() >= step * 0.98, nudge() {} }
+        if step > 0, off() / step <= 100, off() > near || step <= near { var left = off()
+            while off() >= step * 0.98, CACurrentMediaTime() < deadline, !session.isCancelled, oneStep(), off() < left { left = off() } }
         if off() <= exact { return }
         /// It goes in steps, and this is the nearest one. Further off is not what was asked for.
         func nearest() throws {
@@ -1757,9 +1886,23 @@ final class Act {
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .unopened) }
         var now = e
         let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
-        _ = settledFor(0.5) { menu() == nil && shows() }
+        // A page's list goes on being there after it has closed, and says that it is closed.
+        let shut = { self.isShut(now) }
+        let page = isWeb(e), over = menu()
+        _ = settledFor(0.5, shows)
+        // Chosen. A page nobody sees often never tells that its list has closed, and a native menu only fades out now:
+        // it is left out of what is read, and whatever opens the next menu waits for it.
+        if page { _ = settledFor(0.1, shut) } else if let over { mem.fading = (over, CACurrentMediaTime() + 0.6) }
+        chosenFrom = now  // keys go to a list for as long as it is open
         // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
         if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"", .effect) }
+    }
+
+    private func isShut(_ e: AXUIElement) -> Bool { isWeb(e) && attr(e, kAXExpandedAttribute) != nil ? !attrBool(e, kAXExpandedAttribute) : openMenu(of: e) == nil }
+    private func listClosed() {
+        guard let e = chosenFrom else { return }
+        chosenFrom = nil
+        _ = settledFor(0.4) { isShut(e) }
     }
 
     // MARK: What web pages have of their own
@@ -1794,10 +1937,25 @@ final class Act {
         return options.first { !$0.isEmpty && $0.lowercased() == name.lowercased() }
     }
 
+    /// The drop-down of a page that this is an option of.
+    private func dropDown(around option: AXUIElement) -> AXUIElement? {
+        var node = attrElement(option, kAXParentAttribute)
+        for _ in 0..<4 { guard let n = node else { return nil }; if roleOf(n) == "PopUpButton" { return ["", nameOf(n)].contains(text(attr(n, kAXValueAttribute))) ? nil : n }; node = attrElement(n, kAXParentAttribute) }
+        return nil
+    }
+
     /// Click an option of a list that a step before opened. The browser closes the list when the act that opened it ends, and
     /// can be told to press an option without doing so: look, and open it again if need be.
-    private func pick(_ option: String, from e: AXUIElement) throws {
+    /// `item`: the very one, if it is known. Two can have the same name.
+    private func pick(_ option: String, from e: AXUIElement, item: AXUIElement? = nil) throws {
         var e = e
+        let alike = webOptions(e).filter { nameOf($0) == option }, twins = alike.count > 1
+        if twins, let item, attached(item) {
+            guard perform(item, kAXPressAction), settledFor(0.5, { text(attr(successor(e), kAXValueAttribute)).lowercased() == option.lowercased() }) else { throw CUError("more than one option is called \"\(option)\", and this one did not take the press", .several) }
+            try closeList(successor(e))
+            return
+        }
+        if twins { throw CUError("more than one option is called \"\(option)\": click the one you mean by its id, in the same act that opens the list", .several) }
         let shows = { e = self.successor(e); return text(attr(e, kAXValueAttribute)).lowercased() == option.lowercased() }
         if shows() { try closeList(e); return }  // Chromium takes the choice back when the chosen one is pressed again
         if let item = webOptions(e).first(where: { nameOf($0) == option }), perform(item, kAXPressAction), settledFor(0.5, shows) {
@@ -1829,6 +1987,7 @@ final class Act {
         return kids.flatMap { roleOf($0) == "Incrementor" ? [$0] : depth > 0 ? dateParts($0, depth - 1) : [] }
     }
     private func typePart(_ e: AXUIElement, _ digits: String) throws {
+        listClosed()
         try focusField(e)
         typeKeys(digits, pid)
         syncEvents()
@@ -1878,16 +2037,25 @@ final class Act {
 
     private func settledFor(_ seconds: Double, _ ok: () -> Bool) -> Bool {
         // Time in which the app was too busy to answer is no time it had to do what it was asked.
-        var stop = CACurrentMediaTime() + seconds
+        let began = CACurrentMediaTime(), chromium = isChromium(pid) && !isFront(pid)
+        var stop = began + seconds, nudged = 0.0, before = began
         let last = stop + 3
         repeat {
             let asked = CACurrentMediaTime()
             if ok() { return true }
             let took = CACurrentMediaTime() - asked
-            if took > 0.15 { stop = min(last, stop + took) }
-            Thread.sleep(forTimeInterval: 0.02)
+            if took > 0.15 { stop = min(last, stop + took) } else if isSilent(pid) { stop = min(last, stop + CACurrentMediaTime() - before) }
+            before = CACurrentMediaTime()
+            // Most things are there within a few ms: look often at first, and ask a page that nobody sees to tell what is new.
+            if chromium, CACurrentMediaTime() - nudged > 0.04 {
+                let asked = CACurrentMediaTime()
+                nudge(pid)
+                nudged = CACurrentMediaTime()
+                if nudged - asked > 0.15 { stop = min(last, stop + nudged - asked) }
+            }
+            nap(min(0.02, max(0.003, (CACurrentMediaTime() - began) * 0.15)))
         } while CACurrentMediaTime() < stop
-        return false
+        return ok()
     }
 
     /// What Chromium has not told yet about a page out of sight is not lost: written once more it would stand there twice.
@@ -1895,8 +2063,10 @@ final class Act {
     private func told(_ e: AXUIElement, _ old: String?, _ seconds: Double, _ ok: () -> Bool) -> Bool {
         guard isWeb(e), isChromium(pid) else { return settledFor(seconds, ok) }
         let stop = CACurrentMediaTime() + max(seconds, 2.5)
+        var gone = false  // drawn anew: this one says nothing any more
         while true {
-            if settledFor(0.25, ok) { return true }
+            nudge(pid, e)
+            if settledFor(0.25, { if ok() { return true }; gone = isGone(e); return gone }) { return !gone }
             if CACurrentMediaTime() > stop - (textNow(e) == old ? 0 : max(0, 2.5 - max(seconds, 1.3))) { return false }
             nudge(pid, e)
         }
@@ -1942,7 +2112,7 @@ final class Act {
             var last = textNow(typedIn), since = CACurrentMediaTime()
             let stop = since + 6
             while CACurrentMediaTime() - since < patience(typedIn, before, 0.7), CACurrentMediaTime() < stop {
-                Thread.sleep(forTimeInterval: 0.03)
+                nap(0.03)
                 nudge(pid, typedIn)
                 let asked = CACurrentMediaTime(), now = textNow(typedIn)
                 since += CACurrentMediaTime() - asked
@@ -2022,7 +2192,7 @@ final class Act {
     /// The field to edit: the one named, or the one that has the text when the text itself was given as the name.
     private func holder(of find: String, _ ref: Ref) throws -> AXUIElement {
         guard case .name(let name) = ref, name == find || find.contains(name) || name.contains(find), memory(pid).targets[name] == nil else { return try element(ref) }
-        let fields = read().entries.compactMap { e -> AXUIElement? in
+        let fields = read(ReadOptions(words: wordsFor(find))).entries.compactMap { e -> AXUIElement? in
             guard ["TextArea", "TextField", "SearchField", "ComboBox"].contains(e.role), case .element(let x)? = e.target else { return nil }
             return attrString(x, kAXValueAttribute)?.contains(find) == true ? x : nil
         }
@@ -2070,8 +2240,8 @@ final class Act {
             // Replacing the selection keeps the surrounding formatting; typing is the fallback.
             let before = attrString(e, kAXValueAttribute)
             if isWeb(e), !isChromium(pid), swap(r, for: with, in: e), settledFor(0.4, { attrString(e, kAXValueAttribute) != before }) || with == find { continue }
-            // A page can say that it took it and leave everything as it was.
-            if insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
+            // A page can say that it took it and leave everything as it was: in Chromium every one does, so there it is typed at once.
+            if !(isWeb(e) && isChromium(pid)), insertText(with, into: e), !isWeb(e) || with == find || told(e, before, 0.4, { attrString(e, kAXValueAttribute) != before }) { continue }
             if with.isEmpty { try pressKey("delete", pid, keys: true) } else { try typeOver(with) }
             if all { syncEvents(); _ = settledFor(0.3) { attrString(e, kAXValueAttribute) != before } }
         }
@@ -2131,7 +2301,7 @@ final class Act {
 
     private func pause(_ seconds: Double) {
         let stop = CACurrentMediaTime() + seconds
-        while CACurrentMediaTime() < stop && !session.isCancelled { Thread.sleep(forTimeInterval: min(0.05, max(0.001, stop - CACurrentMediaTime()))) }
+        while CACurrentMediaTime() < stop && !session.isCancelled { nap(min(0.05, max(0.001, stop - CACurrentMediaTime()))) }
     }
 
     /// A check: true now or within `timeout`, else the act stops here and says what was there instead.
@@ -2146,11 +2316,12 @@ final class Act {
         }
         let stop = min(deadline, CACurrentMediaTime() + timeout)
         var was = "", found = false, several: [Entry] = []
+        let known = mem.targets[name]?.element.map { [$0] } ?? []
         repeat {
-            let entries = read().entries
+            let snap = read(ReadOptions(words: known.isEmpty ? wordsFor(name) : [], also: known)), entries = snap.entries
             several = []
             var entry = entries.first { $0.id == name }
-            if entry == nil { switch Act.match(name, in: entries) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
+            if entry == nil { switch Act.match(name, in: entries, whole: snap.searchCut) { case .one(let e): entry = e; case .many(let all): several = all; case .none: break } }
             if let entry, entry.target != nil {
                 found = true
                 was = entry.value
@@ -2158,7 +2329,7 @@ final class Act {
                 if want.contains(where: { $0.lowercased() == was.lowercased() }) { return }
                 if let a = Double(was), let b = Double(want[0]), abs(a - b) < 1e-6 { return }
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            nap(0.05)
         } while CACurrentMediaTime() < stop && !session.isCancelled
         if !several.isEmpty { throw CUError("\"\(name)\" fits \(several.count) things, use the id of the one you mean: " + choices(several), .several) }
         throw CUError(found ? "expected \(name) to be \"\(want[0])\" but it is \(was.isEmpty ? "empty" : "\"\(clip(was, 120))\"")" : "expected \(name) to be \"\(want[0])\" but it is not on screen")
@@ -2177,6 +2348,7 @@ final class Act {
     private func waitFor(_ wanted: String, gone: Bool, timeout: Double, new: Bool = false) throws {
         let q = wanted.lowercased(), began = CACurrentMediaTime()
         let stop = min(deadline, began + timeout)
+        var unreadable = false
         var searched = CFTimeInterval(0), there = Set(places().map(ElementKey.init)), asking: (e: AXUIElement, since: CFTimeInterval)?
         if let shown = placesBefore { there = shown }
         // An id is that element, not text that happens to read "e1".
@@ -2185,21 +2357,22 @@ final class Act {
         // What has been seen as a button or a line of text is not waited for in every row of a list beside it.
         let elsewhere = gone && mem.targets.values.contains { $0.role != "Row" && !$0.text.contains("[r") && $0.says(q) }
         repeat {
-            let snap = read(), hits = snap.entries.filter(hit)
+            let snap = read(ReadOptions(words: known == nil ? wordsFor(q) : [], also: known?.element.map { [$0] } ?? [])), hits = snap.entries.filter(hit)
+            unreadable = gone && hits.isEmpty && snap.unreadablePage
             // Out of view is not gone.
-            if gone, hits.isEmpty, known == nil {
-                if snap.cut { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
+            if gone, hits.isEmpty, known == nil, !unreadable {
+                if snap.cut || snap.partial && !snap.unanswered { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: this window has more in it than is read") }
                 let rest = goesOn && !elsewhere ? far(q, 2.5) : (false, true)
                 if !rest.0, !rest.1 { notes.append("\"\(clip(wanted, 60))\" is not in view, but not every row of the long list was looked at for it; the same again goes on from there") }
                 if rest.0 { waitedInVain = true; throw CUError("\"\(clip(wanted, 60))\" is still there, further down a list and out of view") }
             }
             // A row can be scrolled out of view and still be there.
-            if gone, hits.isEmpty, known?.role == "Row", case .element(let e)? = known?.target, attr(e, kAXRoleAttribute) != nil { Thread.sleep(forTimeInterval: 0.05); continue }
+            if gone, hits.isEmpty, known?.role == "Row", case .element(let e)? = known?.target, attr(e, kAXRoleAttribute) != nil { nap(0.05); continue }
             // What was waited for is the name of a window that our steps opened, and that is where the next ones belong.
             if !gone, known == nil, mayOpen, hits.isEmpty || hits.allSatisfy({ $0.text.hasPrefix("# other windows") }), appTurn(pid).handovers == handovers,
                let w = windowList(appElement(pid)).first(where: { w in !there.contains(ElementKey(w)) && !same(w, mem.window) && (attrString(w, kAXTitleAttribute) ?? "").lowercased().contains(q) }) { work(in: w); return }
             // An app that is too busy to answer shows nothing, which does not mean that it is gone.
-            if gone != hits.isEmpty || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
+            if gone != hits.isEmpty || unreadable || gone && snap.unanswered && !app.isTerminated { /* not yet */ } else if gone || !new { return } else {
                 guard let old = hits.first, !hits.contains(where: { menuAsked && $0.role == "MenuItem" }), hits.allSatisfy({ e in e.id.map { start[$0] == e.text } ?? false }) else { return }
                 if CACurrentMediaTime() - began > min(1, timeout * 0.8) { notes.append("\"\(wanted)\" was already on screen before these steps: \(old.line)"); return }
             }
@@ -2215,9 +2388,10 @@ final class Act {
             let seen = CACurrentMediaTime()
             // In a long table it may have arrived out of view: look at the likeliest rows now, at all of them before giving up.
             if hits.isEmpty, !gone, known == nil, seen - began > 0.4, lastChange(pid) > searched || searched == 0 { searched = seen; if inTable(q, within: 0) { return } }
-            while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { Thread.sleep(forTimeInterval: 0.015) }
+            while CACurrentMediaTime() < min(stop, seen + 0.25) && lastChange(pid) < seen { nap(0.015) }
         } while CACurrentMediaTime() < stop && !session.isCancelled
         guard !session.isCancelled else { throw CUError("stopped") }
+        if unreadable { throw CUError("cannot tell whether \"\(clip(wanted, 60))\" is gone: the page cannot be read yet") }
         if !gone, known == nil, inTable(q, within: min(2, timeout * 0.4)) { return }
         waitedInVain = true
         throw CUError("\"\(wanted)\" \(gone ? "is still" : "did not appear") on screen after \(Int(timeout)) s")
@@ -2238,15 +2412,17 @@ final class Act {
         let start = CACurrentMediaTime()
         // A new page whose title came before its content.
         let title = { let d = diff(before, snap); return !d.isEmpty && d.split(separator: "\n").allSatisfy { $0.hasPrefix("#") } }
-        while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { Thread.sleep(forTimeInterval: 0.05); snap = read() }
+        while title() && CACurrentMediaTime() - start < 1.2 && CACurrentMediaTime() < deadline { nap(0.05); snap = read() }
         snap = loaded(pid, snap, by: min(start + 4, deadline)) { hasQuit(app) ? nil : read() }
         // A new file or folder is listed a moment before its name is.
-        while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { Thread.sleep(forTimeInterval: 0.05); snap = read() }
+        while snap.entries.contains(where: { $0.role == "Row" && $0.label.isEmpty && $0.text.hasSuffix("*selected") }) && CACurrentMediaTime() - start < 1 { nap(0.05); snap = read() }
         // A menu that was just used takes a moment to fade out, and on a busy Mac only does what was chosen after that.
-        while snap.entries.contains(where: { $0.text == "# open menu" }) && menuPressed && CACurrentMediaTime() - start < (choicePressed ? 2 : 0.6) { Thread.sleep(forTimeInterval: 0.05); snap = read() }
+        // The menu can belong to the app or to what was clicked for it, as with SwiftUI.
+        let itemThere = { self.itemPressed.map { i in snap.entries.contains { $0.element.map { same($0, i) } ?? false } } ?? false }
+        while menuPressed && (snap.entries.contains(where: { $0.text == "# open menu" }) || itemThere()) && CACurrentMediaTime() - start < (choicePressed ? 2 : 0.6) { nap(0.05); snap = read() }
         // Finder lists files that were pasted or moved about a second later.
-        while !waitedInVain && !hasQuit(app) && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : 0.5) {
-            Thread.sleep(forTimeInterval: 0.05)
+        while !waitedInVain && !hasQuit(app) && diff(before, snap).isEmpty && CACurrentMediaTime() - start < (commanded ? 1.6 : confirmed ? 0.1 : 0.5) {
+            nap(0.05)
             if lastChange(pid) > snap.takenAt || CACurrentMediaTime() - start > 0.4 { snap = read() }
         }
         return snap
@@ -2255,10 +2431,11 @@ final class Act {
 
 /// Returns once the app has been quiet for 25 ms (or right away-ish if it sends no notifications).
 func waitQuiet(_ pid: pid_t, atMost limit: Double) {
-    guard watch(pid) else { Thread.sleep(forTimeInterval: 0.05); return }
+    if isChromium(pid), !isFront(pid) { nudge(pid) }  // so that it tells now what the next look is for
+    guard watch(pid) else { nap(0.05); return }
     let start = CACurrentMediaTime()
     while CACurrentMediaTime() - start < limit {
-        Thread.sleep(forTimeInterval: 0.008)
+        nap(0.004)
         let now = CACurrentMediaTime()
         if now - start > 0.012 && now - lastChange(pid) > 0.025 { return }
     }

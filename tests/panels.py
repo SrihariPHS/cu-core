@@ -5,8 +5,10 @@ the user's app stays in front all the while (it is looked at every 20 ms).
     sh tests/textedit.sh && CU_SOCK=~/.cu/dev.sock python3 tests/panels.py [rounds]
 
 Documents are tested in a private copy of TextEdit, never next to real ones."""
-import glob, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
+import glob, json, os, socket, subprocess, sys, tempfile, threading, time
 from front import Front
+
+from finder import remove_test_folder
 
 SOCK = os.environ.get("CU_SOCK", os.path.expanduser("~/.cu/dev.sock")); ROUNDS = int(sys.argv[1]) if len(sys.argv) > 1 else 6; failed = 0
 s = socket.socket(socket.AF_UNIX); s.connect(SOCK); f = s.makefile("rw")
@@ -70,5 +72,5 @@ try:
         check(not bad, f"a file moved from one window to another by keys, {'in front' if front else 'behind'}, {good} of {good + len(bad)}", bad)
     subprocess.run(["pbcopy"], input=clip)
 finally:
-    subprocess.run(["pkill", "-f", "CuTextEdit.app"]); shutil.rmtree(DIR)
+    subprocess.run(["pkill", "-f", "CuTextEdit.app"]); remove_test_folder(DIR)
 print("all passed" if not failed else f"{failed} failed"); sys.exit(failed > 0)
