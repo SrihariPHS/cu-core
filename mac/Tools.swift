@@ -190,8 +190,10 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
     out += run.notes.map { "note: \($0)\n" }.joined()
     var wantsPicture = (args["screenshot"] as? Bool) ?? false
     let quit = "\(run.app.localizedName ?? "app") has quit"
-    let after = hasQuit(run.app) ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
-    if hasQuit(run.app) { out += quit } else {
+    // One that is frozen has nothing to come to rest from.
+    let mute = !failure.isEmpty && !hasQuit(run.app) && !answers(pid, within: 0)
+    let after = hasQuit(run.app) || mute ? before : run.settle(comparedTo: pid == first ? before : Snapshot())
+    if hasQuit(run.app) { out += quit } else if mute { out += "(the app is not answering, so what it shows now is not known)" } else {
         var change = pid == first ? diff(before, after) : "(now in \(run.app.localizedName ?? "?"))\n" + after.lines.prefix(120).joined(separator: "\n")
         // A card that was carried, a list that was sorted: the same lines, elsewhere.
         if change.isEmpty {

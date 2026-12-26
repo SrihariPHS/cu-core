@@ -32,7 +32,34 @@ func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool {
 
 func attr(_ element: AXUIElement, _ name: String) -> AnyObject? {
     var value: CFTypeRef?
-    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    return asking(element) { AXUIElementCopyAttributeValue(element, name as CFString, &value) } == .success ? value : nil
+}
+/// Every question to an app that is asked often goes through here.
+func asking(_ element: AXUIElement, _ question: () -> AXError) -> AXError {
+    if anySilent, isSilent(element) { return .cannotComplete }
+    let asked = CACurrentMediaTime(), r = question()
+    if r == .cannotComplete { if CACurrentMediaTime() - asked > 0.4 { noteSilence(element) } } else if anySilent { noteAnswer(element) }
+    return r
+}
+
+/// An app that is frozen lets every question run into its time limit of half a second, and a step asks dozens. After three in a row
+/// it is asked again only every quarter of a second, and all that is asked in between goes without an answer at once.
+private nonisolated(unsafe) var silent: [pid_t: (times: Int, last: CFTimeInterval)] = [:]
+private nonisolated(unsafe) var anySilent = false
+private let silentLock = NSLock()
+private func pidOf(_ e: AXUIElement) -> pid_t { var pid: pid_t = 0; AXUIElementGetPid(e, &pid); return pid }
+private func isSilent(_ e: AXUIElement) -> Bool { let pid = pidOf(e); return silentLock.withLock { silent[pid].map { $0.times >= 3 && CACurrentMediaTime() - $0.last < 0.25 } ?? false } }
+private func noteSilence(_ e: AXUIElement) { let pid = pidOf(e); silentLock.withLock { silent[pid] = ((silent[pid]?.times ?? 0) + 1, CACurrentMediaTime()); anySilent = true } }
+private func noteAnswer(_ e: AXUIElement) { let pid = pidOf(e); silentLock.withLock { silent[pid] = nil; anySilent = !silent.isEmpty } }
+/// Does the app answer at all? One that is only busy is given this long.
+func answers(_ pid: pid_t, within seconds: Double) -> Bool {
+    let app = appElement(pid), stop = CACurrentMediaTime() + seconds
+    while true {
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value) != .cannotComplete { if anySilent { noteAnswer(app) }; return true }
+        if CACurrentMediaTime() > stop || kill(pid, 0) != 0 { return false }
+        nap(0.02)
+    }
 }
 
 /// Fresh list of GUI apps. NSWorkspace.runningApplications is a cache that a
@@ -138,7 +165,7 @@ func setAttr(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool
 }
 func actions(_ element: AXUIElement) -> [String] {
     var names: CFArray?
-    AXUIElementCopyActionNames(element, &names)
+    _ = asking(element) { AXUIElementCopyActionNames(element, &names) }
     return (names as? [String]) ?? []
 }
 

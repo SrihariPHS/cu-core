@@ -182,7 +182,7 @@ private final class Node {
 
     func load(_ options: ReadOptions) {
         var raw: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) == .success,
+        guard asking(element, { AXUIElementCopyMultipleAttributeValues(element, attributeNames, AXCopyMultipleAttributeOptions(rawValue: 0), &raw) }) == .success,
               let v = raw as? [AnyObject], v.count == A.allCases.count else { return }
         values = v
         role = text(v[A.role.rawValue]).replacingOccurrences(of: "AX", with: "")
@@ -536,7 +536,7 @@ private func readOnce(_ pid: pid_t, _ options: ReadOptions) -> Snapshot {
     var deadline = snap.takenAt + options.budget
     // An app that is stuck would let every question below run into its time limit. What was on screen before still counts.
     var list: CFTypeRef?
-    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) == .cannotComplete {
+    if asking(app, { AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list) }) == .cannotComplete {
         snap.partial = true; snap.busy = true; snap.unanswered = true
         snap.entries = [Entry(id: nil, text: "(the app is not answering)")]
         return snap
@@ -914,9 +914,18 @@ private func assignIds(_ snap: Snapshot, _ mem: AppMemory) {
         // there are more or fewer of them.
         let counts = Dictionary(pending.map { (snap.entries[$0].text, 1) }, uniquingKeysWith: +)
         for (text, ids) in byText where ids.count != counts[text] ?? 0 && (ids.count > 1 || counts[text] ?? 0 > 1) { byText[text] = nil }
+        // Drawn anew and changed in one go, such as the choice that was just made: the same thing, if nothing else is called that.
+        var byName: [String: [String]] = [:], named: [String: Int] = [:]
+        let name = { (e: Entry) in e.role + "\u{1}" + e.label }
+        if let last = mem.latest, last.windows == snap.windows, !snap.long {
+            let same = Set(byText.values.joined())
+            for old in last.entries { if let id = old.id, !old.label.isEmpty, !claimed.contains(id) { byName[name(old), default: []].append(same.contains(id) && counts[old.text] != nil ? "" : id) } }
+            for e in snap.entries where e.id != nil { named[name(e), default: 0] += 1 }
+        }
         for i in pending {
-            let id: String
+            let id: String, called = name(snap.entries[i])
             if var ids = byText[snap.entries[i].text], !ids.isEmpty { id = ids.removeFirst(); byText[snap.entries[i].text] = ids }
+            else if named[called] == 1, let ids = byName[called], ids.count == 1, !ids[0].isEmpty { id = ids[0] }
             else { mem.nextId += 1; id = "e\(mem.nextId)" }
             snap.entries[i].id = id
             if case .element(let e)? = snap.entries[i].target { mem.idOf[ElementKey(e)] = id }

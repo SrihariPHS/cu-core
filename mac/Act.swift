@@ -884,6 +884,9 @@ final class Act {
     /// called a failure, it is done again from the start, with everything looked up anew, once the app has come to rest. A press is a
     /// deed, and only repeated if nothing was there to press yet.
     func carryOut(_ step: Step) throws {
+        if !step.isWait, !step.worksWithoutApp, !hasQuit(app), !answers(pid, within: 5), !hasQuit(app) {
+            throw CUError("\(app.localizedName ?? "the app") is not answering: it is busy or has frozen. This step was not begun; look again in a while")
+        }
         let popup = mem.popup, began = CACurrentMediaTime()
         fromPopup = popup != nil
         if !step.isWait { mem.popup = nil }
