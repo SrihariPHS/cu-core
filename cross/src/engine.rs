@@ -874,14 +874,16 @@ impl<P: Platform> Engine<P> {
                 let notes = act.notes.len();
                 self.type_in(act, s, at, into.is_some())?;
                 // Drawn anew between the choice of all of it and the first letter: then the old text is still there, beside the new.
-                if let (true, Some((original, old))) = (all && !s.is_empty(), &was) { if let Some(mut e) = self.now(act, original) {
+                // Or at a line end in it, where a box may be done with what it has: then the rest of the lines went nowhere.
+                if let (true, Some((original, old))) = (!s.is_empty() && (all || s.contains('\n')), &was) { if let Some(mut e) = self.now(act, original) {
                     let now = self.p.text(&e);
-                    if interrupted(&now, s, old, e != *original) {
+                    let whole = if all { s.clone() } else { format!("{old}{s}") };
+                    if (all || now.len() > old.len()) && interrupted(&now, &whole, if all { old } else { "" }, e != *original) {
                         // The line break was part of the text. Set the complete value only if that exact fragment
                         // is still there. Replaying the keys could submit a form twice or type in another field.
                         act.miss = Miss::Final;
-                        if self.p.text(&e) != now || !self.p.set_text(&e, s) ||
-                            !self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == *s) {
+                        if self.p.text(&e) != now || !self.p.set_text(&e, &whole) ||
+                            !self.becomes(act, &mut e, 1000, |x, e| x.p.text(e) == whole) {
                             return Err("the field took only part of the replacement; check it before typing again".into());
                         }
                         act.notes.truncate(notes);
@@ -889,11 +891,11 @@ impl<P: Platform> Engine<P> {
                         let w = self.enter(act)?;
                         if !self.p.focus(&w, &e) { return Err("the replacement was saved but the new editor did not take the caret".into()); }
                         self.writing = Some(e.clone());
-                        self.filled = Some((e.clone(), false));
-                        self.wrote = Some((e, Value::from(s.as_str()), now));
+                        self.filled = Some((e.clone(), into.is_some()));
+                        self.wrote = Some((e, Value::from(whole), now));
                         return Ok(());
                     }
-                    if !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
+                    if all && !old.is_empty() && !same(&now, s) && [format!("{s}{old}"), format!("{old}{s}")].iter().any(|x| same(&now, x)) { return self.set(act, &e, &Value::from(s.as_str())); }
                 } }
                 if let Some((e, old)) = was {
                     let now = self.p.text(&e);
