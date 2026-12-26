@@ -68,4 +68,15 @@ check(had > 0 and until(lambda: ours() == 0) and p.poll() is None, "they stay as
 check("TheUser" in front, "the user's window has the keyboard meanwhile", front)
 a = Agent(); a.act(str(p.pid), *steps(10)); a.p.kill(); a.p.wait(); check(until(lambda: ours() == 0) and p.poll() is None, "an agent that is killed leaves none", (ours(), p.poll()))
 typing = False; t.join(); time.sleep(0.3); text = json.load(open(USER))["text"]
-check(text == "u" * typed, f"the user's {typed} keys all arrived", (typed, len(text))); [x.kill() for x in [*apps.values(), user]]; done()
+check(text == "u" * typed, f"the user's {typed} keys all arrived", (typed, len(text)))
+
+# On this private display an unrelated master has the name of a dead agent. Neither the agent nor its helper owns it.
+other = "cu 2147483647 1"
+subprocess.run(["xinput", "create-master", other], check=True)
+identifier = sh("xinput", "list", "--id-only", other + " pointer")
+a = Agent(); o = a.act("Alpha", *steps(11)); a.close()
+def masters(): return [line for line in sh("xinput", "list").splitlines() if "master pointer" in line and "cu " in line]
+until(lambda: len(masters()) <= 1)
+check(not o[1] and identifier.isdigit() and sh("xinput", "list", "--id-only", other + " pointer") == identifier,
+      "a matching name does not make another pointer ours", (o[0], identifier, masters()))
+[x.kill() for x in [*apps.values(), user]]; done()
