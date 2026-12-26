@@ -78,6 +78,9 @@ const TCM_GETCURSEL: u32 = 0x130b;
 const TCM_SETCURFOCUS: u32 = 0x1330;
 const ANSWER: u32 = 3000; // milliseconds a window gets to answer a message: one that is only busy is not to be given up
 
+/// A press on a page: when, what was written there before it, and whether pressing this never shows in that.
+struct Press { el: El, at: Instant, said: Option<String>, mute: bool }
+
 pub struct Windows {
     uia: IUIAutomation,
     /// A whole window in one question: with the rows in view only, or with all rows.
@@ -92,7 +95,7 @@ pub struct Windows {
     /// When something was last done to a page, which may answer by drawing itself anew.
     stirred: Cell<Option<Instant>>,
     /// The button of a page that was pressed last.
-    pressed: Option<(El, Instant)>,
+    pressed: Option<Press>,
     /// What the next click is meant for.
     aim: Option<El>,
     /// The window an act with `foreground` brought up. While it is in front, real input is used.
@@ -1462,16 +1465,30 @@ impl Platform for Windows {
             let choice = matches!(kind, UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TabItemControlTypeId | UIA_TreeItemControlTypeId | UIA_RadioButtonControlTypeId);
             if on_page(el) && (choice || matches!(kind, UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId)) {
                 let last = self.pressed.take();
+                let (mut answered, mut mute) = (false, false);
+                // The same button again: what the last press set off can put another in its place while this one is on its way, which is lost
+                // then. So the page answers that one first, if its presses show at all.
+                if let (Some(l), Some(x), true) = (last.as_ref().filter(|l| l.el == *el && l.at.elapsed() < Duration::from_secs(1)), &el.e, kind == UIA_ButtonControlTypeId) {
+                    let page = self.page_of(x);
+                    mute = l.mute;
+                    while let (false, Some(page), Some(said)) = (mute || answered, &page, &l.said) {
+                        if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
+                        if x.CurrentControlType().is_err() { self.pressed = last; return Err(REPLACED.into()); }
+                        answered = page_says(page).is_some_and(|now| now != *said);
+                        mute = !answered && l.at.elapsed() > Duration::from_millis(650);
+                        if !mute && !answered { std::thread::sleep(Duration::from_millis(8)); }
+                    }
+                }
+                let said = if kind == UIA_ButtonControlTypeId && !mute { el.e.as_ref().and_then(|x| self.page_of(x)).and_then(|p| page_says(&p)) } else { None };
                 if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                     // A list can be there only as long as the caret stays where it is. So nothing is moved for a choice, unless nobody has the caret.
-                    aside = if choice { match self.caret_beside(el) { Caret::Beside(top, x) => Some((top, x)), Caret::Nobody => self.step_aside(el, last.as_ref().map(|(e, _)| e)), Caret::Here => None } }
-                        else { self.step_aside(el, last.as_ref().map(|(e, _)| e)) };
+                    aside = if choice { match self.caret_beside(el) { Caret::Beside(top, x) => Some((top, x)), Caret::Nobody => self.step_aside(el, last.as_ref().map(|l| &l.el)), Caret::Here => None } }
+                        else { self.step_aside(el, last.as_ref().map(|l| &l.el)) };
                     if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
                     if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
-                    // Pressed a moment ago, and nothing can show where this press goes: the page may be about to put another in its place for
-                    // the last one, and what is sent to the old one is lost. So it gets the time to do that first.
-                    if let (None, Some((previous, sent)), Some(x)) = (&aside, &last, &el.e) {
-                        while previous == el && kind == UIA_ButtonControlTypeId && sent.elapsed() < Duration::from_secs(1) {
+                    // Nothing can show where this press goes, nor did the last one: it gets the time to do what it will.
+                    if let (None, false, Some(l), Some(x)) = (&aside, answered, &last, &el.e) {
+                        while l.el == *el && kind == UIA_ButtonControlTypeId && l.at.elapsed() < Duration::from_secs(1) {
                             if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
                             if x.CurrentControlType().is_err() { return Err(REPLACED.into()); }
                             std::thread::sleep(Duration::from_millis(16));
@@ -1479,7 +1496,7 @@ impl Platform for Windows {
                     }
                     if !(if choice || aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
                 }
-                self.pressed = Some((el.clone(), Instant::now()));
+                self.pressed = Some(Press { el: el.clone(), at: Instant::now(), said, mute });
             }
             // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
             // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
@@ -1536,13 +1553,9 @@ impl Platform for Windows {
     fn expand(&mut self, el: &El, open: bool) -> bool {
         // A standard tree does not tell its app of a branch that was opened in any other way than by mouse or keyboard.
         if let Some(h) = self.holder(el).filter(|h| x_kind(el) == UIA_TreeItemControlTypeId && class(*h).to_lowercase().contains("systreeview32")) {
-            let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) else { return false };
-            if unsafe { p.Select() }.is_ok() { send(h, WM_KEYDOWN, if open { VK_ADD } else { VK_SUBTRACT }.0 as usize, 1); }
-            return true;
+            return el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_some_and(|p| unsafe { p.Select() }.is_ok()) && send(h, WM_KEYDOWN, if open { VK_ADD } else { VK_SUBTRACT }.0 as usize, 1).is_some();
         }
-        let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) else { return false };
-        let _ = unsafe { if open { p.Expand() } else { p.Collapse() } };
-        true
+        el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).is_some_and(|p| unsafe { if open { p.Expand() } else { p.Collapse() } }.is_ok())
     }
 
     fn focus(&mut self, w: &Window<El>, el: &El) -> bool {
@@ -1726,9 +1739,7 @@ impl Platform for Windows {
             return write_over(to, &t);
         }
         let Some(el) = self.focus.get(&app_pid(h)).cloned() else { return false };
-        let inserted = self.splice(&el, text);
-        eprintln!("{} typed through selection {:?}", tick(), inserted);
-        inserted == Some(true)
+        self.splice(&el, text) == Some(true)
     }
 
     fn select_text(&mut self, el: &El, start: usize, len: usize) -> bool {
@@ -1969,7 +1980,6 @@ impl Platform for Windows {
     fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> {
         let h = window_of(w.key);
         if self.real(w) {
-            eprintln!("{} typing through real keys", tick());
             let one = |u: u16, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | flags, time: 0, dwExtraInfo: 0 } } };
             for c in text.chars() {
                 match c { '\n' => { strike(VK_RETURN.0, false, true); strike(VK_RETURN.0, false, false); } '\t' => { strike(VK_TAB.0, false, true); strike(VK_TAB.0, false, false); }
