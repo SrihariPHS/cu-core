@@ -192,7 +192,6 @@ impl Rest {
     }
     pub fn new(b: &[u8; Rest::SIZE], x: &X) -> Rest {
         let n = |i: usize| u32::from_ne_bytes(b[i * 4..][..4].try_into().unwrap());
-        x.watch_user();
         Rest { s: State { user: n(0), pid: n(1), until: Some(Instant::now() + Duration::from_millis(n(2).min(6000) as u64)), since: n(3) as f64, known: x.all().into_iter().collect(), ..State::default() }, acted: None, begun: Instant::now() }
     }
     /// False when there is nothing left to watch.

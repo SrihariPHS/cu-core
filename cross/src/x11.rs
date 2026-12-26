@@ -1,6 +1,7 @@
 //! The X11 half: windows, pictures and input. Each agent gets its own pointer and keyboard (X calls this MPX), so its
 //! clicks and keys never touch the user's, and several agents can type in different windows at the same moment.
 use crate::guard::Rest;
+use crate::stay::Stay;
 use crate::platform::{Mods, Mouse, Picture, Point, Rect, Res};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -33,7 +34,7 @@ pub type Pair = (u16, String);
 pub struct X {
     c: RustConnection, root: Window, atoms: Atoms, user_keyboard: u16, user_pointer: u16, device: Option<Device>, rest: Window, behind: Window, adopted: Vec<Window>, pings: u32, redirected: HashSet<u32>,
     keys: HashMap<u32, (u8, bool)>, spare: Vec<u8>, borrowed: HashSet<u8>, per_key: u8, next_spare: usize,
-    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, tried: Instant, seen: RefCell<HashMap<u32, Instant>>, changes: u8, helper: bool, still: Vec<(u16, u32)>,
+    old: Vec<Pair>, going: Vec<Pair>, spot: Window, left: HashMap<u32, Vec<Window>>, asked: u32, rounds: u8, looked: Instant, retry: Instant, tried: Instant, seen: RefCell<HashMap<u32, Instant>>, changes: u8, helper: bool, typed: Instant, calm: (u8, Instant), still: Vec<(u16, u32)>,
 }
 
 fn x<T, E: std::fmt::Display>(r: Result<T, E>) -> Res<T> { r.map_err(|e| format!("X11: {e}")) }
@@ -64,7 +65,7 @@ impl X {
         let user_keyboard = devices.iter().find(|d| d.type_ == xinput::DeviceType::MASTER_KEYBOARD && !d.name.starts_with(b"cu ")).map_or(3, |d| d.deviceid);
         let _ = c.xkb_use_extension(1, 0).map(|r| r.reply());
         Ok(X { c, root, atoms, user_keyboard, user_pointer, device: None, rest: 0, behind: 0, adopted: vec![], pings: 0, redirected: HashSet::new(), keys: HashMap::new(), spare: vec![], borrowed: HashSet::new(), per_key: 0, next_spare: std::process::id() as usize * 7,
-            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), tried: Instant::now() - Duration::from_secs(1), seen: Default::default(), changes: 0, helper: false, still: vec![] })
+            old: vec![], going: vec![], spot: 0, left: HashMap::new(), asked: 0, rounds: 0, looked: Instant::now(), retry: Instant::now(), tried: Instant::now() - Duration::from_secs(1), seen: Default::default(), changes: 0, helper: false, typed: Instant::now(), calm: (0, Instant::now()), still: vec![] })
     }
 
     fn words(&self, w: u32, atom: u32) -> Vec<u32> {
@@ -90,7 +91,7 @@ impl X {
 
     /// Hear about the user's own clicks and keys (that they happened, not what they were).
     pub fn watch_user(&self) {
-        let mask = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_KEY_PRESS] };
+        let mask = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE] };
         let _ = self.c.xinput_xi_select_events(self.root, &[mask]);
         let _ = self.c.sync();
     }
@@ -102,6 +103,7 @@ impl X {
     pub fn user_acted(&mut self) -> bool {
         let mut acted = false;
         while let Ok(Some(e)) = self.c.poll_for_event() {
+            if is_key(&e) { self.typed = Instant::now(); }
             match e {
                 Event::XinputRawButtonPress(e) => acted |= e.deviceid == self.user_pointer,
                 Event::XinputRawKeyPress(e) if e.deviceid == self.user_keyboard => {
@@ -393,13 +395,7 @@ impl X {
             self.rounds = 3;
             self.ask_all();
         }
-        if self.looked.elapsed() > Duration::from_millis(500) {
-            // Who is gone does not answer.
-            self.looked = std::time::Instant::now();
-            let c = &self.c;
-            self.left.retain(|_, all| { all.retain(|w| c.get_window_attributes(*w).is_ok_and(|r| r.reply().is_ok())); !all.is_empty() });
-        }
-        if !self.left.is_empty() { return false; }
+        if self.waiting() { return false; }
         // GTK answers when it reads the question, and has yet to do what it has read before. It reads on when that is done.
         self.rounds -= 1;
         if self.rounds == 2 { self.still = self.pointed(); }
@@ -453,6 +449,35 @@ impl X {
             self.left.entry(self.connection(w)).or_default().push(w);
         }
         let _ = self.c.flush();
+    }
+    /// Has every app read all the keys there were, whoever pressed them, and had the time to act on them? To be called again and again,
+    /// with `user_acted`, when there is no pointer left to be taken away.
+    pub fn keys_done(&mut self) -> bool {
+        if self.calm.0 > 0 && self.typed >= self.calm.1 { self.calm.0 = 0; }
+        else if self.waiting() { return false; }
+        if self.calm.0 == 3 { return true; }
+        if self.calm.0 == 0 { self.calm.1 = Instant::now(); }
+        self.calm.0 += 1;
+        self.ask_all();
+        false
+    }
+    /// Do it while no key can come. False, and not done, if there was one since `keys_done`.
+    pub fn without_keys(&mut self, f: impl FnOnce()) -> bool {
+        self.calm.0 = 0;
+        let Some(_grab) = self.grab() else { return false };
+        let key = std::iter::from_fn(|| self.c.poll_for_event().ok().flatten()).any(|e| is_key(&e));
+        if !key { f(); }
+        !key
+    }
+    /// Is an app still to answer?
+    fn waiting(&mut self) -> bool {
+        if self.looked.elapsed() > Duration::from_millis(500) {
+            // Who is gone does not answer.
+            self.looked = std::time::Instant::now();
+            let c = &self.c;
+            self.left.retain(|_, all| { all.retain(|w| c.get_window_attributes(*w).is_ok_and(|r| r.reply().is_ok())); !all.is_empty() });
+        }
+        !self.left.is_empty()
     }
     /// Which connection a window was made by: what one of its windows answers goes for all of them.
     fn connection(&self, w: Window) -> u32 { w & !self.c.setup().resource_id_mask }
@@ -793,13 +818,23 @@ impl Drop for X {
     }
 }
 
+fn is_key(e: &Event) -> bool { matches!(e, Event::XinputRawKeyPress(_) | Event::XinputRawKeyRelease(_)) }
+
 fn is(d: &xinput::XIDeviceInfo, pair: &Pair) -> bool { d.deviceid == pair.0 && d.type_ == xinput::DeviceType::MASTER_POINTER && d.name == pair.1.as_bytes() }
 
 /// An agent that is done, or killed, cannot wait to take its pointers away. A second process waits for the end of this one and does it then.
-fn outlive() -> Option<&'static std::process::Child> {
+pub fn outlive() -> Option<&'static std::process::Child> {
     use std::{os::unix::process::CommandExt, process::{Child, Command, Stdio}, sync::OnceLock};
     static HELPER: OnceLock<Option<Child>> = OnceLock::new();
-    HELPER.get_or_init(|| Command::new(std::env::current_exe().ok()?).args(["--tidy-after", &std::process::id().to_string()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().ok()).as_ref()
+    HELPER.get_or_init(|| Command::new(std::env::current_exe().ok()?).args(["--tidy-after", &std::process::id().to_string()]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()).as_ref()
+}
+
+/// Before we go: is the helper there to stay (see `Stay`)? It says so once.
+pub fn helper_stays() {
+    use std::os::fd::AsRawFd;
+    let Some(out) = outlive().and_then(|h| h.stdout.as_ref()) else { return };
+    let mut p = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut p, 1, 1000); }
 }
 
 // Tell the helper exactly which window to look for, and how to tell if its number has been used again.
@@ -819,6 +854,8 @@ pub fn hand_on(rest: &[u8; Rest::SIZE]) {
     let _ = outlive().and_then(|h| h.stdin.as_ref()).map(|mut h| h.write_all(&said));
 }
 pub fn tidy_after(pid: u32) {
+    let mut stay = Stay::new();
+    { let mut out = std::io::stdout(); let _ = out.write_all(b".").and_then(|_| out.flush()); }
     let (mut marks, mut watch) = (vec![], None);
     let (mut kind, mut mark, mut rest) = ([0], [0; 20], [0; Rest::SIZE]);
     let mut from = std::io::stdin().lock();
@@ -826,18 +863,19 @@ pub fn tidy_after(pid: u32) {
         if kind == *b"k" { if from.read_exact(&mut rest).is_ok() { watch = Some(rest); } } else if from.read_exact(&mut mark).is_ok() { marks.push(mark); }
     }
     // An app that hangs for longer than this is left to the next agent.
+    let end = Instant::now() + Duration::from_secs(600);
     if let Ok(mut x) = X::connect() {
         x.helper = true; // Our own windows go with the connection, even if we give up.
         x.tidy_up(|p| p == pid);
-        let end = std::time::Instant::now() + Duration::from_secs(600);
+        x.watch_user();
         let mut watch = watch.map(|r| Rest::new(&r, &x));
         let mut parted = false;
         loop {
             parted = parted || x.part(&mut None);
             let acted = x.user_acted();
             if watch.as_mut().is_some_and(|r| !r.look(&mut x, acted)) { watch = None; }
-            if parted && watch.is_none() || Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { break; }
-            std::thread::sleep(watch.as_ref().map_or(Duration::from_millis(5), |r| r.nap()));
+            if parted && watch.is_none() && stay.as_mut().is_none_or(|s| s.leave(Some(&mut x))) || Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { break; }
+            std::thread::sleep(watch.as_ref().map_or(Duration::from_millis(if parted { 2 } else { 5 }), |r| r.nap()));
         }
         for mark in marks {
             let w = Window::from_ne_bytes(mark[..4].try_into().unwrap());
@@ -846,7 +884,7 @@ pub fn tidy_after(pid: u32) {
                 .is_some_and(|r| r.format == 8 && r.bytes_after == 0 && r.value == mark) { let _ = x.c.kill_client(w); }
         }
         let _ = x.c.sync();
-    }
+    } else if let Some(mut s) = stay { while !s.leave(None) && Instant::now() < end { std::thread::sleep(Duration::from_millis(5)); } }
 }
 
 fn char_sym(c: char) -> u32 { let n = c as u32; if (0x20..0x7f).contains(&n) || (0xa0..0x100).contains(&n) { n } else { 0x0100_0000 | n } }

@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-const ROOT: &str = "/org/a11y/atspi/accessible/root";
+pub const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const ACTION: &str = "org.a11y.atspi.Action";
@@ -69,21 +69,27 @@ fn env_address() -> Res<String> {
     if std::path::Path::new(&p).exists() { Ok(format!("unix:path={p}")) } else { Err("no D-Bus session here: run inside the desktop session, or use --space for a private one".into()) }
 }
 
+/// A connection to the bus that apps show themselves on.
+pub fn accessibility() -> Res<Bus> {
+    let mut session = Bus::connect(&env_address()?)?;
+    let call = |interface, member, args| Call { to: "org.a11y.Bus".into(), path: "/org/a11y/bus".into(), interface, member, args };
+    let address = session.call(call("org.a11y.Bus", "GetAddress", vec![]), 5000).map_err(|e| format!("this desktop has no accessibility service (install at-spi2-core): {e:?}"))?;
+    // Apps that build their tree only when asked look at this switch.
+    let _ = session.call(call(PROPERTIES, "Set", vec![Arg::S("org.a11y.Status".into()), Arg::S("IsEnabled".into()), Arg::Var(Box::new(Arg::B(true)))]), 1000);
+    Bus::connect(address.str())
+}
+
 impl Linux { fn take_back(&mut self) { 
     if !std::mem::take(&mut self.given) { return; }
     let (lent, Some(x)) = (self.guard.take_back(), self.x.as_mut()) else { return };
     match lent { Some(all) => for w in all { x.lend(w, None); }, None => x.forget() }
 } }
-impl Drop for Linux { fn drop(&mut self) { if self.turn.is_some() { self.leave(); } } }
+impl Drop for Linux { fn drop(&mut self) { if self.turn.is_some() { self.leave(); } crate::x11::helper_stays(); } }
 
 impl Linux {
     pub fn new() -> Res<Self> {
-        let mut session = Bus::connect(&env_address()?)?;
-        let call = |interface, member, args| Call { to: "org.a11y.Bus".into(), path: "/org/a11y/bus".into(), interface, member, args };
-        let address = session.call(call("org.a11y.Bus", "GetAddress", vec![]), 5000).map_err(|e| format!("this desktop has no accessibility service (install at-spi2-core): {e:?}"))?;
-        // Apps that build their tree only when asked look at this switch.
-        let _ = session.call(call(PROPERTIES, "Set", vec![Arg::S("org.a11y.Status".into()), Arg::S("IsEnabled".into()), Arg::Var(Box::new(Arg::B(true)))]), 1000);
-        let mut bus = Bus::connect(address.str())?;
+        crate::x11::outlive();
+        let mut bus = accessibility()?;
         // Ask apps to announce changes; the messages themselves are only delivered while we act (see `watch`).
         let events = ["object:children-changed", "object:state-changed", "object:text-changed", "object:property-change", "window:"];
         let calls: Vec<Call> = events.iter().map(|e| Call { to: "org.a11y.atspi.Registry".into(), path: "/org/a11y/atspi/registry".into(), interface: "org.a11y.atspi.Registry", member: "RegisterEvent", args: vec![Arg::S(e.to_string())] }).collect();

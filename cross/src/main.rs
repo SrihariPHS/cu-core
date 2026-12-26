@@ -6,6 +6,7 @@
 #[cfg(target_os = "linux")] mod guard;
 #[cfg(target_os = "linux")] mod linux;
 #[cfg(target_os = "linux")] mod space;
+#[cfg(target_os = "linux")] mod stay;
 #[cfg(target_os = "linux")] mod x11;
 #[cfg(windows)] mod windows;
 mod dates;
