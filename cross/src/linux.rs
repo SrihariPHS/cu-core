@@ -847,6 +847,7 @@ impl Platform for Linux {
         self.turn = Some(turn);
         self.watch(true);
         self.guard.arm(app.pid, Duration::from_secs(30));
+        self.guard.ready();
         if let Some(x) = self.x.as_mut() { if let Some(w) = x.windows().iter().find(|w| w.pid == app.pid) { x.adopt(w.id, true); self.adopted.push(w.id); } }
         true
     }

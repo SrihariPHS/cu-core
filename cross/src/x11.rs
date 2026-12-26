@@ -1,5 +1,6 @@
 //! The X11 half: windows, pictures and input. Each agent gets its own pointer and keyboard (X calls this MPX), so its
 //! clicks and keys never touch the user's, and several agents can type in different windows at the same moment.
+use crate::guard::Rest;
 use crate::platform::{Mods, Mouse, Picture, Point, Rect, Res};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -19,7 +20,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie { _NET_CLIENT_LIST_STACKING, _NET_CLIENT_LIST, _NET_ACTIVE_WINDOW, _NET_WM_PID, _NET_WM_NAME, _NET_CLOSE_WINDOW, _NET_WM_STATE, _NET_WM_STATE_MODAL, _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_TOOLTIP, _NET_SUPPORTING_WM_CHECK,
-        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, INPUTCLIENT, }
+        _GTK_FRAME_EXTENTS, UTF8_STRING, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_PING, _CU_CORE_PARKED, _CU_CORE_POINTER, INPUTCLIENT, _CU_CORE_FRONT, _NET_SUPPORTED, _NET_REQUEST_FRAME_EXTENTS, _NET_FRAME_EXTENTS, }
 }
 
 #[derive(Clone, Debug)]
@@ -229,7 +230,7 @@ impl X {
     fn device(&mut self) -> Res<(u16, u16)> {
         if let Some(d) = &self.device { return Ok((d.pointer, d.keyboard)); }
         self.tidy_up(|pid| !std::path::Path::new(&format!("/proc/{pid}")).exists());
-        let d = match self.make("", Duration::from_secs(5)) {
+        let d = match self.quiet_moment(Duration::from_secs(5), false).and_then(|_grab| self.make("")) {
             Some(d) => {
                 // From here on our XTEST events come from these devices.
                 x(x(self.c.xinput_xi_set_client_pointer(x11rb::NONE, d.pointer))?.check())?;
@@ -262,7 +263,10 @@ impl X {
             let mark = self.c.xinput_xi_get_property(d.deviceid, false, self.atoms._CU_CORE_POINTER, AtomEnum::STRING.into(), 0, 32).ok()?.reply().ok()?;
             (mark.bytes_after == 0 && matches!(mark.items, xinput::XIGetPropertyItems::Data8(v) if v == d.name)).then_some((d.deviceid, name))
         }).filter(|d| !self.old.contains(d)).collect();
-        if !left.is_empty() { self.manager_uses(self.user_pointer); self.old.extend(left); }
+        // The window manager may have been left with one of them. It may also be with that of an agent at work, and stays there then.
+        let uses = self.words(self.root, self.atoms._NET_SUPPORTING_WM_CHECK).first().and_then(|w| self.c.xinput_xi_get_client_pointer(*w).ok()?.reply().ok()).map(|r| r.deviceid);
+        if left.iter().any(|(id, _)| Some(*id) == uses) { self.call_manager_back(); }
+        self.old.extend(left);
     }
 
     /// GTK 4 asks which pointers there are as it starts, and only then to hear of new ones. One that is made in between it never learns
@@ -297,9 +301,9 @@ impl X {
         }
     }
 
-    fn make(&self, kind: &str, wait: Duration) -> Option<Device> {
+    /// Only in a `quiet_moment`.
+    fn make(&self, kind: &str) -> Option<Device> {
         outlive();
-        let _grab = self.quiet_moment(wait, false)?;
         // Device numbers and pids both get reused. Keep this name unique until the guard has finished.
         let mut tag = [0; 16];
         std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut tag).ok()?;
@@ -328,17 +332,33 @@ impl X {
             // Asked for again and again until it is there.
             if self.tried.elapsed() < Duration::from_millis(15) { return false; }
             self.tried = Instant::now();
-            let Some(d) = self.make("idle ", Duration::ZERO) else { return false };
             // A new keyboard's focus is on whatever lies under its pointer. The server then takes that window for one that has the focus
-            // already and does not tell it when it really gets it, and Chromium drops the keys that follow.
-            if let Some(rest) = self.resting() { let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.keyboard); }
+            // already and does not tell it when it really gets it, and Chromium drops the keys that follow. And a window manager that hears of
+            // it looks for a window to focus, with the user's keyboard as long as that is the one it uses. So nobody hears of it in between.
+            let Some(rest) = self.resting() else { return false };
+            let Some(grab) = self.quiet_moment(Duration::ZERO, false) else { return false };
+            let Some(d) = self.make("idle ") else { return false };
+            let _ = self.c.xinput_xi_set_focus(rest, x11rb::CURRENT_TIME, d.keyboard).map(|r| r.check());
+            self.manager_uses(d.pointer);
+            drop(grab);
             self.device = Some(d);
         }
         let Some(d) = &self.device else { return false };
         self.manager_uses(d.pointer);
         true
     }
-    pub fn call_manager_back(&self) { self.manager_uses(self.user_pointer); }
+    /// Not while it is at work: it finds nothing focused with the idle keyboard, and would focus something with the user's a moment later.
+    pub fn call_manager_back(&self) { self.manager_done(); self.manager_uses(self.user_pointer); }
+    /// Wait until the window manager has dealt with all it was told so far. It answers this question in the order of what it is told.
+    fn manager_done(&self) {
+        if !self.words(self.root, self.atoms._NET_SUPPORTED).contains(&self.atoms._NET_REQUEST_FRAME_EXTENTS) { return; }
+        let Ok(w) = self.c.generate_id() else { return };
+        let _ = self.c.create_window(0, w, self.root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, x11rb::COPY_FROM_PARENT, &CreateWindowAux::new().override_redirect(1));
+        self.ask_manager(w, self.atoms._NET_REQUEST_FRAME_EXTENTS, [0; 5]);
+        let end = Instant::now() + Duration::from_millis(200);
+        while self.words(w, self.atoms._NET_FRAME_EXTENTS).is_empty() && Instant::now() < end { std::thread::sleep(Duration::from_micros(300)); }
+        let _ = self.c.destroy_window(w);
+    }
     /// The window the manager has given its idle keyboard to.
     pub fn manager_at(&self) -> u32 { self.device.as_ref().and_then(|d| self.c.xinput_xi_get_focus(d.keyboard).ok()?.reply().ok()).map_or(0, |r| r.focus) }
     pub fn give_user(&self, w: u32) { let _ = self.c.xinput_xi_set_focus(w, x11rb::CURRENT_TIME, self.user_keyboard); let _ = self.c.sync(); }
@@ -728,7 +748,11 @@ impl X {
         let _ = self.c.sync();
     }
 
+    /// The window that was last brought to the front because an agent was asked to.
+    pub fn brought(&self) -> Option<u32> { self.words(self.root, self.atoms._CU_CORE_FRONT).first().copied() }
     pub fn bring_to_front(&self, w: u32) -> bool {
+        // For everyone who watches over the user's keyboard: this was asked for.
+        let _ = self.c.change_property32(PropMode::REPLACE, self.root, self.atoms._CU_CORE_FRONT, AtomEnum::WINDOW, &[w]);
         if self.active() == w { return true; }
         if self.words(self.root, self.atoms._NET_CLIENT_LIST).is_empty() {
             let _ = self.c.map_window(w);
@@ -783,22 +807,37 @@ fn remember(id: Window) -> Option<[u8; 20]> {
     let mut mark = [0; 20];
     mark[..4].copy_from_slice(&id.to_ne_bytes());
     std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut mark[4..]).ok()?;
-    outlive()?.stdin.as_ref()?.write_all(&mark).ok()?;
+    let mut said = vec![b'w'];
+    said.extend(mark);
+    outlive()?.stdin.as_ref()?.write_all(&said).ok()?;
     Some(mark)
 }
+/// What the helper is to go on watching when this process has ended.
+pub fn hand_on(rest: &[u8; Rest::SIZE]) {
+    let mut said = vec![b'k'];
+    said.extend(rest);
+    let _ = outlive().and_then(|h| h.stdin.as_ref()).map(|mut h| h.write_all(&said));
+}
 pub fn tidy_after(pid: u32) {
-    let mut marks = vec![];
-    let mut mark = [0; 20];
-    while std::io::stdin().read_exact(&mut mark).is_ok() { marks.push(mark); } // ends with that process
+    let (mut marks, mut watch) = (vec![], None);
+    let (mut kind, mut mark, mut rest) = ([0], [0; 20], [0; Rest::SIZE]);
+    let mut from = std::io::stdin().lock();
+    while from.read_exact(&mut kind).is_ok() { // ends with that process
+        if kind == *b"k" { if from.read_exact(&mut rest).is_ok() { watch = Some(rest); } } else if from.read_exact(&mut mark).is_ok() { marks.push(mark); }
+    }
     // An app that hangs for longer than this is left to the next agent.
     if let Ok(mut x) = X::connect() {
         x.helper = true; // Our own windows go with the connection, even if we give up.
         x.tidy_up(|p| p == pid);
         let end = std::time::Instant::now() + Duration::from_secs(600);
-        while !x.part(&mut None) {
-            if Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { break; }
-            std::thread::sleep(Duration::from_millis(5));
-            x.user_acted();
+        let mut watch = watch.map(|r| Rest::new(&r, &x));
+        let mut parted = false;
+        loop {
+            parted = parted || x.part(&mut None);
+            let acted = x.user_acted();
+            if watch.as_mut().is_some_and(|r| !r.look(&mut x, acted)) { watch = None; }
+            if parted && watch.is_none() || Instant::now() > end || !x.c.get_input_focus().is_ok_and(|r| r.reply().is_ok()) { break; }
+            std::thread::sleep(watch.as_ref().map_or(Duration::from_millis(5), |r| r.nap()));
         }
         for mark in marks {
             let w = Window::from_ne_bytes(mark[..4].try_into().unwrap());

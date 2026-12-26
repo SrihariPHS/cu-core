@@ -7,8 +7,20 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
-struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, owner: u32, look: Option<Instant>, old: Vec<Pair>, lent: Vec<u32> }
+struct State { until: Option<Instant>, since: f64, pid: u32, user: u32, known: HashSet<u32>, quit: bool, others: Option<Instant>, away: bool, free: Option<Pair>, owner: u32, look: Option<Instant>, old: Vec<Pair>, lent: Vec<u32>, turns: u64 }
 impl State {
+    /// The keyboard goes back to the user's window if it went to one of the agent's app, or to nobody.
+    fn keep(&mut self, x: &X, by_user: bool, busy: bool) {
+        let now = x.keyboard_at();
+        if now == self.user { return; }
+        let had = self.user > 1 && x.shown(self.user);
+        if nobodys(x, now) {
+            if by_user { self.user = now; } else if had && !lent() { x.give_back(self.user, now, false); }
+        } else {
+            let (agents, new) = agents(x, self, now, busy);
+            if !had || !agents || by_user { self.user = now; } else if !lent() { x.give_back(self.user, now, new); }
+        }
+    }
     fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) }
 
     fn part(&mut self, x: &mut X) -> bool {
@@ -58,6 +70,16 @@ impl Guard {
         s.until = Some(Instant::now() + time);
         s.others = s.until;
         self.shared.1.notify_one();
+    }
+    /// Before the agent gets a keyboard: a new one makes a window manager look for a window to focus, and by then that must not be with the
+    /// user's. Not every time can it be sent away, for example not while the user holds Alt.
+    pub fn ready(&self) {
+        if self.x.is_none() { return; }
+        let (from, end) = (self.shared.0.lock().unwrap().turns, Instant::now() + Duration::from_millis(300));
+        while Instant::now() < end {
+            { let s = self.shared.0.lock().unwrap(); if s.away || s.turns > from + 12 { return; } }
+            std::thread::sleep(Duration::from_micros(500));
+        }
     }
     /// The act is over. A dialog may just be closing, and a busy app can open the window that was asked for well after this:
     /// that app is watched a while longer, but no window of another one, which may be the user's.
@@ -129,6 +151,7 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             }
             if s.quit {
                 if s.away { x.call_manager_back(); }
+                if let Some(b) = Rest::of(&s) { crate::x11::hand_on(&b); }
                 // Most apps answer at once. Whoever does not is waited for by `tidy_after`.
                 let end = Instant::now() + Duration::from_millis(100);
                 while !s.part(x) && Instant::now() < end { std::thread::sleep(Duration::from_micros(500)); x.user_acted(); }
@@ -148,16 +171,38 @@ fn watch(x: &mut X, shared: &(Mutex<State>, Condvar)) {
             }
             if s.away && (by_user || !busy) { x.call_manager_back(); s.away = false; }
             else if !s.away && busy && !by_user && s.user > 1 && !x.user_holds() && !lent() { s.away = x.send_manager_away(); there = x.manager_at(); }
+            s.turns += 1;
             if !busy && !s.away && !by_user { s.part(x); }
-            let now = x.keyboard_at();
-            let had = s.user > 1 && x.shown(s.user);
-            if now != s.user && nobodys(x, now) {
-                if by_user { s.user = now; } else if had && !lent() { x.give_back(s.user, now, false); }
-            } else if now != s.user {
-                let (agents, new) = agents(x, &s, now, busy);
-                if !had || !agents || by_user { s.user = now; } else if !lent() { x.give_back(s.user, now, new); }
-            }
+            s.keep(x, by_user, busy);
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// What an act set off can come after its process has ended: a command in a shell ends at once, and then a dialog closes and the
+/// keyboard goes to the window behind it. The process that tidies up afterwards goes on watching with this.
+pub struct Rest { s: State, acted: Option<Instant>, begun: Instant }
+impl Rest {
+    pub const SIZE: usize = 16;
+    fn of(s: &State) -> Option<[u8; Rest::SIZE]> {
+        let left = s.until?.saturating_duration_since(Instant::now()).as_millis() as u32;
+        let mut b = [0; Rest::SIZE];
+        for (i, n) in [s.user, s.pid, left, s.since as u32].into_iter().enumerate() { b[i * 4..][..4].copy_from_slice(&n.to_ne_bytes()); }
+        (left > 0 && s.pid != 0 && s.user > 1).then_some(b)
+    }
+    pub fn new(b: &[u8; Rest::SIZE], x: &X) -> Rest {
+        let n = |i: usize| u32::from_ne_bytes(b[i * 4..][..4].try_into().unwrap());
+        x.watch_user();
+        Rest { s: State { user: n(0), pid: n(1), until: Some(Instant::now() + Duration::from_millis(n(2).min(6000) as u64)), since: n(3) as f64, known: x.all().into_iter().collect(), ..State::default() }, acted: None, begun: Instant::now() }
+    }
+    /// False when there is nothing left to watch.
+    pub fn look(&mut self, x: &mut X, acted: bool) -> bool {
+        if !self.s.armed() { return false; }
+        if acted { self.acted = Some(Instant::now()); }
+        // Another agent brought a window up because it was asked to: that is where the user is now.
+        if x.brought().is_some_and(|w| w == x.window_of(x.keyboard_at())) { return false; }
+        self.s.keep(x, self.acted.is_some_and(|t| t.elapsed() <= Duration::from_millis(400)), false);
+        true
+    }
+    pub fn nap(&self) -> Duration { Duration::from_millis(if self.begun.elapsed() < Duration::from_secs(1) { 2 } else { 8 }) }
 }
