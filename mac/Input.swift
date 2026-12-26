@@ -171,7 +171,8 @@ func write(_ e: AXUIElement, _ attribute: String, _ string: String) -> Bool {
     guard setAttr(e, attribute, string as CFString) else { return false }
     var pid: pid_t = 0
     if AXUIElementGetPid(e, &pid) == .success {
-        post(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent, pid)
+        // Not through `post`: no step has to wait for this one.
+        NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)?.cgEvent?.postToPid(pid)
     }
     return true
 }
