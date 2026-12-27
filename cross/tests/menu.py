@@ -34,14 +34,20 @@ for (const name of ['Leaf', 'Closes', 'Twice', 'Hover', 'Duplicate', 'File fruit
     draw(false);
 }
 </script>""")
+    log = Path(d, "browser.log")
     browser = subprocess.Popen([shutil.which("chromium") or "google-chrome", "--no-sandbox", "--user-data-dir=" + d + "/profile", "--no-first-run",
-        "--force-renderer-accessibility", page.as_uri()], stderr=subprocess.DEVNULL)
+        "--force-renderer-accessibility", page.as_uri()], stderr=log.open("w"))
     a = Agent(); APP = str(browser.pid)
     def state(): return a.tool("state", app=APP)[0]
     try:
-        for _ in range(60):
-            if "Leaf counts" in state(): break
+        # A build server's browser takes 8 to 14 seconds to show its first window.
+        begun = time.monotonic()
+        while "Leaf counts" not in (screen := state()):
+            if browser.poll() is not None or time.monotonic() - begun > 60:
+                check(False, "the browser shows the page", (f"exit {browser.poll()}", screen, log.read_text(errors="replace")[-1500:]))
+                raise SystemExit(1)
             time.sleep(0.2)
+        print(f"the browser showed the page after {time.monotonic() - begun:.1f} s", flush=True)
         def case(name, step, counts, fails=True):
             result = a.act(APP, {"click": name}, {"wait": 650}, step)
             screen = state()
