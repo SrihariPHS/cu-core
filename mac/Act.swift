@@ -120,6 +120,7 @@ final class Act {
             }
             turn = t
             userKeys.begin(pid)
+            if !session.asked, !isFront(pid), let url = app.bundleURL { frontGuard.keepBehind(url, 30, start: true) }
             if let mine = lentKeys.back(pid, session) { focus = mine }
             if known == nil { handovers = t.handovers }
             followNewWindow()
@@ -185,7 +186,7 @@ final class Act {
         focus.release()
         if turn != nil, let userTab, isFront(pid), !same(userTab, mem.window), isBehindTab(userTab, pid) { _ = showTab(userTab, pid) }
         userTab = nil
-        if turn != nil { userKeys.end(pid) }
+        if turn != nil { userKeys.end(pid); if let url = app.bundleURL { frontGuard.keepBehind(url, 3, start: false) } }
         turn?.give(session); turn = nil
     }
 
@@ -1004,9 +1005,14 @@ final class Act {
                 if open() { mem.list = (e, names) }
             }
         case .hover(let ref): let t = try resolve(ref), p = try point(t); hoverAt(p, pid, ground(of: t, at: p))
-        case .drag(let a, let b, let mods):
+        case .drag(let a, let b, let mods, let place):
             let start = try resolve(a), end = try resolve(b)
             var from = try point(grip(start), pointer: session.asked), to = try point(grip(end), pointer: session.asked)
+            // Between two rows is close to the edge of one. A row takes what is dropped on its middle, or puts it before itself.
+            if let place, case .element(var e) = end {
+                while !["Row", "ListItem"].contains(roleOf(e)), let up = attrElement(e, kAXParentAttribute), ["Cell", "StaticText", "TextField", "Image", "Group", "Row", "ListItem"].contains(roleOf(up)) { e = up }
+                if let f = frame(e) { let edge = min(4, f.height / 6); to.y = place == "before" ? f.minY + edge : f.maxY - edge }
+            }
             let home = session.asked ? try uncover(&from, &to, start, end) : nil
             defer { if let (window, place) = home { setPlace(window, place) } }
             // Pressed and let go on the same button is a click, and what is dropped on something is given to it.
@@ -1022,11 +1028,15 @@ final class Act {
             let order = { self.read().entries.filter { kind.isEmpty || $0.role == kind }.map { $0.role + $0.label } }, before = order()
             let picture = thumbnail(pid), place = windowInfo(pid)?.bounds, began = CACurrentMediaTime()
             let words = { attrString(focusedElement(self.pid) ?? appElement(self.pid), kAXSelectedTextAttribute) ?? "" }, chosen = words()
-            let moved = { (t: (e: AXUIElement, was: CGRect?, value: String)) in frame(t.e) != t.was || text(attr(t.e, kAXValueAttribute)) != t.value || order() != before || windowInfo(self.pid)?.bounds != place }
+            let moved = { (t: (e: AXUIElement, was: CGRect?, value: String)) in frame(t.e).map { $0 != t.was } ?? false || text(attr(t.e, kAXValueAttribute)) != t.value || order() != before || windowInfo(self.pid)?.bounds != place }
             if session.asked {
                 try dragPointer(from, to, pid, flags: mods)
                 if let thing, !settledFor(0.7, { moved(thing) }) { try dragPointer(from, to, pid, flags: mods) }  // nothing moved, so again is safe
-            } else { dragMouse(from, to, pid, ground(of: start, at: from), flags: mods) }
+            } else {
+                // What is in a list or lies on a page as a thing of its own is carried, not drawn or marked.
+                let carried = if case .element(let e) = start { !inText && ["Row", "Cell", "Image", "Link", "ListItem", "StaticText", "Heading", "Group", "Button"].contains(roleOf(e)) } else { false }
+                dragMouse(from, to, pid, ground(of: start, at: from), flags: mods, carried: carried)
+            }
             syncEvents()
             // Models report a drag as done whatever they are shown, so one that moved nothing is a failure.
             let selected = !inText && words() != chosen && !words().isEmpty && !settledFor(0.4) { order() != before }
@@ -1782,7 +1792,7 @@ final class Act {
                 let was = read()
                 _ = try point(.element(e))  // brings it into view
                 _ = read()                  // it can have been drawn anew meanwhile
-                if let f = frame(e) { let p = spot(want, in: f); clickAt(p, pid, ground(of: .element(e), at: p)); syncEvents(); _ = settledFor(0.3) { nudge(pid, e); return read() != was } }
+                if let f = frame(e) { let p = spot(want, in: f); clickAt(p, pid, ground(of: .element(e), at: p), unraised: true); syncEvents(); _ = settledFor(0.3) { nudge(pid, e); return read() != was } }
             }
             // A page out of sight tells late what it reads, so nothing is concluded from one look: only what is on both sides of the
             // value, a step apart, shows that it cannot be reached.
@@ -1819,7 +1829,7 @@ final class Act {
             var aim = want
             for _ in 0..<6 {
                 let start = read(), p = spot(min(hi, max(lo, aim)), in: f)
-                clickAt(p, pid, ground(of: .element(e), at: p))
+                clickAt(p, pid, ground(of: .element(e), at: p), unraised: true)
                 syncEvents()
                 guard settledFor(0.8, { read() != start }), off() > (between ? near : max(near, step * 2)) else { break }
                 aim += want - read()
@@ -1845,6 +1855,7 @@ final class Act {
         if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
         // An option pressed in a list that was left open shows, and the page is never told.
         if isWeb(e), openMenu(of: e) != nil || attrBool(e, kAXExpandedAttribute) { try closeList(e) }
+        if try chooseUnopened(e, title, was) { return }
         try menuNext()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }
@@ -1883,6 +1894,8 @@ final class Act {
             throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "), items.isEmpty ? .unopened : .several)
         }
         do { try ask([titles[i]]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
+        if isWeb(e), items.allSatisfy({ attr($0, kAXEnabledAttribute) as? Bool != false }) { mem.choices[ElementKey(e)] = titles }
+        quiet.keepBehind(pid)  // the window comes up once more as the menu closes
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .unopened) }
         var now = e
         let shows = { now = self.successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == titles[i].lowercased() }
@@ -1896,6 +1909,19 @@ final class Act {
         chosenFrom = now  // keys go to a list for as long as it is open
         // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
         if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"", .effect) }
+    }
+
+    /// A list that opens brings its window up over the user's for a moment. One that is closed takes a letter for the next option that
+    /// begins with it, and tells the page of each it comes to: so only where what it offered before says that the first letter is enough.
+    private func chooseUnopened(_ e: AXUIElement, _ title: String, _ was: String) throws -> Bool {
+        guard isWeb(e), isChromium(pid), !isFront(pid), let known = mem.choices[ElementKey(e)]?.map({ $0.lowercased() }), Set(known).count == known.count,
+              let want = known.firstIndex(of: title.lowercased()), let at = known.firstIndex(of: was.lowercased()), let letter = title.first, letter.isLetter || letter.isNumber,
+              let next = (1..<known.count).map({ (at + $0) % known.count }).first(where: { known[$0].hasPrefix(letter.lowercased()) }), next == want,
+              setAttr(e, kAXFocusedAttribute, kCFBooleanTrue), settledFor(0.3, { hasCaret(e) }) else { return false }
+        try ask([title])
+        typeKeys(String(letter), pid)
+        var now = e
+        return settledFor(0.5) { now = successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == title.lowercased() }
     }
 
     private func isShut(_ e: AXUIElement) -> Bool { isWeb(e) && attr(e, kAXExpandedAttribute) != nil ? !attrBool(e, kAXExpandedAttribute) : openMenu(of: e) == nil }

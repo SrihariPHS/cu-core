@@ -75,6 +75,7 @@ final class AppMemory {
     var examined = Set<ElementKey>()     // windows already checked for parts that are only a picture
     var popup: AXUIElement?              // the drop-down or menu that was pressed last, if nothing was done since
     var menu: (of: AXUIElement, options: [String])?  // the same for the menu of a button in an app
+    var choices: [ElementKey: [String]] = [:]  // what the drop-downs of web pages offered when they were open
     var list: (of: AXUIElement, options: [String])?  // the drop-down of a web page that was opened last, and what it offers
     var window: AXUIElement?             // the window this agent works in, whatever the app or the user focuses
     var fading: (menu: AXUIElement, until: CFTimeInterval)?  // a menu that something was chosen from

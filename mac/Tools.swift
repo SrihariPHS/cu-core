@@ -110,7 +110,7 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
     switch step {
     case .click(let r, let right, let count, let times, _): return (right ? "right-click " : count > 1 ? "double-click " : "click ") + name(r) + (times > 1 ? " x\(times)" : "")
     case .hover(let r): return "hover " + name(r)
-    case .drag(let a, let b, _): return "drag \(name(a)) to \(name(b))"
+    case .drag(let a, let b, _, let place): return "drag \(name(a)) \(place ?? "to") \(name(b))"
     // Not what was typed: it can be a password, and this line ends up in logs. What a field reads now is in the change.
     case .set(let r, _): return "set " + name(r)
     case .type(let s, let into): return "type \(s.count) character\(s.count == 1 ? "" : "s")" + (into.map { " into " + name($0) } ?? "")
@@ -238,6 +238,43 @@ func findApp(_ name: String) -> URL? {
     return prefixHit
 }
 
+private func fileURL(_ path: String) -> String? {
+    let full = (path as NSString).expandingTildeInPath
+    return FileManager.default.fileExists(atPath: full) ? URL(fileURLWithPath: full).absoluteString : nil
+}
+
+/// Chromium puts itself in front whenever macOS hands it a page, whatever it was asked, and with every empty tab. An address that is
+/// entered with alt+return comes up in a tab of its own, behind the user's window. False if that is not possible: nothing has been opened then.
+private func openTab(_ app: NSRunningApplication, _ page: String) -> Bool {
+    let pid = app.processIdentifier, browsers = ["com.google.Chrome", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser"]
+    guard let id = app.bundleIdentifier, browsers.contains(where: { id == $0 || id.hasPrefix($0 + ".") }), !isFront(pid),
+          let window = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute)), attrString(window, kAXSubroleAttribute) == "AXStandardWindow", !attrBool(window, kAXMinimizedAttribute) else { return false }
+    userKeys.begin(pid)
+    let focus = KeyFocus(), tabs = windowTabs(window)
+    defer { syncEvents(); focus.release(); userKeys.end(pid) }
+    focus.take(pid, window)
+    func onPage(_ e: AXUIElement) -> Bool { var node: AXUIElement? = e; for _ in 0..<60 { guard let n = node else { return false }; if roleOf(n) == "WebArea" { return true }; node = attrElement(n, kAXParentAttribute) }; return false }
+    func within(_ seconds: Double, _ ok: () -> Bool) -> Bool { let stop = CACurrentMediaTime() + seconds; while !ok() { if CACurrentMediaTime() > stop { return false }; nap(0.005) }; return true }
+    var box: AXUIElement?
+    func key(_ k: String) -> Bool { do { _ = try pressKey(k, pid, keys: true); return true } catch { return false } }
+    guard key("cmd+l"), within(0.8, { box = focusedElement(pid).flatMap { roleOf($0) == "TextField" && !onPage($0) ? $0 : nil }; return box != nil }), let box else { return false }
+    let was = attrString(box, kAXValueAttribute) ?? ""
+    guard setAttr(box, kAXValueAttribute, page as CFString), within(0.5, { let now = attrString(box, kAXValueAttribute) ?? ""; return now == page || now != was && !now.isEmpty }) else { return false }
+    guard key("alt+return") else { return false }
+    return within(1.5) { windowTabs(window) > tabs }
+}
+private func windowTabs(_ window: AXUIElement) -> Int {
+    var level = [window]
+    for _ in 0..<10 where !level.isEmpty {
+        if let bar = level.first(where: { roleOf($0) == "TabGroup" }) {
+            func count(_ e: AXUIElement, _ depth: Int) -> Int { attrList(e, kAXChildrenAttribute).reduce(0) { $0 + (["RadioButton", "Tab"].contains(roleOf($1)) ? 1 : depth > 0 ? count($1, depth - 1) : 0) } }
+            return count(bar, 4)
+        }
+        level = level.flatMap { roleOf($0) == "WebArea" ? [] : attrList($0, kAXChildrenAttribute) }
+    }
+    return 0
+}
+
 /// The running app, started first if needed. `document` is a file path or URL to open in it. Never takes the front.
 func launch(_ name: String, _ document: String?) throws -> NSRunningApplication {
     guard !name.isEmpty else { throw CUError("which app? pass app (name, bundle id or pid)") }
@@ -249,6 +286,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
         if answer == .cannotComplete || !orMain((windows as? [AXUIElement]) ?? [], appElement(running.processIdentifier)).isEmpty || running.activationPolicy != .regular { return running }
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
+    if let running, let document, let page = document.contains("://") || document.hasPrefix("data:") ? document : fileURL(document), openTab(running, page) { return running }
     frontGuard.keepBehind(url, 20, start: true)
     defer { frontGuard.keepBehind(url, 4, start: false) }
     let config = NSWorkspace.OpenConfiguration()
