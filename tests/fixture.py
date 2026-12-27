@@ -125,7 +125,7 @@ o = tool("state", app="CuFixture", find="9223372036854775807"); check("CuFixture
 o = act({"type": "secret words", "into": "Search items"}); check("secret words" not in o[0].split("\n")[0] and "12 characters" in o[0], "what was typed is not repeated in the report", o)
 
 tool("open", app=ROOT + "/build/CuFixture.app", file=ask("traps")); time.sleep(0.5); act({"window": "Traps"}, {"click": "Start over"})
-o = act({"click": "Delete"}); two = re.findall(r'(e\d+) Button "Delete" \(after "(\w+)"\)', o[0]); check(o[1] and [w for _, w in two] == ["Alpha", "Beta"] and log()["deleted"] == "", "two buttons of one name: neither is pressed, and it says which is which", o)
+o = act({"click": "Delete"}); two = re.findall(r'(e\d+) Button "Delete"(?: \*focused)? \(after "(\w+)"\)', o[0]); check(o[1] and [w for _, w in two] == ["Alpha", "Beta"] and log()["deleted"] == "", "two buttons of one name: neither is pressed, and it says which is which", o)
 o = act({"click": two[1][0]}) if len(two) == 2 else ("", True); check(not o[1] and log()["deleted"] == "Beta", "the id presses the right one", (o, log()["deleted"]))
 o = act({"set": "Name", "value": "Ada"}, {"click": "Name"}, {"type": "x", "into": "Recipient"}, {"click": "Next"}); s = tool("state", app="CuFixture")[0]
 check(o[1] and "did not take the caret" in o[0] and log()["recipient"] == "" and "name is Ada" in s and "Next" in s, "a field that does not take the caret: nothing is typed into the one that has it, and the batch stops", (o, s))
