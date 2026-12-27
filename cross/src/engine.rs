@@ -432,6 +432,7 @@ impl<P: Platform> Engine<P> {
         let Ok(w) = self.enter(act) else { return false };
         if !self.p.leave_box(&w, &e) { return false; }
         self.p.quiet(&act.app, 300);
+        self.p.after_leave(&act.app, &e);
         act.stale = true;
         if back { if let Some(e) = self.now(act, &e) { self.p.focus(&w, &e); } }
         true

@@ -118,6 +118,10 @@ pub trait Platform {
     /// Take the caret out of a box on a page, which many pages wait for before they take note of what is in it. False where that
     /// is not needed. The engine puts the caret back.
     fn leave_box(&mut self, _w: &Window<Self::El>, _e: &Self::El) -> bool { false }
+    /// Give a platform a bounded opportunity to deliver validation/change callbacks after a box loses focus.
+    /// Most platforms deliver those callbacks synchronously. Windows Forms can queue them behind a timer, so
+    /// Windows overrides this for the affected native edit controls. The default keeps existing latency.
+    fn after_leave(&mut self, _app: &AppInfo, _e: &Self::El) {}
     /// Scroll the area around `e` to a fraction of its length. False if unsupported.
     fn scroll_to(&mut self, _e: &Self::El, _fraction: f64) -> bool { false }
 
