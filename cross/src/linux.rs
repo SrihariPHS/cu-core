@@ -21,6 +21,8 @@ const COMPONENT: &str = "org.a11y.atspi.Component";
 const SELECTION: &str = "org.a11y.atspi.Selection";
 const TABLE: &str = "org.a11y.atspi.Table";
 const MS: u64 = 1500;
+/// Marks the window of an app that is on the accessibility bus and does not answer there.
+const MUTE: &str = "mute";
 const ANSWER: u64 = 400; // an action that opens a dialog may not answer until the dialog closes
 
 /// An element: which app, and which object in it. A row of a grid that has no object of its own is its first cell plus
@@ -315,8 +317,14 @@ impl Platform for Linux {
         let real = shown.iter().any(|w| !w.popup);
         let mut out = vec![];
         let buses: Vec<Rc<App>> = self.accessible().into_iter().filter(|a| a.pid == app.pid).collect();
+        let mut mute = false;
         for a in buses {
-            let tops = self.children(&El { bus: a.bus.clone(), path: ROOT.into(), grid: None });
+            let root = El { bus: a.bus.clone(), path: ROOT.into(), grid: None };
+            self.catch_up();
+            let tops: Vec<El> = match self.bus.call(root.call(ACCESSIBLE, "GetChildren", vec![]), MS) {
+                Ok(v) => v.list().iter().map(El::new).filter(|e| !e.none()).collect(),
+                Err(why) => { mute |= why == Fail::Timeout; vec![] }
+            };
             let calls: Vec<Call> = tops.iter().flat_map(|e| [e.get(ACCESSIBLE, "Name"), e.call(ACCESSIBLE, "GetRole", vec![]), e.call(ACCESSIBLE, "GetState", vec![]), e.call(COMPONENT, "GetExtents", vec![Arg::U(0)])]).collect();
             let said = self.asks(&calls);
             // Those with a title first: they are easy to match, and what is left then is not taken for one of them.
@@ -342,14 +350,14 @@ impl Platform for Linux {
         }
         // Windows that say nothing about themselves can still be seen and clicked.
         if out.is_empty() {
-            for w in shown.iter().filter(|w| !w.popup) { out.push(Window { el: El { bus: "".into(), path: w.id.to_string().into(), grid: None }, key: w.id as u64, title: w.title.clone(), focused: w.active, modal: w.modal, popup: false }); }
+            for w in shown.iter().filter(|w| !w.popup) { out.push(Window { el: El { bus: "".into(), path: w.id.to_string().into(), grid: mute.then(|| MUTE.into()) }, key: w.id as u64, title: w.title.clone(), focused: w.active, modal: w.modal, popup: false }); }
         }
         out.sort_by_key(|w| !w.focused);
         Ok(out)
     }
 
     fn tree(&mut self, window: &Window<El>, options: &ReadOptions) -> Res<Tree<El>> {
-        if window.el.bus.is_empty() { return Ok(Tree { root: Node::new(window.el.clone(), "Window"), busy: false, partial: false }); }
+        if window.el.bus.is_empty() { return Ok(Tree { root: Node::new(window.el.clone(), "Window"), busy: false, partial: window.el.grid.is_some() }); }
         let start = Instant::now();
         let mut read = Reading { all: vec![], links: vec![], busy: false, partial: false };
         let mut wave = vec![(usize::MAX, window.el.clone())];
@@ -755,6 +763,7 @@ impl Platform for Linux {
 
     fn begin_input(&mut self, w: &Window<El>) -> Res<()> {
         let (key, chromium) = (w.key as u32, self.app_of(&w.el).is_some_and(|a| a.toolkit == "Chromium"));
+        if w.el.bus.is_empty() && w.el.grid.is_some() { return Err("the app does not answer; nothing was sent to it".into()); }
         let x = self.x_of(w.key)?;
         if chromium { x.be_heard(); }
         x.focus(key)
@@ -764,6 +773,7 @@ impl Platform for Linux {
         if let Some(x) = self.x.as_mut() { if !x.windows().iter().any(|w| w.popup) { x.unfocus(); } }
     }
     fn mouse(&mut self, w: &Window<El>, at: Point, what: Mouse, mods: Mods) -> Res<()> { let key = w.key as u32; self.all_selected = None;
+        if w.el.bus.is_empty() && w.el.grid.is_some() { return Err("the app does not answer; nothing was pressed".into()); }
         if matches!(what, Mouse::Click { .. }) {
             // A list or menu that is just closing would swallow a click beside it.
             let inside = |r: &Rect| at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h;

@@ -220,6 +220,8 @@ fn caught_up(h: HWND, ms: u64) -> bool {
     while marked() == Some(was) && Instant::now() < end { std::thread::sleep(Duration::from_millis(1)); }
     unsafe { IsWindow(Some(h)) }.as_bool()
 }
+const HUNG: &str = "the app does not answer; nothing was pressed";
+const REFUSED: &str = "Windows did not take the input (the app may run as administrator)";
 fn post(h: HWND, m: u32, w: usize, l: isize) -> Res<()> { e(unsafe { PostMessageW(Some(h), m, WPARAM(w), LPARAM(l)) }, "the window does not take input (it may run as administrator)") }
 
 /// How hard an app works, from the processor time its processes use: a browser has one for every page.
@@ -806,7 +808,8 @@ impl Windows {
                     let (down, up) = if right { (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) } else { (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) };
                     // All at once, so that nothing comes between the clicks.
                     let all: Vec<INPUT> = (0..count).flat_map(|_| [one(down, 0), one(up, 0)]).collect();
-                    SendInput(&all, std::mem::size_of::<INPUT>() as i32);
+                    // Says when nothing went in, though not why, and not always when the app runs as administrator.
+                    if SendInput(&all, std::mem::size_of::<INPUT>() as i32) == 0 { let _ = SetCursorPos(was.x, was.y); return Err(REFUSED.into()); }
                 }
                 Mouse::Scroll { dx, dy } => { if dy != 0 { input(MOUSEEVENTF_WHEEL, 120 * dy); } if dx != 0 { input(MOUSEEVENTF_HWHEEL, -120 * dx); } }
                 Mouse::Drag { to } => {
@@ -1219,6 +1222,8 @@ impl Windows {
                 if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
                 // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
                 if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
+                // A posted click would wait in line and happen whenever the app comes back.
+                if send(h, WM_NULL, 0, 0).is_none() { return Err(HUNG.into()); }
                 if !caught_up(h, 1000) { return Err("the app has just put another in its place; nothing was pressed".into()); }
                 return post(h, BM_CLICK, 0, 0).map(|_| true);
             }
@@ -1906,6 +1911,7 @@ impl Platform for Windows {
         let aim = self.aim.take();
         let place = |x: &mut Self, at: Point| aim.as_ref().map_or(Some(at), |e| x.rect(e).map(|r| r.center()));
         const GONE: &str = "the app has just put something else there; nothing was pressed";
+        if matches!(what, Mouse::Click { .. }) && send(top, WM_NULL, 0, 0).is_none() { return Err(HUNG.into()); }
         // What is clicked takes the keyboard.
         if self.shared(top) && (mods != Mods::default() || matches!(what, Mouse::Click { .. } | Mouse::Drag { .. })) { return Err(SHARED.into()); }
         self.focus.remove(&app_pid(top));
@@ -1999,7 +2005,7 @@ impl Platform for Windows {
             let one = |u: u16, flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: u, dwFlags: KEYEVENTF_UNICODE | flags, time: 0, dwExtraInfo: 0 } } };
             for c in text.chars() {
                 match c { '\n' => { strike(VK_RETURN.0, false, true); strike(VK_RETURN.0, false, false); } '\t' => { strike(VK_TAB.0, false, true); strike(VK_TAB.0, false, false); }
-                    c => { let mut b = [0u16; 2]; let all: Vec<INPUT> = c.encode_utf16(&mut b).iter().flat_map(|u| [one(*u, KEYBD_EVENT_FLAGS(0)), one(*u, KEYEVENTF_KEYUP)]).collect(); unsafe { SendInput(&all, std::mem::size_of::<INPUT>() as i32); } } }
+                    c => { let mut b = [0u16; 2]; let all: Vec<INPUT> = c.encode_utf16(&mut b).iter().flat_map(|u| [one(*u, KEYBD_EVENT_FLAGS(0)), one(*u, KEYEVENTF_KEYUP)]).collect(); if unsafe { SendInput(&all, std::mem::size_of::<INPUT>() as i32) } == 0 { return Err(REFUSED.into()); } } }
             }
             return Ok(());
         }

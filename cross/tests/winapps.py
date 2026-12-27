@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real Windows apps behind the user's window: WPF, a page in Edge, Notepad and Calculator (WinUI on Windows 11).
     py tests/winapps.py win_app.exe [wpf|web|notepad|calc ...]        (win_app.exe: see win_app.c; CU = path of cu.exe)"""
-import json, os, shutil, subprocess, sys, tempfile, threading, time
+import ctypes, json, os, shutil, subprocess, sys, tempfile, threading, time
 import client
 from client import Agent, check as judge
 here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp(); USER = os.path.join(d, "user.json"); WPF = os.path.join(d, "wpf.json"); WEB = os.path.join(d, "web.json")
@@ -73,6 +73,15 @@ if "wpf" in which:
         got = log()["draft"].replace("\r", "")
         check(not o[1] and got == text, "replace all text across an editor redraw, including line endings", (o, got))
     in_front("foreground edits in WPF", 2)
+    # An app that hangs.
+    nt = ctypes.windll.ntdll; h = ctypes.c_void_p(int(started[-1]._handle))
+    was = log()["gift"]; nt.NtSuspendProcess(h)
+    try: hung = a.tool("state", app=SHOP); o = a.act(SHOP, {"click": "Gift wrap"})
+    finally: nt.NtResumeProcess(h)
+    time.sleep(2)
+    check(hung[1] or "may be partial" in hung[0], "a hung app does not read as an empty window", hung)
+    check(o[1] and log()["gift"] == was, "a click on it is not said to be done, and does not happen later", (o, was, log()["gift"]))
+    o = a.act(SHOP, {"click": "Gift wrap"}); check(not o[1] and log()["gift"] != was, "and it works again afterwards", o)
     # Bringing up a window is not sufficient. A foreground hover must move the real pointer for that act only.
     import ctypes, ctypes.wintypes
     point = ctypes.wintypes.POINT()

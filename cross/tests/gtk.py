@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every kind of step on a GTK app that a user's window covers, while that user types. The app and the user's window
 log what really reached them.   cu --space -- python3 tests/gtk.py [gtk4]"""
-import json, os, re, statistics, subprocess, sys, tempfile, threading, time
+import json, os, re, signal, statistics, subprocess, sys, tempfile, threading, time
 from client import Agent, check, done
 
 here = os.path.dirname(os.path.abspath(__file__)); d = tempfile.mkdtemp()
@@ -106,5 +106,16 @@ o = act({"click": "I agree"}, foreground=True); check(log()["agree"] is False an
 o = act({"click": "Later"}); time.sleep(2.2); check("TheUser" in sh("xdotool", "getactivewindow", "getwindowname") and "Confirm Sheet" in a.tool("state", app="CuFixture")[0], f"a dialog that opens after the act ({o[2]:.0f} ms) does not keep the front", (o, sh("xdotool", "getactivewindow", "getwindowname")))
 act({"click": "Confirm Sheet"}, {"wait_gone": "Confirm Sheet"})
 o = act({"focus": True}); check("CuFixture" in sh("xdotool", "getactivewindow", "getwindowname"), "focus brings the app to the front", o)
+# An app that hangs.
+was = log()["status"]; pid = str(app.pid); app.send_signal(signal.SIGSTOP)
+hung = a.tool("state", app=pid); o = a.act(pid, {"click": "Load Data"})
+app.send_signal(signal.SIGCONT); time.sleep(1.5)
+check(hung[1] or "may be partial" in hung[0], "a hung app does not read as an empty window", hung)
+check(o[1] and log()["status"] == was, "a click on it is not said to be done, and does not happen later", (o, was, log()["status"]))
+o = a.act(pid, {"click": "Load Data"}, {"wait_for": "Loaded"}); check(not o[1] and "Loaded 42 records" in o[0], "and it works again afterwards", o)
+if not four:  # a text reader that never ends
+    os.mkdir(d + "/bin"); open(d + "/bin/tesseract", "w").write("#!/bin/sh\nexec sleep 600\n"); os.chmod(d + "/bin/tesseract", 0o755)
+    os.environ["PATH"] = d + "/bin:" + os.environ["PATH"]; b = Agent(); o = b.tool("state", app=pid, find="NOWHERE TO BE SEEN"); b.close()
+    check("took too long" in o[0] and o[2] < 45000, f"reading a picture is given up on ({o[2] / 1000:.0f} s)", o)
 a.close(); check("cu " not in sh("xinput", "list") , "nothing is left behind in the X server", sh("xinput", "list"))
 app.kill(); person.kill(); done()

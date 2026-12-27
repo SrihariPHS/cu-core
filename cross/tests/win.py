@@ -2,7 +2,7 @@
 """Standard Windows controls behind the user's window, judged by what the app itself saw.
 On Windows:  py tests/win.py win_app.exe          (build it with the line at the top of win_app.c; CU = path of cu.exe)
 On Linux:    CU="wine cu.exe" python3 tests/win.py win_app.exe     (needs a display)"""
-import json, os, shutil, subprocess, sys, tempfile, threading, time
+import ctypes, json, os, shutil, subprocess, sys, tempfile, threading, time
 import client
 from client import check as judge
 wine = [] if os.name == "nt" else ["wine"]
@@ -71,5 +71,14 @@ o = a.act("shop", {"click": "Name"}, {"type": " front"}, foreground=True); check
 time.sleep(0.3); u = log(USER); front = a.tool("apps")[0]
 # Windows itself refuses the front to apps in the background; Wine does not, there our guard takes it back each time.
 check(u["lost"] <= start + given + (3 if wine else 1) and u["name"] == "" and "[person] front" in front, "the user's window is in front and got none of the keys", (start, given, u, front, o))
+if not wine: # an app that hangs
+    nt = ctypes.windll.ntdll; h = ctypes.c_void_p(int(shop._handle))
+    was = log()["gift"]; nt.NtSuspendProcess(h)
+    try: hung = a.tool("state", app="shop"); o = a.act("shop", {"click": "Gift wrap"})
+    finally: nt.NtResumeProcess(h)
+    time.sleep(2)
+    check(hung[1] or "may be partial" in hung[0], "a hung app does not read as an empty window", hung)
+    check(o[1] and log()["gift"] == was, "a click on it is not said to be done, and does not happen later", (o, was, log()["gift"]))
+    o = a.act("shop", {"click": "Gift wrap"}); check(not o[1] and log()["gift"] != was, "and it works again afterwards", o)
 o = act({"quit": True}); time.sleep(0.5); check(shop.poll() is not None or wine, "quit", o)
 a.close(); b.close(); [p.kill() for p in (shop, user)]; print("all passed" if not client.failed else f"{client.failed} failed", flush=True); os._exit(client.failed > 0)
