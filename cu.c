@@ -214,7 +214,8 @@ int main(int argc, char **argv) {
     if (argc < 2 || asked) {
         fprintf(asked ? stdout : stderr,
                 "usage: cu mcp | cu doctor | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
-                "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu quit <app>\n"
+                "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu record [app] [seconds] [output.mov] | cu quit <app>\n"
+                "       cu browser_prepare [port] | cu get_browser_state [port] | cu browser_cdp <method> [target_id]\n"
                 "       cu test <flow.json>   run UI tests in the background, exit 1 if any fails\n"
                 "\n"
                 "       cu state Calculator\n"

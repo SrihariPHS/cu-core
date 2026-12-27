@@ -73,17 +73,20 @@ words inside pictures.
 
 **Windows** (11 on x64; the tests run on Windows Server, which has the same desktop): the same `cargo build --release`, which gives `cu.exe`. See [what has been tested](#what-has-been-tested).
 
-Other MCP clients: run `cu mcp` as a stdio server. `cu doctor` (macOS) says what works here, and what to switch on if something does not.
+Other MCP clients: run `cu mcp` as a stdio server. `cu doctor` says what works here and what to switch on if something does not. On macOS, `record` can capture a bounded `.mov` of the screen or a named window when Screen Recording permission is enabled.
 
 ## Tools
 
 | tool | what |
 |---|---|
 | `apps` | running apps |
+| `doctor` | read-only readiness and permission checks |
 | `open(app, file?)` | start an app in the background, or open a file or url in it; returns its state |
 | `state(app, find?, read?, window?)` | the app's UI, one line per element. `find` filters and searches rows out of view; `read` gives the full text of an element, `"e5+40000"` a very long one from there on |
 | `act(app, steps, foreground?, screenshot?)` | run steps, return what changed |
 | `screenshot(app?)` | picture of a window, covered or not; its pixels can be used as targets |
+| `record(app?, duration?, output?)` | bounded `.mov` capture of the screen or one app window on macOS |
+| `browser_prepare`, `get_browser_state`, `browser_cdp` | optional Chromium DevTools access on a dedicated remote-debugging port |
 
 Steps take an id, a label, or `[x,y]` in the last screenshot:
 
@@ -92,6 +95,11 @@ Steps take an id, a label, or `[x,y]` in the last screenshot:
 `window` `app` `move` `size` `focus` `quit`
 
 Works in native apps, browsers and Electron apps. Words drawn on a canvas are found by reading the picture.
+
+For browser automation that needs page scripts, tabs, or background HTML drag-and-drop, launch Chromium or another
+Chromium-based browser with a dedicated profile and `--remote-debugging-port=9222`. Call `browser_prepare` and then
+`get_browser_state` to obtain a `target_id`. `browser_cdp` sends one bounded DevTools command, such as
+`Runtime.evaluate`, to that tab. Existing browser profiles are never modified or attached automatically.
 
 ## Background, foreground, many agents
 

@@ -85,6 +85,7 @@ impl<P: Platform> Engine<P> {
         match tool {
             "ping" => Ok("pong".to_string().into()),
             "apps" => Ok(self.p.apps()?.iter().map(|a| format!("{} [{}]{}", a.name, a.id, if a.front { " front" } else { "" })).collect::<Vec<_>>().join("\n").into()),
+            "doctor" => self.doctor(),
             "state" => self.state(a),
             "act" => self.act(a),
             "open" => self.open(a),
@@ -93,6 +94,33 @@ impl<P: Platform> Engine<P> {
             "test" => self.test(arg(a, "file").unwrap_or("")),
             t => Err(format!("unknown tool {t}")),
         }
+    }
+
+    /// A quick, read-only environment check for agents and operators. Keep this
+    /// independent of any particular app so it is safe to call before a task.
+    fn doctor(&mut self) -> Res<Reply> {
+        let apps = self.p.apps()?;
+        let front = self.p.front();
+        let platform = if cfg!(target_os = "windows") { "Windows" } else if cfg!(target_os = "linux") { "Linux" } else { "unknown" };
+        let mut lines = vec![
+            format!("cu-core {} ({platform})", env!("CARGO_PKG_VERSION")),
+            "ok    desktop connection".to_string(),
+            format!("ok    app enumeration ({} running)", apps.len()),
+        ];
+        if let Some(pid) = front {
+            lines.push(format!("ok    foreground window ({pid})"));
+        } else {
+            lines.push("NO    foreground window: the desktop may be locked or unavailable".into());
+        }
+        if cfg!(target_os = "linux") {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                lines.push("note  Wayland detected: native Wayland windows expose ids, but keys, mouse, and pictures need X11 or XWayland".into());
+            }
+            if std::env::var_os("DISPLAY").is_none() {
+                lines.push("NO    DISPLAY is unset: screenshots and pointer input need X11 or XWayland (use --space on a build server)".into());
+            }
+        }
+        Ok(lines.join("\n").into())
     }
 
     // ---- apps and windows
@@ -224,7 +252,10 @@ impl<P: Platform> Engine<P> {
             // Text typed into a search field is not what was asked for.
             if screen.entries.iter().filter(|e| e.says(&find)).all(|e| e.role == "TextField") { screen = self.read(&app, Some(&find), everything)?; lines = hits(&screen); }
             if lines.iter().all(|l| l.starts_with('#')) {
-                if let Ok(s) = self.spots(&app) { lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())); }
+                match self.spots(&app) {
+                    Ok(s) => lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())),
+                    Err(why) => lines.push(format!("# the picture was not read: {why}")),
+                }
             }
         } else {
             lines = screen.entries.iter().map(|e| e.line()).collect();

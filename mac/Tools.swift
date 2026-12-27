@@ -396,7 +396,7 @@ func doctor() -> (Bool, Reply) {
     let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true, trusted = AXIsProcessTrusted()
     func line(_ ok: Bool, _ what: String, _ otherwise: String, must: Bool = true) -> String { (ok ? "ok    " : must ? "NO    " : "minus ") + what + (ok ? "" : ": " + otherwise) }
     let settings = "System Settings > Privacy & Security > "
-    let lines = ["cu-core \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(Bundle.main.bundlePath)",
+    let lines = ["cu-core \(appVersion), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(Bundle.main.bundlePath)",
         line(trusted, "read and press (Accessibility)", settings + "Accessibility > enable CuCore. Nothing works without it"),
         line(CGPreflightScreenCaptureAccess(), "pictures, and the words in them (Screen Recording)", settings + "Screen Recording > enable CuCore. Everything else works without it", must: false),
         line(!quiet.fails, "menus and clicks stay out of the user's sight", "this macOS does not allow it: a window may come up for a moment", must: false),
@@ -411,16 +411,72 @@ func screenshot(_ args: [String: Any]) throws -> Reply {
     return Reply(text: "\(p.width)x\(p.height)" + (named == nil ? " whole screen" : "; act on this app with [x,y] = pixels of this picture"), picture: p)
 }
 
+/// Record a short QuickTime capture without taking the user's pointer or keyboard.
+/// The system recorder uses the same Screen Recording permission as `screenshot`.
+func record(_ args: [String: Any]) throws -> Reply {
+    guard CGPreflightScreenCaptureAccess() else {
+        throw CUError("screen recording needs Screen Recording permission for CuCore (System Settings > Privacy & Security)")
+    }
+    let requested = (args["duration"] as? NSNumber)?.doubleValue ?? (args["seconds"] as? NSNumber)?.doubleValue ?? 5
+    guard requested.isFinite, requested >= 0.2, requested <= 600 else {
+        throw CUError("record duration must be between 0.2 and 600 seconds")
+    }
+    let named = (args["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let windowID: CGWindowID?
+    if let named {
+        windowID = try visibleWindow(appFor(["app": named]).processIdentifier).id
+    } else {
+        windowID = nil
+    }
+    let supplied = (args["output"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let path = supplied.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).path }
+        ?? (NSTemporaryDirectory() + "cu-record-\(UUID().uuidString).mov")
+    let parent = (path as NSString).deletingLastPathComponent
+    try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+    var values = ["screencapture", "-v", "-V", String(format: "%.3f", requested), "-x"]
+    if let windowID { values += ["-l", "\(windowID)"] }
+    values.append(path)
+    var cargs = values.map { strdup($0) } + [nil]
+    defer { cargs.forEach { free($0) } }
+    var child: pid_t = 0
+    guard posix_spawn(&child, "/usr/sbin/screencapture", nil, nil, &cargs, environ) == 0 else {
+        throw CUError("cannot start screen recorder")
+    }
+    let deadline = Date().addingTimeInterval(requested + 15)
+    var status: Int32 = 0
+    while waitpid(child, &status, WNOHANG) == 0 {
+        if Date() >= deadline {
+            kill(child, SIGTERM)
+            _ = waitpid(child, &status, 0)
+            try? FileManager.default.removeItem(atPath: path)
+            throw CUError("screen recording exceeded its time limit")
+        }
+        usleep(50_000)
+    }
+    let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+    // A zero wait status means the child exited normally with status 0 on Darwin.
+    guard status == 0, size > 0 else {
+        try? FileManager.default.removeItem(atPath: path)
+        throw CUError("screen recording failed")
+    }
+    let target = named.map { " of \($0)" } ?? " of the screen"
+    return Reply(text: "recorded \(String(format: "%.1f", requested)) seconds\(target): \(path)")
+}
+
 /// Every tool and CLI op lands here. Returns an answer or throws.
 func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
     // Before an app is started or touched. A picture needs another permission.
-    guard AXIsProcessTrusted() || ["screenshot", "shot", "screen.shot"].contains(tool) else {
+    guard AXIsProcessTrusted() || ["screenshot", "shot", "screen.shot", "record", "screen.record", "browser_prepare", "get_browser_state", "browser_cdp"].contains(tool) else {
         throw CUError("cu-core has no Accessibility permission, so nothing was done: System Settings > Privacy & Security > Accessibility > enable CuCore")
     }
     switch tool {
     case "state", "ax.state": return try state(args)
     case "act": return try act(args)
     case "screenshot", "shot", "screen.shot": return try screenshot(args)
+    case "record", "screen.record": return try record(args)
+    case "browser_prepare": return try browserPrepare(args)
+    case "get_browser_state": return try browserState(args)
+    case "browser_cdp": return try browserCDP(args)
     case "open": return try openApp(args)
     case "test": return try runTests(args["file"] as? String ?? "")
     case "quit": return try act(["app": args["app"] ?? "", "steps": [["quit": true]]])

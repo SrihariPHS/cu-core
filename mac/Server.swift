@@ -2,7 +2,7 @@
 import AppKit
 import Foundation
 
-let version = "3.3.0"
+let appVersion = "3.3.0"
 let guide = """
 Computer use for this Mac. Works in the background: the user keeps their mouse, keyboard and screen.
 1. open or state once: you get lines `id Role "label" = "value"`.
@@ -15,6 +15,7 @@ Computer use for this Mac. Works in the background: the user keeps their mouse, 
 
 let tools: [[String: Any]] = [
     ["name": "apps", "description": "List running apps.", "inputSchema": ["type": "object", "properties": [:] as [String: Any]]],
+    ["name": "doctor", "description": "Check CuCore permissions and desktop prerequisites without touching an app.", "inputSchema": ["type": "object", "properties": [:] as [String: Any]]],
     ["name": "state", "description": "Read an app's UI, one line per element: `id Role \"label\" = \"value\"`. Ids stay the same while an element exists. Table rows are one line; e12c2 is column 2 of row e12. Only the working window and rows in view are listed. find: filter by text (also searches rows out of view and text in pictures). read: an id, returns its full text (documents, web pages, long values). menu: list a menu (\"\" = top level, \"Format > Table\"). all: every window.",
      "inputSchema": ["type": "object", "required": ["app"], "properties": [
         "app": ["type": "string", "description": "name, bundle id or pid"], "find": ["type": "string"], "read": ["type": "string"],
@@ -37,6 +38,14 @@ let tools: [[String: Any]] = [
         "foreground": ["type": "boolean", "description": "bring the app to the front for this act, then give the screen back. Default is background"], "return_state": ["type": "boolean"]]]],
     ["name": "screenshot", "description": "Picture of an app's window (or the whole screen). Use [x,y] pixels of it as targets in act. Only needed for things state cannot show.",
      "inputSchema": ["type": "object", "properties": ["app": ["type": "string"]]]],
+    ["name": "record", "description": "Record a short QuickTime video of the whole screen or one app window in the background. Returns a local .mov path. Requires Screen Recording permission.",
+        "inputSchema": ["type": "object", "properties": ["app": ["type": "string"], "duration": ["type": "number", "minimum": 0.2, "maximum": 600], "output": ["type": "string"]]]],
+    ["name": "browser_prepare", "description": "Discover Chromium DevTools tabs on a dedicated remote-debugging port. This never changes the browser and fails clearly when remote debugging is not enabled.",
+        "inputSchema": ["type": "object", "properties": ["port": ["type": "integer", "minimum": 1, "maximum": 65535]]]],
+    ["name": "get_browser_state", "description": "Read the browser tabs exposed by Chromium DevTools on a remote-debugging port.",
+        "inputSchema": ["type": "object", "properties": ["port": ["type": "integer", "minimum": 1, "maximum": 65535]]]],
+    ["name": "browser_cdp", "description": "Send one bounded Chrome DevTools Protocol command to a selected tab. Pass target_id from get_browser_state and method such as Runtime.evaluate.",
+        "inputSchema": ["type": "object", "required": ["method"], "properties": ["port": ["type": "integer", "minimum": 1, "maximum": 65535], "target_id": ["type": "string"], "method": ["type": "string"], "params": ["type": "object"]]]],
     ["name": "open", "description": "Start an app in the background, or open a file or url in it (quicker and surer than its Open dialog), and return its state. Finder with a folder shows it, with a file it shows and selects that file: no need to go there by keys.",
      "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "file": ["type": "string", "description": "full path or url to open in the app"]]]],
 ]
@@ -49,8 +58,10 @@ func mcp(_ msg: [String: Any]) -> String? {
     switch method {
     case "initialize":
         let version = (msg["params"] as? [String: Any])?["protocolVersion"] as? String ?? "2025-06-18"
+        // The negotiated protocol version belongs in protocolVersion. Keep the
+        // implementation version stable so clients can gate feature support.
         result = ["protocolVersion": version, "capabilities": ["tools": [:] as [String: Any]],
-                  "serverInfo": ["name": "cu-core", "version": version], "instructions": guide]
+                  "serverInfo": ["name": "cu-core", "version": appVersion], "instructions": guide]
     case "tools/list":
         result = ["tools": tools]
     case "tools/call":
@@ -102,9 +113,18 @@ func legacy(_ line: String) -> String {
     case "ax.click": args["id"] = rest.first ?? ""
     case "ax.key": args["key"] = rest.first ?? "return"
     case "ax.type": args = ["app": rest.first ?? "", "text": rest.dropFirst().joined(separator: " ")]
-    case "shot", "screen.shot", "screenshot", "window.bounds", "quit": args["app"] = rest.first ?? ""
+    case "shot", "screen.shot", "screenshot", "record", "screen.record", "window.bounds", "quit": args["app"] = rest.first ?? ""
+        if ["record", "screen.record"].contains(op) {
+            if rest.count > 1 { args["duration"] = Double(rest[1]) ?? 5 }
+            if rest.count > 2 { args["output"] = rest[2] }
+        }
     case "open": args["app"] = rest.first ?? ""; if rest.count > 1 { args["file"] = rest[1] }
     case "read": args = ["app": rest.first ?? "", "read": rest.count > 1 ? rest[1] : ""]
+    case "browser_prepare", "get_browser_state":
+        if rest.count > 0 { args["port"] = Int(rest[0]) ?? 9222 }
+    case "browser_cdp":
+        if rest.count > 0 { args["method"] = rest[0] }
+        if rest.count > 1 { args["target_id"] = rest[1] }
     case "window.set":
         args["app"] = rest.first ?? ""
         let nums = rest.dropFirst().flatMap { $0.split(whereSeparator: { $0 == "," || $0 == " " }) }.compactMap { Double($0) }
