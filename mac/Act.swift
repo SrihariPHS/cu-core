@@ -55,6 +55,7 @@ final class Act {
     private var filled: AXUIElement?  // the box on a page that was written into last, and has not been left since
     private var justLeft = false  // a box on a page, on the way to what is pressed now
     private var pressedBox: AXUIElement?  // and that was a text box
+    private var clickedInto: (box: AXUIElement, all: Bool)?  // the text box that was clicked last, if only keys came after it, and whether all of it is chosen
     private var pressedOnPage: CFTimeInterval?  // when something on a page was pressed, if nothing was done since
     private var inMenu = false     // the last shortcut is a command in the app's menu
     /// The last step gave a command whose name ends in "…", which means that the app asks something first: the command, and what was there before.
@@ -167,6 +168,22 @@ final class Act {
         _ = setAttr(own, kAXMainAttribute, kCFBooleanTrue)
         focus.release(); focus.take(pid, own)
         guard settledFor(0.6, here) else { throw CUError("the app did not move its caret to your window \"\(attrString(own, kAXTitleAttribute) ?? "")\"; nothing was typed") }
+    }
+
+    /// An app that draws a part of itself anew just after a box was clicked takes the caret away with the box, and what is typed next
+    /// goes nowhere, without a word. It is put back into the one that stands there now.
+    private func keepCaret() throws {
+        guard let (box, all) = clickedInto else { return }
+        // Wherever else the app has put the caret, it wants it there.
+        func lost() -> Bool { !hasCaret(box) && focusedElement(pid).map { ["Window", "WebArea", "Application", "Group"].contains(roleOf($0)) } ?? true }
+        guard lost(), !isWeb(box) || !attached(box) else { return }
+        let now = successor(box)
+        guard attached(now) else { throw CUError("the box that was clicked is gone, and nothing has the caret: nothing was typed") }
+        clickedInto = (now, all)
+        guard !hasCaret(now) else { return }
+        try focusField(now)
+        guard settledFor(0.5, { hasCaret(now) }) else { throw CUError("the app drew \"\(clip(nameOf(now), 40))\" anew and took the caret out of it: nothing was typed") }
+        if all { _ = try pressKey("cmd+a", pid, keys: focus.reaches(pid)); syncEvents() }
     }
 
     /// An open menu closes as soon as the app loses the keys, so a wait for what is in it has to keep them.
@@ -655,17 +672,23 @@ final class Act {
 
     private func setPlace(_ w: AXUIElement, _ p: CGPoint) { var p = p; _ = setAttr(w, kAXPositionAttribute, AXValueCreate(.cgPoint, &p)!) }
 
-    /// The real pointer touches whatever lies on top, and a question of macOS itself stays there until the user answers it. So the
+    /// The real pointer touches whatever lies on top, and a question of macOS itself stays there until the user answers it. What the
+    /// system carries is dropped on what lies on top as well, from behind too: into the user's own window, if that is there. So the
     /// window goes out from under it for the time of the drag. Answers with the window that was moved and its place.
     private func uncover(_ from: inout CGPoint, _ to: inout CGPoint, _ start: Target, _ end: Target) throws -> (AXUIElement, CGPoint)? {
-        let owners = Set([from, to].compactMap { cover(at: $0, pid) })
+        let owners = covering(from, to, start)
         guard !owners.isEmpty else { return nil }
         let window = { (t: Target) -> AXUIElement? in if case .element(let e) = t { return topWindow(attrElement(e, kAXWindowAttribute)) }; return self.mem.window }
-        guard let w = window(start), same(w, window(end)), let place = frame(w), let way = wayOut([from, to], place, from: owners) else { return nil }
+        guard let w = window(start), same(w, window(end)), let place = frame(w), let way = wayOut([from, to], place, from: owners, except: windowID(w)) else { return nil }
         setPlace(w, CGPoint(x: place.minX + way.dx, y: place.minY + way.dy))
-        guard settledFor(0.6, { frame(w).map { abs($0.minX - place.minX - way.dx) < 2 && abs($0.minY - place.minY - way.dy) < 2 } ?? false }) else { setPlace(w, place.origin); return nil }
+        guard settledFor(0.6, { appWindows(pid).first { $0.id == windowID(w) }.map { abs($0.bounds.minX - place.minX - way.dx) < 2 && abs($0.bounds.minY - place.minY - way.dy) < 2 } ?? false }) else { setPlace(w, place.origin); return nil }
         from = CGPoint(x: from.x + way.dx, y: from.y + way.dy); to = CGPoint(x: to.x + way.dx, y: to.y + way.dy)
         return (w, place.origin)
+    }
+
+    private func covering(_ from: CGPoint, _ to: CGPoint, _ start: Target) -> Set<pid_t> {
+        let own = session.asked ? nil : ground(of: start, at: from)?.id
+        return Set([from, to].compactMap { cover(at: $0, pid, own) })
     }
 
     /// What to take hold of, and to drop on: the middle of a row is mostly empty. Dragging from there chooses rows, and what is
@@ -952,6 +975,7 @@ final class Act {
         // It looks for itself whether the value is there.
         switch step { case .set, .replace: confirmed = !pressedAny; case .waitFor, .expect, .wait: break; default: confirmed = false; pressedAny = true }
         if case .click = step {} else if !step.isWait { mem.list = nil; mem.menu = nil }
+        switch step { case .key, .type(_, into: nil), .wait, .waitFor, .expect: break; default: clickedInto = nil }
         if let opened, case .set(let ref, _) = step, case .name(let name) = ref {
             // A new folder's name box is about to take the keys meant for this item, which may not even be listed yet.
             var known = mem.targets[name]
@@ -997,6 +1021,7 @@ final class Act {
                 guard count > 1, let button else { try click(t, right: false, count: count, mods: mods); continue }
                 for n in 0..<count { if n > 0 { try askBeforePressing(t, ref); if frame(button) == nil { break } }; try click(t, right: false, count: 1, mods: mods) }
             }
+            if onText, mods.isEmpty, case .element(let e) = t, isEditable(e), hasCaret(e) { clickedInto = (e, false) }
             if !right, case .element(let e) = t, roleOf(e) == "PopUpButton", isWeb(e), !["", nameOf(e)].contains(text(attr(e, kAXValueAttribute))) {  // one that shows no choice is a button with a menu
                 var names: [String] = [], e = e
                 // One that was still open is closed by a click: open it again. And one that the page draws anew leaves its list open with nobody to hear the choice.
@@ -1013,7 +1038,9 @@ final class Act {
                 while !["Row", "ListItem"].contains(roleOf(e)), let up = attrElement(e, kAXParentAttribute), ["Cell", "StaticText", "TextField", "Image", "Group", "Row", "ListItem"].contains(roleOf(up)) { e = up }
                 if let f = frame(e) { let edge = min(4, f.height / 6); to.y = place == "before" ? f.minY + edge : f.maxY - edge }
             }
-            let home = session.asked ? try uncover(&from, &to, start, end) : nil
+            // What is in a list or lies on a page as a thing of its own is carried, not drawn or marked.
+            let carried = if case .element(let e) = start { !textRoles.contains(roleOf(e)) && ["Row", "Cell", "Image", "Link", "ListItem", "StaticText", "Heading", "Group", "Button"].contains(roleOf(e)) } else { false }
+            let home = session.asked || carried ? try uncover(&from, &to, start, end) : nil
             defer { if let (window, place) = home { setPlace(window, place) } }
             // Pressed and let go on the same button is a click, and what is dropped on something is given to it.
             try askBeforePressing(start, a); try askBeforePressing(end, b, dropping: true)
@@ -1033,8 +1060,7 @@ final class Act {
                 try dragPointer(from, to, pid, flags: mods)
                 if let thing, !settledFor(0.7, { moved(thing) }) { try dragPointer(from, to, pid, flags: mods) }  // nothing moved, so again is safe
             } else {
-                // What is in a list or lies on a page as a thing of its own is carried, not drawn or marked.
-                let carried = if case .element(let e) = start { !inText && ["Row", "Cell", "Image", "Link", "ListItem", "StaticText", "Heading", "Group", "Button"].contains(roleOf(e)) } else { false }
+                if carried, let who = covering(from, to, start).first { throw CUError("\(NSRunningApplication(processIdentifier: who)?.localizedName ?? "another window") covers the place it is dragged to, and would get it: nothing was done. Send the drag again with foreground:true") }
                 dragMouse(from, to, pid, ground(of: start, at: from), flags: mods, carried: carried)
             }
             syncEvents()
@@ -1072,10 +1098,10 @@ final class Act {
                 try confirmMoved(to: t, from: was)
             }
             try confirmCaret()
-            if into == nil, let opened { try awaitField(opened) }
+            if into == nil { try keepCaret(); clickedInto = clickedInto.map { ($0.box, false) }; if let opened { try awaitField(opened) } }
             takeWholeName(s)
             let box = s.last?.isNewline == true ? goToBox() : nil
-            let typedIn = caretBox(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil }
+            let typedIn = caretBox(pid).flatMap { textRoles.contains(roleOf($0)) ? $0 : nil } ?? (into == nil ? clickedInto?.box : nil)
             let before = typedIn.flatMap(textNow), chosen = typedIn.flatMap { attrString($0, kAXSelectedTextAttribute) } ?? ""
             let place = typedIn.flatMap(chosenRange)
             try typeGuarded(s)
@@ -1093,6 +1119,9 @@ final class Act {
         case .key(let combo, let times):
             listClosed()
             try confirmCaret()
+            try keepCaret()
+            let all = combo.lowercased() == "cmd+a"
+            defer { clickedInto = all ? clickedInto.map { ($0.box, true) } : nil }  // others may well move the caret away
             noteOpener(combo); inMenu = false
             var greyed: [String: String] = [:]
             let box = ["return", "enter"].contains(parseCombo(combo).key) ? goToBox() : nil
@@ -1855,7 +1884,6 @@ final class Act {
         if roleOf(e) == "MenuButton" { calm(); try ask(names(e)) }  // it can do something itself when pressed, like Send with a menu of ways to
         // An option pressed in a list that was left open shows, and the page is never told.
         if isWeb(e), openMenu(of: e) != nil || attrBool(e, kAXExpandedAttribute) { try closeList(e) }
-        if try chooseUnopened(e, title, was) { return }
         try menuNext()
         AXUIElementSetMessagingTimeout(e, 0.06)  // the app answers only once its menu has closed again: don't wait for that
         defer { AXUIElementSetMessagingTimeout(e, 0) }
@@ -1894,7 +1922,6 @@ final class Act {
             throw CUError(items.isEmpty ? "its menu has no readable items: click it, then state" : "no option \"\(title)\"; options: " + titles.filter { !$0.isEmpty }.prefix(40).joined(separator: ", "), items.isEmpty ? .unopened : .several)
         }
         do { try ask([titles[i]]) } catch { if let m = menu() { _ = perform(m, kAXCancelAction) }; throw error }
-        if isWeb(e), items.allSatisfy({ attr($0, kAXEnabledAttribute) as? Bool != false }) { mem.choices[ElementKey(e)] = titles }
         quiet.keepBehind(pid)  // the window comes up once more as the menu closes
         guard perform(items[i], kAXPressAction) else { throw CUError("option did not press", .unopened) }
         var now = e
@@ -1909,19 +1936,6 @@ final class Act {
         chosenFrom = now  // keys go to a list for as long as it is open
         // A menu that only does things goes on showing its own name; one that shows a choice has to show this one.
         if roleOf(now) == "PopUpButton", !["", nameOf(now)].contains(was), !settledFor(1, shows), text(attr(now, kAXValueAttribute)) == was { throw CUError("it still shows \"\(was)\"", .effect) }
-    }
-
-    /// A list that opens brings its window up over the user's for a moment. One that is closed takes a letter for the next option that
-    /// begins with it, and tells the page of each it comes to: so only where what it offered before says that the first letter is enough.
-    private func chooseUnopened(_ e: AXUIElement, _ title: String, _ was: String) throws -> Bool {
-        guard isWeb(e), isChromium(pid), !isFront(pid), let known = mem.choices[ElementKey(e)]?.map({ $0.lowercased() }), Set(known).count == known.count,
-              let want = known.firstIndex(of: title.lowercased()), let at = known.firstIndex(of: was.lowercased()), let letter = title.first, letter.isLetter || letter.isNumber,
-              let next = (1..<known.count).map({ (at + $0) % known.count }).first(where: { known[$0].hasPrefix(letter.lowercased()) }), next == want,
-              setAttr(e, kAXFocusedAttribute, kCFBooleanTrue), settledFor(0.3, { hasCaret(e) }) else { return false }
-        try ask([title])
-        typeKeys(String(letter), pid)
-        var now = e
-        return settledFor(0.5) { now = successor(now); return text(attr(now, kAXValueAttribute)).lowercased() == title.lowercased() }
     }
 
     private func isShut(_ e: AXUIElement) -> Bool { isWeb(e) && attr(e, kAXExpandedAttribute) != nil ? !attrBool(e, kAXExpandedAttribute) : openMenu(of: e) == nil }

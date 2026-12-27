@@ -161,7 +161,9 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
 | Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
 
-On macOS rows of a list and files are dragged behind the user's window, `place: "before"` or `"after"` puts a row there. Cards on web
+On macOS rows of a list and files are dragged behind the user's window, `place: "before"` or `"after"` puts a row there. macOS drops
+on whatever lies on top, so where another window covers the place, the agent's window moves out from under it for that quarter of a
+second and goes back; if there is no room for that, the drag is refused. Cards on web
 pages can only be dragged with `foreground: true`: the page follows the real pointer, which is borrowed for about a second. Safari and Intel Macs have not been tried.
 
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an

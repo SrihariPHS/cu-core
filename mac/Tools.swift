@@ -15,9 +15,6 @@ func state(_ args: [String: Any]) throws -> Reply {
     let app = try appFor(args)
     let pid = app.processIdentifier
     Session.current.host?.pid = pid
-    guard AXIsProcessTrusted() else {
-        throw CUError("cu-core has no Accessibility permission: System Settings > Privacy & Security > Accessibility > enable CuCore")
-    }
     if let path = args["menu"] as? String { return Reply(text: try listMenu(pid, path)) }
     if let title = args["window"] as? String, !title.isEmpty { memory(pid).window = try withTurn(pid) { try window(titled: title, pid) } }
     if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
@@ -184,6 +181,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         if failure.isEmpty { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) } else { throw CUError(failure + notes) }
     }
     var out = failure
+    if quiet.fails, !Session.current.toldSeen, !isFront(pid) { Session.current.toldSeen = true; out += "note: this Mac does not let cu-core hide menus and clicks from the user: a window you work in may come up for a moment. The steps themselves are not affected\n" }
     if done.count > 6 { out += "did: \(done.count) steps (\(done.prefix(2).joined(separator: "; ")); ... \(done.last!))\n" }
     else if !done.isEmpty { out += "did: " + done.joined(separator: "; ") + "\n" }
     if let warning = neighbours(pid) { out += warning + "\n" }
@@ -402,6 +400,10 @@ func screenshot(_ args: [String: Any]) throws -> Reply {
 
 /// Every tool and CLI op lands here. Returns an answer or throws.
 func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
+    // Before an app is started or touched. A picture needs another permission.
+    guard AXIsProcessTrusted() || ["screenshot", "shot", "screen.shot"].contains(tool) else {
+        throw CUError("cu-core has no Accessibility permission, so nothing was done: System Settings > Privacy & Security > Accessibility > enable CuCore")
+    }
     switch tool {
     case "state", "ax.state": return try state(args)
     case "act": return try act(args)

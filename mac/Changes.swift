@@ -10,7 +10,7 @@ private var subscribing = Set<pid_t>()
 /// What was handed to macOS for an app, kept for good even if the app would not have it yet: macOS goes on using it on a thread of
 /// its own after the call has come back, and letting go of it there ended this whole program.
 private struct Handed { let observer: AXObserver, app: AXUIElement, refcon: UnsafeMutableRawPointer }
-private var handed: [pid_t: Handed] = [:]
+private var handed: [pid_t: Handed] = [:], kept: [Handed] = []
 var observerLoop: CFRunLoop?
 
 func lastChange(_ pid: pid_t) -> CFTimeInterval {
@@ -27,6 +27,12 @@ let onChange: AXObserverCallback = { _, _, _, refcon in
     let pid = Unmanaged<Watched>.fromOpaque(refcon).takeUnretainedValue().pid
     changeLock.lock(); changedAt[pid] = CACurrentMediaTime(); changeLock.unlock()
     changeSignal.lock(); changeCount[pid, default: 0] += 1; changeSignal.broadcast(); changeSignal.unlock()
+}
+
+/// The app has quit. What macOS was handed stays, only no longer under this number.
+func unwatch(_ pid: pid_t) {
+    if let old = handed.removeValue(forKey: pid) { kept.append(old) }
+    observers[pid] = nil
 }
 
 /// Subscribe to the app's UI-change notifications once. Returns false if the app does not support them.

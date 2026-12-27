@@ -28,6 +28,10 @@ final class Quiet {
     private var loop: CFRunLoop?
     private let work = DispatchQueue(label: "quiet", qos: .userInteractive)
 
+    private var deaf = false
+    /// This macOS does not have what this needs, or does not allow it: everything still works, only not unnoticed.
+    var fails: Bool { steal == nil || giveBack == nil || lock.withLock { deaf } }
+
     /// An agent is about to do something in `pid`.
     func begin(_ pid: pid_t) {
         guard let front = frontPid(), front != pid, steal != nil, giveBack != nil else { return }
@@ -65,7 +69,8 @@ final class Quiet {
         if let tap = taps[pid] { if CFMachPortIsValid(tap) { if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }; return }; taps[pid] = nil }
         guard let tap = CGEvent.tapCreateForPid(pid: pid, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: 1 << 21, callback: { _, type, e, who in
             quiet.heard(type, e, pid_t(Int(bitPattern: who)))
-        }, userInfo: UnsafeMutableRawPointer(bitPattern: Int(pid))), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return }
+        }, userInfo: UnsafeMutableRawPointer(bitPattern: Int(pid))), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { deaf = kill(pid, 0) == 0; return }
+        deaf = false
         taps[pid] = tap
         if loop == nil {
             let ready = DispatchSemaphore(value: 0)

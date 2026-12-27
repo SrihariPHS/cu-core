@@ -66,4 +66,7 @@ Thread.detachNewThread {
 // A real (invisible) app event loop: NSWorkspace only refreshes its running-app
 // list, and AppleScript only works, when the main loop is an NSApplication's.
 NSApplication.shared.setActivationPolicy(.prohibited)
+let quits = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil) { note in
+    if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { forget(app.processIdentifier) }
+}
 NSApplication.shared.run()

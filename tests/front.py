@@ -6,7 +6,7 @@ class Front:
     `keys`: for how many of them the user's typing would have gone to another app than the one in front."""
     sky = ctypes.CDLL("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"); services = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
     def ask(self, what):
-        psn, pid = (ctypes.c_uint32 * 2)(), ctypes.c_int32(); getattr(self.sky, what)(psn, ctypes.byref(ctypes.c_uint64())); self.services.GetProcessPID(psn, ctypes.byref(pid)); return pid.value
+        psn, pid = (ctypes.c_uint32 * 2)(), ctypes.c_int32(); getattr(self.sky, what)(psn, (ctypes.c_uint64 * 2)()); self.services.GetProcessPID(psn, ctypes.byref(pid)); return pid.value
     def now(self): return self.ask("_SLPSGetFrontProcess")
     def name(self, pid): return subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().split("/")[-1]
     def __enter__(self):

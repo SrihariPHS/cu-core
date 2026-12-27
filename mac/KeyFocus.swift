@@ -98,12 +98,12 @@ final class KeyFocus {
     }
 }
 
-private typealias KeyOwnerFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<UInt64>) -> Int32
+private typealias KeyOwnerFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
 private let keyOwner = dlsym(skyLight, "SLPSGetKeyFocusProcess").map { unsafeBitCast($0, to: KeyOwnerFn.self) }
 /// The app that gets what is typed now.
 private func typedInto() -> pid_t? {
-    var psn = [UInt32](repeating: 0, count: 2), id: UInt64 = 0, pid: pid_t = 0
-    guard let keyOwner, let pidForPSN, keyOwner(&psn, &id) == 0, pidForPSN(psn, &pid) == 0, pid > 0 else { return nil }
+    var psn = [UInt32](repeating: 0, count: 2), more: (UInt64, UInt64) = (0, 0), pid: pid_t = 0  // what else it writes is not described anywhere: room for two words
+    guard let keyOwner, let pidForPSN, keyOwner(&psn, &more) == 0, pidForPSN(psn, &pid) == 0, pid > 0 else { return nil }
     return pid
 }
 
@@ -112,7 +112,7 @@ private func typedInto() -> pid_t? {
 /// time nothing here looks at keys, and what is looked at is not kept.
 final class UserKeys {
     private let lock = NSLock()
-    private var working: [pid_t: Int] = [:], leaving = Set<pid_t>(), down: [Int64: pid_t] = [:], tap: CFMachPort?
+    private var working: [pid_t: Int] = [:], leaving = Set<pid_t>(), down: [Int64: pid_t] = [:], tap: CFMachPort?, menuUntil = CFTimeInterval(0)
     /// While somebody asks for a password, macOS shows key presses to nobody else.
     var guarding: Bool { lock.withLock { keyOwner != nil && !working.isEmpty && tap.map(CGEvent.tapIsEnabled) ?? false } && !IsSecureEventInputEnabled() }
     func begin(_ pid: pid_t) {
@@ -125,11 +125,13 @@ final class UserKeys {
         lock.withLock { leaving.insert(pid); working[pid] = working[pid].flatMap { $0 > 1 ? $0 - 1 : nil } }
         rest()
     }
+    /// A menu is about to open. A key that is on its way as it takes the keyboard would end up in it, so from now on none is let on its way.
+    func menuComes() { lock.withLock { menuUntil = CACurrentMediaTime() + 0.5 } }
     /// Stops looking, once no app that was worked in has the keyboard any more.
     private func rest(_ tries: Int = 0) {
         lock.lock(); defer { lock.unlock() }
         guard working.isEmpty, let tap else { return }
-        guard let to = typedInto(), leaving.contains(to), to != frontPid(), tries < 10 else { leaving = []; return CGEvent.tapEnable(tap: tap, enable: false) }
+        guard let to = typedInto(), leaving.contains(to) || to == getpid(), to != frontPid(), tries < 10 else { leaving = []; return CGEvent.tapEnable(tap: tap, enable: false) }
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { self.rest(tries + 1) }
     }
     private func start() {
@@ -145,8 +147,11 @@ final class UserKeys {
         let key = e.getIntegerValueField(.keyboardEventKeycode)
         if type == .keyUp, let to = lock.withLock({ down.removeValue(forKey: key) }) { e.postToPid(to); return nil }
         // cmd+tab, cmd+space and cmd+` belong to the system. Anything else is for the app the user is in.
-        guard type == .keyDown, !(e.flags.contains(.maskCommand) && [48, 49, 50].contains(key)), let into = typedInto(), let front = frontPid(), into != front else { return same }
-        guard lock.withLock({ guard working[into] != nil || leaving.contains(into) else { return false }; down[key] = front; return true }) else { return same }
+        guard type == .keyDown, !(e.flags.contains(.maskCommand) && [48, 49, 50].contains(key)), let into = typedInto(), let front = frontPid() else { return same }
+        let own = into == front  // what is typed goes where it should. A shortcut may be the system's, and is left alone then
+        if own, !e.flags.isDisjoint(with: [.maskCommand, .maskControl]) { return same }
+        // This program itself has the keyboard for an instant while it hands it back.
+        guard lock.withLock({ guard own ? CACurrentMediaTime() < menuUntil : working[into] != nil || leaving.contains(into) || into == getpid() else { return false }; down[key] = front; return true }) else { return same }
         e.postToPid(front)
         return nil
     }

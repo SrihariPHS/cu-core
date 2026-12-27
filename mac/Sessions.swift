@@ -15,6 +15,7 @@ final class Session {
     var keysAt = CFTimeInterval(0)  // when the app that was given the keys has noted it
     var asked = false                  // for the front (foreground:true), so the real pointer may be used
     var screenPixel: CGFloat?          // the last picture was of the whole screen: how many points one of its pixels is
+    var toldSeen = false               // that the user may notice this work
     var host: Host?                     // what the program behind this call asked for
     private var stopped = Set<String>(), closed = false, running = ""
     private let guardLock = NSLock()
@@ -40,13 +41,17 @@ final class Session {
 
 func memory(_ pid: pid_t) -> AppMemory {
     let session = Session.current
-    if let m = session.memories[pid] { return m }
-    // Numbers of apps that have quit are given out again.
-    func quit(_ pid: pid_t) -> Bool { kill(pid, 0) != 0 && errno == ESRCH }
-    for old in session.memories.keys where quit(old) { session.memories[old] = nil }
-    sharedLock.withLock { for old in chromium.keys where quit(old) { chromium[old] = nil; webSwitch[old] = nil } }
-    let m = AppMemory(); session.memories[pid] = m
+    let life = sharedLock.withLock { lives[pid] ?? 0 }
+    if let m = session.memories[pid], m.life == life { return m }
+    for old in session.memories.keys where kill(old, 0) != 0 && errno == ESRCH { session.memories[old] = nil; forget(old) }
+    let m = AppMemory(life); session.memories[pid] = m
     return m
+}
+private var lives: [pid_t: Int] = [:]
+/// Numbers of apps that have quit are given out again: nothing that is known about this one holds for the next that has it.
+func forget(_ pid: pid_t) {
+    sharedLock.withLock { lives[pid, default: 0] += 1; chromium[pid] = nil; webSwitch[pid] = nil; presence[pid] = nil; forgetPage(pid); unwatch(pid) }
+    forgetSilence(pid); forgetCaret(pid)
 }
 
 /// A turn that one session holds at a time.

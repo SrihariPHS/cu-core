@@ -282,7 +282,7 @@ func typingPause(within limit: Double, sure: Double) -> Bool {
 /// opened it. UserKeys sends what they type meanwhile where it belongs. Where it cannot, because they are in this very app or
 /// somebody asks for a password, open a menu only in a pause.
 func beforeMenu(_ pid: pid_t) throws {
-    if !isFront(pid), userKeys.guarding { return }
+    if !isFront(pid), userKeys.guarding { return userKeys.menuComes() }
     if !typingPause(within: 8, sure: 3) { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
 }
 
@@ -363,20 +363,23 @@ private func sameApp(_ a: pid_t, _ b: pid_t) -> Bool {
     return x == y
 }
 
-/// Whose window the pointer would touch at `p`, if not this app's. Asked of the screen and not of the order of windows: some of
+/// Whose window the pointer would touch at `p`, if not this app's, or not `window` of it. Asked of the screen and not of the order of windows: some of
 /// those are invisible, and Stage Manager lies over the edge of the screen unseen.
-func cover(at p: CGPoint, _ pid: pid_t) -> pid_t? {
+func cover(at p: CGPoint, _ pid: pid_t, _ window: CGWindowID? = nil) -> pid_t? {
     var hit: AXUIElement?, owner: pid_t = 0
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit else { return nil }
     AXUIElementGetPid(hit, &owner)
+    if owner == pid, let window, case let other = windowID(hit), other != 0, other != window { return pid }
     guard owner != 0, owner != pid, NSRunningApplication(processIdentifier: owner)?.bundleIdentifier != "com.apple.WindowManager", !sameApp(owner, pid) else { return nil }
     return owner
 }
 
-/// The shortest way for a window at `frame` to go so that none of `points` in it is under a window of `owners`.
-func wayOut(_ points: [CGPoint], _ frame: CGRect, from owners: Set<pid_t>) -> CGVector? {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    let over = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t).map(owners.contains) ?? false }
+/// The shortest way for the window `own` at `frame` to go so that none of `points` in it is under a window of `owners`, or under any
+/// other that lies over it.
+func wayOut(_ points: [CGPoint], _ frame: CGRect, from owners: Set<pid_t>, except own: CGWindowID) -> CGVector? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []  // from the top down
+    let over = list.prefix { $0[kCGWindowNumber as String] as? UInt32 != own }
+        .filter { ($0[kCGWindowOwnerPID as String] as? pid_t).map(owners.contains) ?? false || $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowAlpha as String] as? Double != 0 }
         .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.insetBy(dx: -8, dy: -8) }
     // Accessibility counts from the top of the first screen, AppKit from its bottom.
     guard let top = NSScreen.screens.first?.frame.maxY else { return nil }
