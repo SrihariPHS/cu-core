@@ -224,7 +224,7 @@ impl<P: Platform> Engine<P> {
             // Text typed into a search field is not what was asked for.
             if screen.entries.iter().filter(|e| e.says(&find)).all(|e| e.role == "TextField") { screen = self.read(&app, Some(&find), everything)?; lines = hits(&screen); }
             if lines.iter().all(|l| l.starts_with('#')) {
-                if let Ok(s) = self.spots(&app) { lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())); }
+                match self.spots(&app) { Ok(s) => lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())), Err(why) => lines.push(format!("# the picture was not read: {why}")) }
             }
         } else {
             lines = screen.entries.iter().map(|e| e.line()).collect();
@@ -651,9 +651,22 @@ impl<P: Platform> Engine<P> {
     fn click(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
         // A switch may glide to its other side, and has not told the app before it is there.
         let was = match t { Target::El(e) if !right && count == 1 && matches!(self.role(act, e), "CheckBox" | "Switch") => self.p.checked(e).map(|on| (e.clone(), on)), _ => None };
+        let there: HashSet<(&str, String)> = if was.is_some() { self.controls(act) } else { HashSet::new() };
         self.click_once(act, t, right, count, mods)?;
-        if let Some((mut e, on)) = was { self.becomes(act, &mut e, 400, |x, e| x.p.checked(e) != Some(on)); }
-        Ok(())
+        let Some((mut e, on)) = was else { return Ok(()) };
+        if self.becomes(act, &mut e, 400, |x, e| x.p.checked(e) != Some(on)) { return Ok(()); }
+        // Not said to be done while it reads the same: once more, when the app has come to rest. Never pressed again, as a page may refuse.
+        self.p.quiet(&act.app, 600);
+        if self.becomes(act, &mut e, 1000, |x, e| x.p.checked(e) != Some(on)) || self.p.checked(&e) != Some(on) { return Ok(()); }
+        let reads = if on { "on" } else { "off" };
+        // It may have asked something first.
+        if self.reread(act, None).is_ok() && !self.controls(act).is_subset(&there) { act.notes.push(format!("it still reads {reads}")); return Ok(()); }
+        act.miss = Miss::Final;
+        Err(format!("clicked, but it still reads {reads}: look before you click it again"))
+    }
+
+    fn controls(&self, act: &Act) -> HashSet<(&'static str, String)> {
+        self.apps.get(&act.app.pid).and_then(|m| m.screen.as_ref()).map_or_else(HashSet::new, |s| s.entries.iter().filter(|e| e.is_control()).map(|e| (e.role, e.label.clone())).collect())
     }
 
     fn click_once(&mut self, act: &mut Act, t: &Target<P::El>, right: bool, count: u32, mods: Mods) -> Res<()> {
