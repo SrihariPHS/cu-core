@@ -87,7 +87,7 @@ Other MCP clients: run `cu mcp` as a stdio server.
 
 Steps take an id, a label, or `[x,y]` in the last screenshot:
 
-`click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, a branch that opens, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
+`click` `double_click` `right_click` `hover` `drag`+`to` (+`place`) · `set`+`value` (text, checkbox, a branch that opens, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
 `replace`+`find`+`with` (+`all:true`) · `select`+`find` (words, to format or copy) · `menu:"Format > Bold"` · `scroll` `scroll_to` · `wait_for` `wait_gone` · `expect` `expect_gone` ·
 `window` `app` `move` `size` `focus` `quit`
 
@@ -96,8 +96,9 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 ## Background, foreground, many agents
 
 - **Background is the default.** cu-core never brings an app to the front by itself, and the user's keys keep going to their own window.
-  Some apps do it on their own, while they open or when a browser shows a question of a page. On macOS such an app is sent back
-  within a fraction of a second, unless you went to it yourself.
+  Some apps do it on their own, while they open, with an empty tab, or when a browser shows a question of a page. On macOS such an
+  app is sent back within a fraction of a second, unless you went to it yourself. A window that comes up as it is clicked or as
+  its drop-down opens goes back under yours; that can be seen for a frame or two (17 ms each). Your keyboard stays yours meanwhile.
   On Windows and Linux a dialog can come up in front for a blink; your window has the front back at once, also when the dialog
   opens up to six seconds after the agent's call.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
@@ -160,8 +161,8 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
 | Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
 
-Cards on web pages and files can only be dragged with `foreground: true`: the system carries them and follows the real pointer,
-which is borrowed for about a second. Safari and Intel Macs have not been tried.
+On macOS rows of a list and files are dragged behind the user's window, `place: "before"` or `"after"` puts a row there. Cards on web
+pages can only be dragged with `foreground: true`: the page follows the real pointer, which is borrowed for about a second. Safari and Intel Macs have not been tried.
 
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an
 app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).
