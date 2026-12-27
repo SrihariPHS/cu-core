@@ -1,0 +1,22 @@
+# Temporary: find the lost click of run 52078705287 (firefox, seed 6, turn 3).
+name: probe
+on: { push: { branches: [linux-tests] } }
+permissions: { contents: read }
+jobs:
+  firefox:
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6] } }
+    defaults: { run: { working-directory: cross } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: cross, shared-key: probe }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq xvfb openbox dbus dbus-x11 at-spi2-core wmctrl xdotool x11-utils xinput tesseract-ocr python3-gi python3-gi-cairo gir1.2-gtk-3.0
+      - run: cargo build --release && echo "CU=$PWD/target/release/cu" >> "$GITHUB_ENV"
+      - run: |
+          end=$((SECONDS + 720)); i=0
+          while [ $SECONDS -lt $end ]; do
+            i=$((i + 1)); if [ $((i % 2)) = 1 ]; then pages="--seed 6 --pages 1"; else pages="--seed $(( (i / 2) % 4 * 5 + 1 )) --pages 6"; fi
+            rm -rf /tmp/ff; echo "== round $i $pages"
+            LIMIT=150 bash ../tests/fuzz/linux.sh firefox "firefox --no-remote --profile /tmp/ff" $pages -v </dev/null | awk '/^WRONG|^TOUCHED/ {p=80} p>0 {print; p--} /^\{/' || true
+          done
