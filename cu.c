@@ -213,7 +213,7 @@ int main(int argc, char **argv) {
     int asked = argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "help") == 0);
     if (argc < 2 || asked) {
         fprintf(asked ? stdout : stderr,
-                "usage: cu mcp | cu ping | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
+                "usage: cu mcp | cu doctor | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
                 "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu quit <app>\n"
                 "       cu test <flow.json>   run UI tests in the background, exit 1 if any fails\n"
                 "\n"

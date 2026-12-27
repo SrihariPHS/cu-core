@@ -391,6 +391,19 @@ func apps() -> String {
         .joined(separator: "\n")
 }
 
+/// `cu doctor`: can it do its work here, and if not, what has to be done about it?
+func doctor() -> (Bool, Reply) {
+    let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true, trusted = AXIsProcessTrusted()
+    func line(_ ok: Bool, _ what: String, _ otherwise: String, must: Bool = true) -> String { (ok ? "ok    " : must ? "NO    " : "minus ") + what + (ok ? "" : ": " + otherwise) }
+    let settings = "System Settings > Privacy & Security > "
+    let lines = ["cu-core \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(Bundle.main.bundlePath)",
+        line(trusted, "read and press (Accessibility)", settings + "Accessibility > enable CuCore. Nothing works without it"),
+        line(CGPreflightScreenCaptureAccess(), "pictures, and the words in them (Screen Recording)", settings + "Screen Recording > enable CuCore. Everything else works without it", must: false),
+        line(!quiet.fails, "menus and clicks stay out of the user's sight", "this macOS does not allow it: a window may come up for a moment", must: false),
+        line(!locked, "the screen is unlocked", "apps show nothing until the user unlocks it")]
+    return (trusted && !locked, Reply(text: lines.joined(separator: "\n")))
+}
+
 func screenshot(_ args: [String: Any]) throws -> Reply {
     let named = (args["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let pid = try named == nil ? nil : appFor(args).processIdentifier

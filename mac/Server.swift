@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 
+let version = "3.3.0"
 let guide = """
 Computer use for this Mac. Works in the background: the user keeps their mouse, keyboard and screen.
 1. open or state once: you get lines `id Role "label" = "value"`.
@@ -49,7 +50,7 @@ func mcp(_ msg: [String: Any]) -> String? {
     case "initialize":
         let version = (msg["params"] as? [String: Any])?["protocolVersion"] as? String ?? "2025-06-18"
         result = ["protocolVersion": version, "capabilities": ["tools": [:] as [String: Any]],
-                  "serverInfo": ["name": "cu-core", "version": "3.3.0"], "instructions": guide]
+                  "serverInfo": ["name": "cu-core", "version": version], "instructions": guide]
     case "tools/list":
         result = ["tools": tools]
     case "tools/call":
@@ -76,6 +77,7 @@ func perform(_ tool: String, _ args: [String: Any]) -> (Bool, Reply) {
         switch tool {
         case "ping": return (true, Reply(text: "pong"))
         case "apps", "ax.apps": return (true, Reply(text: apps()))
+        case "doctor": return doctor()
         default:
             // Behind the lock screen every app answers with nothing but itself, over and over, and slowly.
             if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true {

@@ -71,9 +71,9 @@ claude mcp add cu -- /path/to/cu mcp
 It uses the desktop's accessibility service (`at-spi2-core`, there on GNOME, KDE and Xfce). `tesseract-ocr` is optional, for
 words inside pictures.
 
-**Windows** (10 or later): the same `cargo build --release`, which gives `cu.exe`. See [what has been tested](#what-has-been-tested).
+**Windows** (11 on x64; the tests run on Windows Server, which has the same desktop): the same `cargo build --release`, which gives `cu.exe`. See [what has been tested](#what-has-been-tested).
 
-Other MCP clients: run `cu mcp` as a stdio server.
+Other MCP clients: run `cu mcp` as a stdio server. `cu doctor` (macOS) says what works here, and what to switch on if something does not.
 
 ## Tools
 
