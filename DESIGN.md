@@ -41,6 +41,10 @@ One daemon holds the permissions and the warm state; `cu` is a small C client th
   describes its pages only when asked, and has to be asked again when another program switched that off.
 - An open native menu takes the whole keyboard, whoever opened it. While an agent works, a tap on real key presses hands them to the
   app in front (`UserKeys` in `KeyFocus.swift`), so the user can go on writing with an agent's menu open.
+  What is pressed in the last instant before a menu opens would still end up in it, so for that long every plain key is handed over.
+- An app that opens a menu or carries something takes the keyboard and brings its window up. `Quiet.swift` keeps word of that from the
+  user's app, gives the keyboard back and puts the windows back in order. What is carried is dropped on what lies on top, whoever
+  it belongs to, so the agent's window first goes out from under it.
 - Many boxes are only taken note of when they are left. After writing in one, the caret goes somewhere else before the next press or
   at the end of the act, and comes back. A page may draw itself anew for that, so what is pressed next is looked up again: a press on
   a control that has just been replaced succeeds and nobody hears of it.
