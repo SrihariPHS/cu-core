@@ -1208,6 +1208,97 @@ impl Windows {
             (0..found.Length().unwrap_or(0)).filter_map(|i| found.GetElement(i).ok()).map(|x| { let n = x.CurrentName().map(|s| s.to_string()).unwrap_or_default(); (El::of(x), n) }).collect()
         }
     }
+
+    /// `late`: UI Automation gave up waiting for the answer.
+    fn send_press(&mut self, el: &El, late: &Cell<bool>) -> Res<bool> {
+        // A dialog that opens because of this may keep the answer back until it closes: that is a press too.
+        let done = |r: windows::core::Result<()>| match r { Ok(()) => Some(true), Err(x) if x.code().0 as u32 == UIA_E_TIMEOUT => { late.set(true); Some(true) }, Err(x) if x.code().0 as u32 == UIA_E_ELEMENTNOTENABLED => Some(false), Err(_) => None };
+        unsafe {
+            if let Some(h) = el.hwnd().filter(|h| { let c = class(*h).to_lowercase(); c == "button" || c.contains(".button.") }) {
+                // Standard buttons: posted, so nothing can block.
+                if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
+                // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
+                if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
+                if !caught_up(h, 1000) { return Err("the app has just put another in its place; nothing was pressed".into()); }
+                return post(h, BM_CLICK, 0, 0).map(|_| true);
+            }
+            if let Some(done) = self.choose_in_standard(el) { return Ok(done); }
+            // In WPF a press is more than a changed mark: only a key or the mouse makes the app do what it does when it is pressed.
+            if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
+                if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
+                let was = mark(el);
+                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?;
+                    // The next press could overtake the key.
+                    if was != Some(true) || x_kind(el) != UIA_RadioButtonControlTypeId { self.wait(top, 500, &|| mark(el) != was); }
+                    return Ok(true); }
+                return Err("it did not take the keyboard while its window is behind, so it could not be pressed: use foreground".into());
+            }
+            // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
+            // itself can give something the caret, so what gets it is there.
+            const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
+            let (mut aside, mut alike) = (None, None);
+            let kind = x_kind(el);
+            // A row, a tab or a radio button takes the caret along as well, if it can have it.
+            let choice = matches!(kind, UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TabItemControlTypeId | UIA_TreeItemControlTypeId | UIA_RadioButtonControlTypeId);
+            if on_page(el) && (choice || matches!(kind, UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId)) {
+                let last = self.pressed.take();
+                let (mut answered, mut mute) = (false, false);
+                // The same button again: what the last press set off can put another in its place while this one is on its way, which is lost
+                // then. So the page answers that one first, if its presses show at all.
+                if let (Some(l), Some(x), true) = (last.as_ref().filter(|l| l.el == *el && l.at.elapsed() < Duration::from_secs(1)), &el.e, kind == UIA_ButtonControlTypeId) {
+                    let page = self.page_of(x);
+                    mute = l.mute;
+                    while let (false, Some(page), Some(said)) = (mute || answered, &page, &l.said) {
+                        if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
+                        if x.CurrentControlType().is_err() { self.pressed = last; return Err(REPLACED.into()); }
+                        answered = page_says(page).is_some_and(|now| now != *said);
+                        mute = !answered && l.at.elapsed() > Duration::from_millis(650);
+                        if !mute && !answered { std::thread::sleep(Duration::from_millis(8)); }
+                    }
+                }
+                let said = if kind == UIA_ButtonControlTypeId && !mute { el.e.as_ref().and_then(|x| self.page_of(x)).and_then(|p| page_says(&p)) } else { None };
+                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    // A list can be there only as long as the caret stays where it is. So nothing is moved for a choice, unless nobody has the caret.
+                    aside = if choice { match self.caret_beside(el) { Caret::Beside(top, x) => Some((top, x)), Caret::Nobody => self.step_aside(el, last.as_ref().map(|l| &l.el)), Caret::Here => None } }
+                        else { self.step_aside(el, last.as_ref().map(|l| &l.el)) };
+                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
+                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
+                    // Nothing can show where this press goes, nor did the last one: it gets the time to do what it will.
+                    if let (None, false, Some(l), Some(x)) = (&aside, answered, &last, &el.e) {
+                        while l.el == *el && kind == UIA_ButtonControlTypeId && l.at.elapsed() < Duration::from_secs(1) {
+                            if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
+                            if x.CurrentControlType().is_err() { return Err(REPLACED.into()); }
+                            std::thread::sleep(Duration::from_millis(16));
+                        }
+                    }
+                    if !(if choice || aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
+                }
+                self.pressed = Some(Press { el: el.clone(), at: Instant::now(), said, mute });
+            }
+            // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
+            // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
+            const DOUBT: &str = "the page has drawn itself anew while this was pressed, and it cannot be told if the press counted: look before you press it again";
+            let sent = |x: &Self| {
+                if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { return Ok(true); }
+                let now = alike.as_ref().and_then(|(page, name, kind, ..)| x.alike(page, name, *kind));
+                // A list that closes with the choice, and leaves the caret in its box, has done what it was asked.
+                if choice && now == Some(0) { return Ok(true); }
+                Err(if alike.as_ref().is_some_and(|(page, _, _, n, says)| now == Some(*n) && says.is_some() && page_says(page) == *says) { REPLACED.to_string() } else { DOUBT.to_string() })
+            };
+            // To choose a branch of a tree is not to open it.
+            if choice && on_page(el) { if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } } }
+            // The list of a drop-down closes at once if the page does not have the keyboard.
+            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
+            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
+            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return sent(self); } }
+            if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                let r = match p.CurrentExpandCollapseState() { Ok(ExpandCollapseState_Expanded) => Some(p.Collapse()), Ok(ExpandCollapseState_Collapsed) => Some(p.Expand()), _ => None };
+                if let Some(Some(true)) = r.map(done) { return Ok(true); }
+            }
+            if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } }
+            Ok(false)
+        }
+    }
 }
 
 /// What a control says, also one of another process (which GetWindowText refuses).
@@ -1434,93 +1525,14 @@ impl Platform for Windows {
     }
 
     fn press(&mut self, el: &El) -> Res<bool> {
-        // A dialog that opens because of this may keep the answer back until it closes: that is a press too.
-        let done = |r: windows::core::Result<()>| match r { Ok(()) => Some(true), Err(x) if x.code().0 as u32 == UIA_E_TIMEOUT => Some(true), Err(x) if x.code().0 as u32 == UIA_E_ELEMENTNOTENABLED => Some(false), Err(_) => None };
-        unsafe {
-            if let Some(h) = el.hwnd().filter(|h| { let c = class(*h).to_lowercase(); c == "button" || c.contains(".button.") }) {
-                // Standard buttons: posted, so nothing can block.
-                if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
-                // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
-                if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
-                if !caught_up(h, 1000) { return Err("the app has just put another in its place; nothing was pressed".into()); }
-                return post(h, BM_CLICK, 0, 0).map(|_| true);
-            }
-            if let Some(done) = self.choose_in_standard(el) { return Ok(done); }
-            // In WPF a press is more than a changed mark: only a key or the mouse makes the app do what it does when it is pressed.
-            if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
-                if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
-                let was = mark(el);
-                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?;
-                    // The next press could overtake the key.
-                    if was != Some(true) || x_kind(el) != UIA_RadioButtonControlTypeId { self.wait(top, 500, &|| mark(el) != was); }
-                    return Ok(true); }
-                return Err("it did not take the keyboard while its window is behind, so it could not be pressed: use foreground".into());
-            }
-            // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
-            // itself can give something the caret, so what gets it is there.
-            const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
-            let (mut aside, mut alike) = (None, None);
-            let kind = x_kind(el);
-            // A row, a tab or a radio button takes the caret along as well, if it can have it.
-            let choice = matches!(kind, UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TabItemControlTypeId | UIA_TreeItemControlTypeId | UIA_RadioButtonControlTypeId);
-            if on_page(el) && (choice || matches!(kind, UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId)) {
-                let last = self.pressed.take();
-                let (mut answered, mut mute) = (false, false);
-                // The same button again: what the last press set off can put another in its place while this one is on its way, which is lost
-                // then. So the page answers that one first, if its presses show at all.
-                if let (Some(l), Some(x), true) = (last.as_ref().filter(|l| l.el == *el && l.at.elapsed() < Duration::from_secs(1)), &el.e, kind == UIA_ButtonControlTypeId) {
-                    let page = self.page_of(x);
-                    mute = l.mute;
-                    while let (false, Some(page), Some(said)) = (mute || answered, &page, &l.said) {
-                        if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
-                        if x.CurrentControlType().is_err() { self.pressed = last; return Err(REPLACED.into()); }
-                        answered = page_says(page).is_some_and(|now| now != *said);
-                        mute = !answered && l.at.elapsed() > Duration::from_millis(650);
-                        if !mute && !answered { std::thread::sleep(Duration::from_millis(8)); }
-                    }
-                }
-                let said = if kind == UIA_ButtonControlTypeId && !mute { el.e.as_ref().and_then(|x| self.page_of(x)).and_then(|p| page_says(&p)) } else { None };
-                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                    // A list can be there only as long as the caret stays where it is. So nothing is moved for a choice, unless nobody has the caret.
-                    aside = if choice { match self.caret_beside(el) { Caret::Beside(top, x) => Some((top, x)), Caret::Nobody => self.step_aside(el, last.as_ref().map(|l| &l.el)), Caret::Here => None } }
-                        else { self.step_aside(el, last.as_ref().map(|l| &l.el)) };
-                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
-                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
-                    // Nothing can show where this press goes, nor did the last one: it gets the time to do what it will.
-                    if let (None, false, Some(l), Some(x)) = (&aside, answered, &last, &el.e) {
-                        while l.el == *el && kind == UIA_ButtonControlTypeId && l.at.elapsed() < Duration::from_secs(1) {
-                            if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
-                            if x.CurrentControlType().is_err() { return Err(REPLACED.into()); }
-                            std::thread::sleep(Duration::from_millis(16));
-                        }
-                    }
-                    if !(if choice || aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
-                }
-                self.pressed = Some(Press { el: el.clone(), at: Instant::now(), said, mute });
-            }
-            // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
-            // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
-            const DOUBT: &str = "the page has drawn itself anew while this was pressed, and it cannot be told if the press counted: look before you press it again";
-            let sent = |x: &Self| {
-                if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { return Ok(true); }
-                let now = alike.as_ref().and_then(|(page, name, kind, ..)| x.alike(page, name, *kind));
-                // A list that closes with the choice, and leaves the caret in its box, has done what it was asked.
-                if choice && now == Some(0) { return Ok(true); }
-                Err(if alike.as_ref().is_some_and(|(page, _, _, n, says)| now == Some(*n) && says.is_some() && page_says(page) == *says) { REPLACED.to_string() } else { DOUBT.to_string() })
-            };
-            // To choose a branch of a tree is not to open it.
-            if choice && on_page(el) { if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } } }
-            // The list of a drop-down closes at once if the page does not have the keyboard.
-            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
-            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
-            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return sent(self); } }
-            if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
-                let r = match p.CurrentExpandCollapseState() { Ok(ExpandCollapseState_Expanded) => Some(p.Collapse()), Ok(ExpandCollapseState_Collapsed) => Some(p.Expand()), _ => None };
-                if let Some(Some(true)) = r.map(done) { return Ok(true); }
-            }
-            if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } }
-            Ok(false)
+        let late = Cell::new(false);
+        let pressed = self.send_press(el, &late)?;
+        // A dialog that opened answers meanwhile, and so does an app that was only slow, in the end. One that hangs may never see the press.
+        if let Some(h) = el.home().filter(|_| pressed && late.get()) {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !answers(h) { if Instant::now() >= end { return Err("the app stopped answering, and it cannot be told if the press counted: look before you press it again".into()); } std::thread::sleep(Duration::from_millis(50)); }
         }
+        Ok(pressed)
     }
 
     /// Commands of a standard menu bar are sent straight to the window.
