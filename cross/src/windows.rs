@@ -396,18 +396,16 @@ impl Guard {
                         } else if !(agents && s.user == 0) { s.user = now.0 as isize; s.focus = (!now.is_invalid()).then(|| gui(now).hwndFocus.0 as isize).unwrap_or(0); }
                     } else {
                         told = 0;
-                        // An app can leave the user's foreground window in
-                        // place while moving its keyboard to a shell or frame
-                        // window. Preserve an intentional user click, and
-                        // otherwise restore the control captured at arm time.
-                        let user = HWND(s.user as *mut _);
-                        let wanted = HWND(s.focus as *mut _);
+                        // The front can be the user's window with the keyboard in none of its controls, after an app took it for a
+                        // moment: then it goes back to the control that had it. When another control has it, somebody put it there,
+                        // the user or an agent that works in front, and that is the one to remember.
+                        let (user, wanted) = (HWND(s.user as *mut _), HWND(s.focus as *mut _));
                         let actual = gui(user).hwndFocus;
                         if s.user != 0 && actual != wanted {
-                            if acted.elapsed() < Duration::from_millis(300) {
-                                if !actual.is_invalid() { s.focus = actual.0 as isize; }
+                            if !actual.is_invalid() && (actual != user || wanted.is_invalid()) { s.focus = actual.0 as isize; }
+                            else if acted.elapsed() > Duration::from_millis(15) && Turn::take("front", 0).is_some() && restore_focus(user, wanted) && trace {
+                                eprintln!("{} the guard restores the user's keyboard focus", tick());
                             }
-                            else if restore_focus(user, wanted) && trace { eprintln!("{} the guard restores the user's keyboard focus", tick()); }
                         }
                     }
                 }
