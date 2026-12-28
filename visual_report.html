@@ -1,0 +1,97 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>cu-core 3.3 visual review</title>
+<style>
+:root { --bg:#0b1020; --panel:#121a2d; --panel2:#17233b; --text:#eef4ff; --muted:#aab8d4; --line:#2d3c5b; --blue:#62a8ff; --green:#57d69a; --amber:#ffca68; --red:#ff7d8a; --purple:#b99aff; }
+*{box-sizing:border-box} body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif} h1{font-size:30px;margin:0 0 6px}h2{font-size:20px;margin:30px 0 12px}h3{font-size:15px;margin:0 0 8px}.sub{color:var(--muted);margin-bottom:22px}.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}.metric{font-size:27px;font-weight:700}.label{color:var(--muted);font-size:12px}.ok{color:var(--green)}.warn{color:var(--amber)}.bad{color:var(--red)}.info{color:var(--blue)}.chart{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}.barrow{display:grid;grid-template-columns:150px 1fr 54px;gap:10px;align-items:center;margin:9px 0}.barbg{height:18px;border-radius:10px;background:#25324d;overflow:hidden}.bar{height:100%;border-radius:10px;background:linear-gradient(90deg,var(--blue),var(--purple))}.bar.green{background:linear-gradient(90deg,#38b982,var(--green))}.bar.amber{background:linear-gradient(90deg,#dc9e37,var(--amber))}.bar.red{background:linear-gradient(90deg,#cf4d5e,var(--red))}.legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin-top:10px}.swatch{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}.table{width:100%;border-collapse:collapse}.table th,.table td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}.table th{color:var(--muted);font-weight:600}.pill{display:inline-block;padding:3px 8px;border-radius:999px;background:var(--panel2);margin:2px 4px 2px 0;font-size:12px}.pill.ok{background:#153d35}.pill.warn{background:#4a3820}.pill.bad{background:#482632}.wide{grid-column:span 2}.small{font-size:12px;color:var(--muted)}.foot{margin-top:28px;color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
+@media(max-width:800px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.wide{grid-column:span 2}.barrow{grid-template-columns:110px 1fr 48px}}
+</style>
+</head>
+<body>
+<h1>cu-core 3.3 visual review</h1>
+<div class="sub">Candidate commit <b>afee12d</b> plus report commit <b>2499267</b>. The charts separate measured regression evidence from development-selected benchmark history.</div>
+
+<div class="grid">
+  <div class="card"><div class="metric ok">12 / 12</div><div class="label">fresh CI jobs passed</div></div>
+  <div class="card"><div class="metric ok">11</div><div class="label">files changed in implementation commit</div></div>
+  <div class="card"><div class="metric info">20</div><div class="label">maximum browser steps per batch</div></div>
+  <div class="card"><div class="metric warn">8 MiB</div><div class="label">MCP request and response bound</div></div>
+</div>
+
+<h2>Fresh verification</h2>
+<div class="chart">
+  <div class="barrow"><span>Linux</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b class="ok">pass</b></div>
+  <div class="barrow"><span>macOS</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b class="ok">pass</b></div>
+  <div class="barrow"><span>Windows</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b class="ok">pass</b></div>
+  <div class="barrow"><span>Windows fuzz</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b class="ok">all pass</b></div>
+  <div class="legend"><span><i class="swatch" style="background:var(--green)"></i>GitHub run 52233498930</span><span>Local build, reconnect, browser transport, and smoke tests also passed</span></div>
+</div>
+
+<h2>Historical task timing and completion</h2>
+<div class="grid">
+  <div class="chart wide"><h3>22 fixed tasks, four rounds</h3>
+    <div class="barrow"><span>3.1 time</span><div class="barbg"><div class="bar amber" style="width:67%"></div></div><b>6.2 s</b></div>
+    <div class="barrow"><span>3.2 time</span><div class="barbg"><div class="bar amber" style="width:100%"></div></div><b>9.3 s</b></div>
+    <div class="barrow"><span>current time</span><div class="barbg"><div class="bar green" style="width:69%"></div></div><b>6.4 s</b></div>
+    <div class="small">Current completion was 88/88. These were development-associated tasks, so they measure regression improvement rather than neutral generalization.</div>
+  </div>
+  <div class="chart wide"><h3>318 seeded page turns</h3>
+    <div class="barrow"><span>3.2 right</span><div class="barbg"><div class="bar amber" style="width:99%"></div></div><b>314</b></div>
+    <div class="barrow"><span>current right</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b>316</b></div>
+    <div class="barrow"><span>3.2 wrong</span><div class="barbg"><div class="bar red" style="width:100%"></div></div><b>4</b></div>
+    <div class="barrow"><span>current wrong</span><div class="barbg"><div class="bar amber" style="width:50%"></div></div><b>2</b></div>
+    <div class="small">Seeds were chosen while fixing the implementation. The values are useful regression evidence and weak as holdout evidence.</div>
+  </div>
+</div>
+
+<h2>Seeded cross-platform pass rates</h2>
+<div class="chart">
+  <div class="barrow"><span>Windows WPF 3.1</span><div class="barbg"><div class="bar amber" style="width:37.5%"></div></div><b>37.5%</b></div>
+  <div class="barrow"><span>Windows WPF current</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b>100%</b></div>
+  <div class="barrow"><span>Windows Forms 3.1</span><div class="barbg"><div class="bar amber" style="width:30.6%"></div></div><b>30.6%</b></div>
+  <div class="barrow"><span>Windows Forms current</span><div class="barbg"><div class="bar green" style="width:99.3%"></div></div><b>99.3%</b></div>
+  <div class="barrow"><span>Linux 3.1</span><div class="barbg"><div class="bar amber" style="width:33.1%"></div></div><b>33.1%</b></div>
+  <div class="barrow"><span>Linux current</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b>100%</b></div>
+  <div class="barrow"><span>macOS 3.1</span><div class="barbg"><div class="bar amber" style="width:36.1%"></div></div><b>36.1%</b></div>
+  <div class="barrow"><span>macOS current</span><div class="barbg"><div class="bar green" style="width:100%"></div></div><b>100%</b></div>
+  <div class="small">These rows come from the existing seeded table in BENCHMARKS.md. They should not be interpreted as unbiased platform accuracy.</div>
+</div>
+
+<h2>Cua parity matrix</h2>
+<table class="table">
+<tr><th>Capability</th><th>cu-core now</th><th>Risk or gap</th></tr>
+<tr><td>Native app background control</td><td><span class="pill ok">implemented</span></td><td>Existing core surface, with Windows focus repair</td></tr>
+<tr><td>Batch computer actions</td><td><span class="pill ok">implemented</span></td><td>Existing `act` path remains the fast semantic route</td></tr>
+<tr><td>Browser batch actions</td><td><span class="pill ok">implemented</span></td><td>macOS local Chromium DevTools endpoint only</td></tr>
+<tr><td>Compact browser state</td><td><span class="pill ok">implemented</span></td><td>Read-back is explicit, action verification needs `expect`</td></tr>
+<tr><td>Text-only MCP replies</td><td><span class="pill ok">implemented</span></td><td>Opt-in only, not comparable with screenshot-enabled latency</td></tr>
+<tr><td>Isolated browser profiles</td><td><span class="pill bad">missing</span></td><td>Explicitly refused instead of silently falling back</td></tr>
+<tr><td>Persistent browser sessions and grants</td><td><span class="pill bad">missing</span></td><td>Requires lifecycle and permission design</td></tr>
+<tr><td>Stable generation-bound browser tokens</td><td><span class="pill bad">missing</span></td><td>Current target IDs are one-shot DevTools IDs</td></tr>
+<tr><td>Native Wayland backend</td><td><span class="pill bad">missing</span></td><td>Linux support remains X11 and XWayland oriented</td></tr>
+<tr><td>Full structured effect metadata</td><td><span class="pill warn">partial</span></td><td>Read-back and structured content exist in parts of the surface</td></tr>
+</table>
+
+<h2>What was hardened</h2>
+<div class="grid">
+  <div class="card"><h3>Transport</h3><span class="pill ok">timeouts</span><span class="pill ok">cancellation</span><span class="pill ok">reconnect</span><span class="pill ok">size bounds</span><span class="pill ok">loopback validation</span></div>
+  <div class="card"><h3>Browser</h3><span class="pill ok">single connection batches</span><span class="pill ok">CDP error propagation</span><span class="pill ok">compact read-back</span><span class="pill warn">no isolated lifecycle</span></div>
+  <div class="card"><h3>Benchmark integrity</h3><span class="pill ok">refusal-only runs fail</span><span class="pill ok">cancelled tests fail</span><span class="pill warn">holdout comparison still needed</span></div>
+  <div class="card"><h3>Claims</h3><span class="pill ok">docs corrected</span><span class="pill warn">no neutral Cua speed claim</span><span class="pill warn">no universal reliability claim</span></div>
+</div>
+
+<h2>Cheating and measurement review</h2>
+<table class="table">
+<tr><th>Question</th><th>Finding</th></tr>
+<tr><td>Did the code fake success?</td><td>Several false-green paths were found and fixed. Refusal-only fuzz runs and cancelled test suites now fail.</td></tr>
+<tr><td>Was the Cua comparison neutral?</td><td>No. Historical tasks and seeds were selected during development. A neutral holdout matrix has not been run.</td></tr>
+<tr><td>Are timing claims pure driver speed?</td><td>No. Model reasoning, fixed waits, app startup, and protocol differences can dominate wall time.</td></tr>
+<tr><td>Does text-only prove a speed win?</td><td>No. It changes the response contract by removing images and must be measured separately.</td></tr>
+<tr><td>Was the Windows failure real?</td><td>Yes. The prior WinForms failure silently typed into the wrong field. The refocus fix passed the fresh Windows matrix.</td></tr>
+</table>
+
+<div class="foot">Source notes live in BENCHMARKS.md and IMPLEMENTATION_REPORT.md. This dashboard is a visual summary, not a new independent benchmark.</div>
+</body>
+</html>
