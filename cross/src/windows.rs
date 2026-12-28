@@ -1045,14 +1045,18 @@ impl Windows {
         let Some(x) = &el.e else { return true };
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let lost = Cell::new(false);
-        self.wait(*top, 600, &|| {
+        let seen = || {
             if has(x) { return true; }
             // In this order: the page tells of both at once.
             let gone = unsafe { x.CurrentControlType() }.is_err();
             let still = has(aside);
             lost.set(gone && still);
             gone || !still && unsafe { aside.CurrentControlType() }.is_ok()
-        });
+        };
+        // A page that hangs has not taken note of the press yet, and may first put another in its place. A radio button shows if it has.
+        if !self.wait(*top, 600, &seen) && x_kind(el) == UIA_RadioButtonControlTypeId && mark(el) == Some(false) {
+            self.wait(*top, 1500, &|| seen() || mark(el) == Some(true));
+        }
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} pressed: caret on it {}, it is there {}, caret still aside {}, lost {}", tick(), has(x), unsafe { x.CurrentControlType() }.is_ok(), has(aside), lost.get()); }
         !lost.get()
     }

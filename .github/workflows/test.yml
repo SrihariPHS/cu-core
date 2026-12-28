@@ -47,6 +47,8 @@ jobs:
       - run: gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
       - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/win.py win_app.exe
         if: always()
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winagents.py win_app.exe
+        if: always()
       - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe wpf
         if: always()
       - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winapps.py win_app.exe web
