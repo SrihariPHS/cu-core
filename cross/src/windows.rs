@@ -133,7 +133,13 @@ fn app_pid(h: HWND) -> u32 {
 }
 
 #[derive(Clone)]
-struct Top { h: HWND, pid: u32, title: String, popup: bool }
+struct Top { h: HWND, pid: u32, host: u32, title: String, popup: bool }
+
+/// One program hosts the frames of every Store app, so while an app is still known by that host, its title has to agree too:
+/// or Settings, just opened, would be taken for the Calculator that was there already.
+fn belongs_to(t: &Top, app: &AppInfo) -> bool {
+    if app.id.eq_ignore_ascii_case("ApplicationFrameHost") { t.host == app.pid && t.title == app.name } else { t.pid == app.pid }
+}
 
 /// Everything a person would see as a window or an open menu, topmost first.
 fn tops() -> Vec<Top> {
@@ -151,7 +157,10 @@ fn tops() -> Vec<Top> {
         let _ = GetWindowRect(h, &mut r);
         if r.right - r.left < 4 || r.bottom - r.top < 4 { return None; }
         if t.is_empty() && !popup && x & WS_EX_TOOLWINDOW.0 != 0 { return None; }
-        Some(Top { h, pid: app_pid(h), title: t, popup })
+        // `pid` is the process that draws a Store app's CoreWindow. The top-level
+        // frame itself stays owned by ApplicationFrameHost while that process can
+        // be replaced during startup, so retain the frame owner as a stable key.
+        Some(Top { h, pid: app_pid(h), host: thread(h).1, title: t, popup })
     }).collect()
 }
 
@@ -321,7 +330,7 @@ impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0);
 #[derive(Default)]
 struct Watch { until: Option<Instant>, pid: u32, name: String,
     /// The window of the user that is to stay in front. 0: an agent was asked to work there, and `front` is its window.
-    user: isize, front: isize, known: HashSet<isize>, quit: bool }
+    user: isize, focus: isize, front: isize, known: HashSet<isize>, quit: bool }
 impl Watch { fn armed(&self) -> bool { self.until.is_some_and(|t| t > Instant::now()) } }
 
 /// While this holds, no program can put itself in front. Windows lifts it by itself when the user clicks another window or presses
@@ -363,16 +372,44 @@ impl Guard {
                     if s.quit { return; }
                     if [VK_LBUTTON, VK_RBUTTON, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0) { acted = Instant::now(); }
                     let now = unsafe { GetForegroundWindow() };
-                    if now.0 as isize != s.user && !now.is_invalid() {
-                        let pid = app_pid(now);
-                        let agents = (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && { let n = stem(&program(pid)).to_lowercase(); !n.is_empty() && (n.contains(&s.name) || s.name.contains(&n)) });
+                    if now.0 as isize != s.user {
+                        let pid = (!now.is_invalid()).then(|| app_pid(now)).unwrap_or(0);
+                        let agents = now.is_invalid() || (s.pid != 0 && pid == s.pid) || (!s.name.is_empty() && !s.known.contains(&(now.0 as isize)) && {
+                            // Store apps often expose ApplicationFrameHost as
+                            // the window process, so its executable name does
+                            // not identify the app. The new frame's title does.
+                            let n = stem(&program(pid)).to_lowercase();
+                            let t = title(now).to_lowercase();
+                            (!n.is_empty() && (n.contains(&s.name) || s.name.contains(&n))) || (!t.is_empty() && (t.contains(&s.name) || s.name.contains(&t)))
+                        });
                         let user = HWND(s.user as *mut _);
                         if trace && told != now.0 as isize { told = now.0 as isize; eprintln!("{} front went to {} \"{}\" ({})", tick(), class(now), said(now), if agents { "an agent's app" } else { "not an agent's" }); }
-                        if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(400) && unsafe { IsWindowVisible(user).as_bool() } {
+                        if agents && s.user != 0 && acted.elapsed() > Duration::from_millis(15) && unsafe { IsWindowVisible(user).as_bool() } {
                             // Unless another agent was asked to work in front just now: it gives the front back itself.
-                            if Turn::take("front", 0).is_some() { unlock_front(); let ok = to_front(user); if trace { eprintln!("{} the guard gives the front back{}", tick(), if ok { "" } else { ", which did not work" }); } lock_front(); unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
-                        } else if !(agents && s.user == 0) { s.user = now.0 as isize; }
-                    } else { told = 0; }
+                            if Turn::take("front", 0).is_some() {
+                                unlock_front();
+                                let ok = restore_user(user, HWND(s.focus as *mut _));
+                                if trace { eprintln!("{} the guard gives the front and focus back{}", tick(), if ok { "" } else { ", which did not work" }); }
+                                lock_front();
+                                if !now.is_invalid() { unsafe { let _ = SetWindowPos(now, Some(user), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS); } }
+                            }
+                        } else if !(agents && s.user == 0) { s.user = now.0 as isize; s.focus = (!now.is_invalid()).then(|| gui(now).hwndFocus.0 as isize).unwrap_or(0); }
+                    } else {
+                        told = 0;
+                        // An app can leave the user's foreground window in
+                        // place while moving its keyboard to a shell or frame
+                        // window. Preserve an intentional user click, and
+                        // otherwise restore the control captured at arm time.
+                        let user = HWND(s.user as *mut _);
+                        let wanted = HWND(s.focus as *mut _);
+                        let actual = gui(user).hwndFocus;
+                        if s.user != 0 && actual != wanted {
+                            if acted.elapsed() < Duration::from_millis(300) {
+                                if !actual.is_invalid() { s.focus = actual.0 as isize; }
+                            }
+                            else if restore_focus(user, wanted) && trace { eprintln!("{} the guard restores the user's keyboard focus", tick()); }
+                        }
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(3));
             }
@@ -383,7 +420,13 @@ impl Guard {
         let mut s = self.0 .0.lock().unwrap();
         let armed = s.armed();
         // Nobody has it for a moment while it goes from one to another: then it is still the one from before.
-        if !armed { let now = unsafe { GetForegroundWindow() }; if !now.is_invalid() { s.user = now.0 as isize; } if s.user == s.front { s.user = 0; } s.known = each_window(None).iter().map(|h| h.0 as isize).collect(); s.name.clear(); }
+        if !armed {
+            let now = unsafe { GetForegroundWindow() };
+            if !now.is_invalid() { s.user = now.0 as isize; s.focus = gui(now).hwndFocus.0 as isize; }
+            if s.user == s.front { s.user = 0; s.focus = 0; }
+            s.known = each_window(None).iter().map(|h| h.0 as isize).collect();
+            s.name.clear();
+        }
         if pid != 0 || !armed { s.pid = pid; }
         if !name.is_empty() { s.name = name.to_lowercase(); }
         s.until = Some(Instant::now() + time);
@@ -479,6 +522,35 @@ fn to_front(h: HWND) -> bool {
         // Giving the front back can be refused where taking it was not. A tap of Alt is the way Windows accepts from anyone.
         if !done { strike(VK_MENU.0, false, true); let _ = SetForegroundWindow(h); strike(VK_MENU.0, false, false); done = there(); }
         done
+    }
+}
+
+/// Restore the exact foreground window and control captured before a
+/// background launch. SetForegroundWindow alone leaves many apps with their
+/// keyboard on the frame or nowhere at all, so restore the child focus through
+/// a temporary input-thread attachment as well.
+fn restore_user(user: HWND, focus: HWND) -> bool {
+    unsafe {
+        if user.is_invalid() || !IsWindow(Some(user)).as_bool() { return false; }
+        if !join_front(user) && !to_front(user) { return false; }
+        if !focus.is_invalid() && IsWindow(Some(focus)).as_bool() && (focus == user || IsChild(user, focus).as_bool()) {
+            let (me, there) = (GetCurrentThreadId(), thread(focus).0);
+            let joined = me != there && AttachThreadInput(me, there, true).as_bool();
+            let _ = SetFocus(Some(focus));
+            if joined { let _ = AttachThreadInput(me, there, false); }
+        }
+        GetForegroundWindow() == user
+    }
+}
+
+fn restore_focus(user: HWND, focus: HWND) -> bool {
+    unsafe {
+        if user.is_invalid() || focus.is_invalid() || !IsWindow(Some(user)).as_bool() || !IsWindow(Some(focus)).as_bool() || !(focus == user || IsChild(user, focus).as_bool()) { return false; }
+        let (me, there) = (GetCurrentThreadId(), thread(focus).0);
+        let joined = me != there && AttachThreadInput(me, there, true).as_bool();
+        let _ = SetFocus(Some(focus));
+        if joined { let _ = AttachThreadInput(me, there, false); }
+        gui(user).hwndFocus == focus
     }
 }
 
@@ -1491,7 +1563,11 @@ impl Platform for Windows {
 
     fn windows(&mut self, app: &AppInfo) -> Res<Vec<Window<El>>> {
         let front = unsafe { GetForegroundWindow() };
-        let mine: Vec<Top> = tops().into_iter().filter(|t| t.pid == app.pid).collect();
+        // A Store app starts in an ApplicationFrameHost window. Windows then
+        // replaces its CoreWindow and the drawing process gets a new PID while
+        // the frame owner remains the same. Match that owner and
+        // the title, so a startup handle can be followed.
+        let mine: Vec<Top> = tops().into_iter().filter(|t| belongs_to(t, app)).collect();
         let mut out = vec![];
         for t in &mine {
             let g = gui(t.h);
@@ -2315,5 +2391,21 @@ fn start_menu() -> Vec<(String, String)> {
             out.push((text(&i, SIGDN_NORMALDISPLAY), text(&i, SIGDN_PARENTRELATIVEPARSING)));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_store_window_keeps_its_host_identity() {
+        let app = AppInfo { name: "Settings".into(), id: "ApplicationFrameHost".into(), pid: 41, front: false };
+        let startup = Top { h: HWND::default(), pid: 41, host: 41, title: "Settings".into(), popup: false };
+        let replacement = Top { h: HWND::default(), pid: 99, host: 41, title: "Settings".into(), popup: false };
+        let unrelated = Top { h: HWND::default(), pid: 98, host: 41, title: "Calculator".into(), popup: false };
+        assert!(belongs_to(&startup, &app));
+        assert!(belongs_to(&replacement, &app));
+        assert!(!belongs_to(&unrelated, &app));
     }
 }
