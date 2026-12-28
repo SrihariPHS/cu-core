@@ -153,7 +153,7 @@ static void track(const char *line, size_t n, int sent) {
 
 // The daemon restarted (update, crash): answer what it still owed with an error, so the client is never left
 // waiting, and carry on with the new daemon. Steps may already have run, so nothing is sent twice.
-static int reconnect(int old) {
+static int reconnect(int old, int text_only) {
     static const char head[] = "{\"jsonrpc\":\"2.0\",\"id\":", tail[] = ",\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"cu-core restarted during this call, and some of its steps may have been done: check state before repeating it\"}]}}\n";
     close(old);
     for (size_t i = 0; i < open_count; i++) {
@@ -161,14 +161,25 @@ static int reconnect(int old) {
         free(open_ids[i]);
     }
     open_count = 0;
-    return connect_daemon();
+    int fd = connect_daemon();
+    if (fd >= 0 && text_only) {
+        static const char preface[] = "{\"jsonrpc\":\"2.0\",\"method\":\"cu/options\",\"params\":{\"text_only\":true}}\n";
+        if (write_all(fd, preface, sizeof preface - 1) < 0) { close(fd); return -1; }
+    }
+    return fd;
 }
 
 struct lines { char *data; size_t len, cap; };
 
+enum { MAX_MCP_LINE_BUFFER = 8 * 1024 * 1024 };
+
 // Append what was read and pass on whole lines, noting which requests are open. Returns where to send from now on:
 // a daemon that went away is replaced, and what it had not been sent yet goes to the new one. -1 if there is nobody.
-static int forward(struct lines *l, const char *buf, size_t n, int to, int sent) {
+static int forward(struct lines *l, const char *buf, size_t n, int to, int sent, int text_only) {
+    if (n > MAX_MCP_LINE_BUFFER || l->len > MAX_MCP_LINE_BUFFER - n) {
+        fprintf(stderr, "cu: MCP request or response exceeds 8 MiB\n");
+        return -1;
+    }
     if (l->len + n > l->cap) { l->cap = (l->len + n) * 2; l->data = need(realloc(l->data, l->cap)); }
     memcpy(l->data + l->len, buf, n);
     l->len += n;
@@ -176,18 +187,22 @@ static int forward(struct lines *l, const char *buf, size_t n, int to, int sent)
     for (size_t i = l->len - n; i < l->len; i++) {
         if (l->data[i] != '\n') continue;
         track(l->data + start, i - start, sent);
-        if (write_all(to, l->data + start, i + 1 - start) < 0 && (!sent || (to = reconnect(to)) < 0)) return -1;
+        if (write_all(to, l->data + start, i + 1 - start) < 0 && (!sent || (to = reconnect(to, text_only)) < 0)) return -1;
         start = i + 1;
     }
     memmove(l->data, l->data + start, l->len -= start);
     return to;
 }
 
-static int pipe_mcp(int sock) {
+static int pipe_mcp(int sock, int text_only) {
     struct lines in = {0}, out = {0};
     char *buf = need(malloc(1 << 16));
     int said_all = 0;
     signal(SIGPIPE, SIG_IGN);
+    if (text_only) {
+        static const char preface[] = "{\"jsonrpc\":\"2.0\",\"method\":\"cu/options\",\"params\":{\"text_only\":true}}\n";
+        if (write_all(sock, preface, sizeof preface - 1) < 0) { close(sock); return 1; }
+    }
     for (;;) {
         // A client that has said all it wants to say still gets its answers, as long as it is there to read them.
         if (said_all) {
@@ -198,24 +213,34 @@ static int pipe_mcp(int sock) {
         if (poll(fds, 2, said_all ? 500 : -1) < 0) return 1;
         if (fds[1].revents) {
             ssize_t n = read(sock, buf, 1 << 16);
-            if (n <= 0) { out.len = 0; if ((sock = reconnect(sock)) < 0) return 1; continue; }
-            if (forward(&out, buf, (size_t)n, 1, 0) < 0) return 0;
+            if (n <= 0) { out.len = 0; if ((sock = reconnect(sock, text_only)) < 0) return 1; continue; }
+            if (forward(&out, buf, (size_t)n, 1, 0, text_only) < 0) return 0;
         }
         if (fds[0].revents) {
             ssize_t n = read(0, buf, 1 << 16);
             if (n <= 0) { said_all = 1; if (in.len == 0) continue; buf[0] = '\n'; n = 1; }  // the last line may lack its end
-            if ((sock = forward(&in, buf, (size_t)n, sock, 1)) < 0) return 1;
+            if ((sock = forward(&in, buf, (size_t)n, sock, 1, text_only)) < 0) return 1;
         }
     }
 }
 
 int main(int argc, char **argv) {
+    int text_only = 0;
+    if (argc > 1 && strcmp(argv[1], "--text-only") == 0) {
+        text_only = 1;
+        for (int i = 1; i + 1 < argc; i++) argv[i] = argv[i + 1];
+        argc--;
+    }
+    if (argc > 2 && strcmp(argv[argc - 1], "--text-only") == 0 && strcmp(argv[1], "mcp") == 0) {
+        text_only = 1;
+        argc--;
+    }
     int asked = argc > 1 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "help") == 0);
     if (argc < 2 || asked) {
         fprintf(asked ? stdout : stderr,
-                "usage: cu mcp | cu doctor | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
+                "usage: cu [--text-only] mcp | cu doctor | cu apps | cu open <app> [file or url] | cu state <app> [find] | cu read <app> <id>\n"
                 "       cu menu <app> [path] | cu act <app> '<json steps>' | cu shot [app] | cu record [app] [seconds] [output.mov] | cu quit <app>\n"
-                "       cu browser_prepare [port] | cu get_browser_state [port] | cu browser_cdp <method> [target_id]\n"
+                "       cu browser [steps-json] | cu browser_prepare [port] | cu get_browser_state [port] | cu browser_cdp <method> [target_id]\n"
                 "       cu test <flow.json>   run UI tests in the background, exit 1 if any fails\n"
                 "\n"
                 "       cu state Calculator\n"
@@ -224,7 +249,8 @@ int main(int argc, char **argv) {
     }
     int sock = connect_daemon();
     if (sock < 0) return 1;
-    if (strcmp(argv[1], "mcp") == 0) return pipe_mcp(sock);
+    if (strcmp(argv[1], "mcp") == 0) return pipe_mcp(sock, text_only);
+    if (text_only) { fprintf(stderr, "cu: --text-only is only valid with mcp\n"); close(sock); return 2; }
 
     // The daemon has its own working directory: give it full paths.
     int file = strcmp(argv[1], "test") == 0 ? 2 : (strcmp(argv[1], "open") == 0 ? 3 : 0);

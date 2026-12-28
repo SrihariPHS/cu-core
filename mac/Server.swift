@@ -40,6 +40,8 @@ let tools: [[String: Any]] = [
      "inputSchema": ["type": "object", "properties": ["app": ["type": "string"]]]],
     ["name": "record", "description": "Record a short QuickTime video of the whole screen or one app window in the background. Returns a local .mov path. Requires Screen Recording permission.",
         "inputSchema": ["type": "object", "properties": ["app": ["type": "string"], "duration": ["type": "number", "minimum": 0.2, "maximum": 600], "output": ["type": "string"]]]],
+    ["name": "browser", "description": "Run up to 20 browser steps over one checked local DevTools connection, then read back compact page state. Supports navigate, click, type, scroll, eval, and cdp. Existing remote debugging must be enabled. profile:\"isolated\" is refused unless a dedicated profile is configured.",
+        "inputSchema": ["type": "object", "properties": ["port": ["type": "integer", "minimum": 1, "maximum": 65535], "target_id": ["type": "string"], "profile": ["type": "string"], "query": ["type": "string"], "expect": ["type": "string"], "steps": ["type": "array", "maxItems": 20, "items": ["type": "object"]]]]],
     ["name": "browser_prepare", "description": "Discover Chromium DevTools tabs on a dedicated remote-debugging port. This never changes the browser and fails clearly when remote debugging is not enabled.",
         "inputSchema": ["type": "object", "properties": ["port": ["type": "integer", "minimum": 1, "maximum": 65535]]]],
     ["name": "get_browser_state", "description": "Read the browser tabs exposed by Chromium DevTools on a remote-debugging port.",
@@ -50,7 +52,7 @@ let tools: [[String: Any]] = [
      "inputSchema": ["type": "object", "required": ["app"], "properties": ["app": ["type": "string"], "file": ["type": "string", "description": "full path or url to open in the app"]]]],
 ]
 
-func mcp(_ msg: [String: Any]) -> String? {
+func mcp(_ msg: [String: Any], textOnly: Bool = false) -> String? {
     let id = msg["id"]
     let method = msg["method"] as? String ?? ""
     guard id != nil else { return nil }  // notification
@@ -71,7 +73,7 @@ func mcp(_ msg: [String: Any]) -> String? {
         defer { session.host = nil }
         let (ok, reply) = perform(params["name"] as? String ?? "", params["arguments"] as? [String: Any] ?? [:])
         var content: [[String: Any]] = [["type": "text", "text": reply.text]]
-        if let p = reply.picture { content.append(["type": "image", "data": p.jpeg.base64EncodedString(), "mimeType": "image/jpeg"]) }
+        if !textOnly, let p = reply.picture { content.append(["type": "image", "data": p.jpeg.base64EncodedString(), "mimeType": "image/jpeg"]) }
         var answer: [String: Any] = ["content": content, "isError": !ok]
         if let data = session.host?.reply(), !data.isEmpty { answer["structuredContent"] = data }
         result = answer
@@ -125,6 +127,8 @@ func legacy(_ line: String) -> String {
     case "browser_cdp":
         if rest.count > 0 { args["method"] = rest[0] }
         if rest.count > 1 { args["target_id"] = rest[1] }
+    case "browser":
+        if rest.count > 0, let data = rest[0].data(using: .utf8), let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] { args["steps"] = steps }
     case "window.set":
         args["app"] = rest.first ?? ""
         let nums = rest.dropFirst().flatMap { $0.split(whereSeparator: { $0 == "," || $0 == " " }) }.compactMap { Double($0) }
@@ -145,6 +149,7 @@ func serve(_ client: Int32, _ number: Int) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
     let session = Session(id: number, name: "agent \(number)")
     let shell = "shell \(number)"  // a `cu` command: they share a session, but each can be interrupted by itself
+    var textOnly = false
     let writeLock = NSLock()
     func send(_ reply: String) {
         writeLock.lock(); defer { writeLock.unlock() }
@@ -167,20 +172,33 @@ func serve(_ client: Int32, _ number: Int) {
         }
         let params = msg["params"] as? [String: Any]
         if msg["method"] as? String == "notifications/cancelled" { return session.cancel("\(params?["requestId"] ?? "")") }
+        // A client can opt out of image content without changing the shared MCP
+        // tool schema. This is a notification so older daemons ignore it safely.
+        if msg["method"] as? String == "cu/options" {
+            if (params?["text_only"] as? Bool) == true { textOnly = true }
+            return
+        }
         if msg["method"] as? String == "initialize", let name = (params?["clientInfo"] as? [String: Any])?["name"] as? String { session.name = "\(name) #\(number)" }
+        let mode = textOnly
         session.queue.async {
             session.use {
                 session.begin("\(msg["id"] ?? "")")
                 defer { session.end() }
-                if let reply = autoreleasepool(invoking: { mcp(msg) }) { send(reply) }
+                if let reply = autoreleasepool(invoking: { mcp(msg, textOnly: mode) }) { send(reply) }
             }
         }
     }
+    let maximumRequestBytes = 8 * 1024 * 1024
     var buffer = [UInt8](), chunk = [UInt8](repeating: 0, count: 65536), scanned = 0
     while true {
         let n = read(client, &chunk, chunk.count)
         if n <= 0 { break }
         buffer.append(contentsOf: chunk[0..<n])
+        if buffer.count > maximumRequestBytes {
+            send(json(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32600, "message": "request exceeds 8 MiB"]]))
+            buffer.removeAll(keepingCapacity: true); scanned = 0
+            continue
+        }
         while let nl = buffer[scanned...].firstIndex(of: 0x0A) {
             let line = String(decoding: buffer[..<nl], as: UTF8.self)
             buffer.removeSubrange(...nl); scanned = 0

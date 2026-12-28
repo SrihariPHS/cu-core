@@ -157,6 +157,12 @@ for seed in range(o.seed, o.seed + o.pages):
 table = collections.Counter((b[0], b[2], b[3], b[1]) for b in bad)
 print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {time.time() - start:.0f} s"); [print(f"{n:4} ", *k) for k, n in table.most_common(40)]
 print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lambda m: -m[0])[:8]]
+if done["steps"] and done["right"] == 0 and not done["no page"]:
+    # A run that only refused actions can otherwise look green without testing
+    # a completed act. Keep the fuzz result honest when a platform regresses
+    # into rejecting every useful operation.
+    print("WRONG no act completed successfully; refusal-only runs are not coverage")
+    done["WRONG"] += 1
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
 if typist: print(f'the user typed {typist.total} letters meanwhile'); typist.stop()

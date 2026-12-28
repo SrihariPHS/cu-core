@@ -466,7 +466,7 @@ func record(_ args: [String: Any]) throws -> Reply {
 /// Every tool and CLI op lands here. Returns an answer or throws.
 func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
     // Before an app is started or touched. A picture needs another permission.
-    guard AXIsProcessTrusted() || ["screenshot", "shot", "screen.shot", "record", "screen.record", "browser_prepare", "get_browser_state", "browser_cdp"].contains(tool) else {
+    guard AXIsProcessTrusted() || ["screenshot", "shot", "screen.shot", "record", "screen.record", "browser", "browser_prepare", "get_browser_state", "browser_cdp"].contains(tool) else {
         throw CUError("cu-core has no Accessibility permission, so nothing was done: System Settings > Privacy & Security > Accessibility > enable CuCore")
     }
     switch tool {
@@ -474,6 +474,7 @@ func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
     case "act": return try act(args)
     case "screenshot", "shot", "screen.shot": return try screenshot(args)
     case "record", "screen.record": return try record(args)
+    case "browser": return try browserBatch(args)
     case "browser_prepare": return try browserPrepare(args)
     case "get_browser_state": return try browserState(args)
     case "browser_cdp": return try browserCDP(args)

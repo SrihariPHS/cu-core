@@ -1,7 +1,7 @@
 # cu-core
 
 Fast computer use for AI agents, in the background. The user keeps their mouse, keyboard and screen, and several agents
-can work at the same time. One MCP server, five tools, no vision model needed. macOS, Linux and Windows.
+can work at the same time. One MCP server with native app, browser, readiness, screenshot, recording, and test tools. macOS, Linux and Windows.
 
 ```
 state Calculator
@@ -86,6 +86,7 @@ Other MCP clients: run `cu mcp` as a stdio server. `cu doctor` says what works h
 | `act(app, steps, foreground?, screenshot?)` | run steps, return what changed |
 | `screenshot(app?)` | picture of a window, covered or not; its pixels can be used as targets |
 | `record(app?, duration?, output?)` | bounded `.mov` capture of the screen or one app window on macOS |
+| `browser(steps, target_id?, port?, query?, expect?)` | run up to 20 navigation, click, type, scroll, JavaScript, or CDP steps over one checked local Chromium connection, then read back compact state |
 | `browser_prepare`, `get_browser_state`, `browser_cdp` | optional Chromium DevTools access on a dedicated remote-debugging port |
 
 Steps take an id, a label, or `[x,y]` in the last screenshot:
@@ -99,7 +100,9 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 For browser automation that needs page scripts, tabs, or background HTML drag-and-drop, launch Chromium or another
 Chromium-based browser with a dedicated profile and `--remote-debugging-port=9222`. Call `browser_prepare` and then
 `get_browser_state` to obtain a `target_id`. `browser_cdp` sends one bounded DevTools command, such as
-`Runtime.evaluate`, to that tab. Existing browser profiles are never modified or attached automatically.
+`Runtime.evaluate`, to that tab. `browser` batches up to 20 commands over one connection and reads the page back afterward.
+Existing browser profiles are never modified or attached automatically. `profile:"isolated"` is rejected on macOS until a
+dedicated profile lifecycle is implemented.
 
 ## Background, foreground, many agents
 

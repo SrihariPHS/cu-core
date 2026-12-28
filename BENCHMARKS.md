@@ -1,5 +1,22 @@
 # Benchmarks
 
+## Current verification and limits
+
+The current candidate has local protocol coverage for MCP reconnects, text-only negotiation, bounded browser target discovery,
+loopback WebSocket validation, oversized responses, and timeout handling. The checked-in suites pass on this Mac with `make all`,
+`python3 tests/client.py`, `python3 tests/browser_transport.py`, and Python compilation of the test suites.
+
+These checks are regression tests. They are not a neutral Cua Driver comparison. The historical tables below were created during
+development, use small samples, and include development-selected seeds. Model wall time mixes driver latency with model reasoning.
+The old benchmark harness also contains protocol-only task passes and fixed waits, so those numbers should not be read as a broad
+reliability or speed guarantee.
+
+The latest Windows redraw/focus failure was a real silent mis-target in WinForms. A target re-resolution and focus repair is now in
+the source at commit `63706b1`, but a fresh Windows fuzz run after that change is still required before reporting zero wrong actions.
+Linux and Windows cannot be compiled on this Mac without the cross toolchain. The macOS browser batch is intentionally limited to
+an existing local Chromium DevTools endpoint. It does not yet provide Cua's isolated browser profiles, persistent browser sessions,
+runtime grants, stable generation tokens, native Wayland backend, or full structured effect contract.
+
 ## The Mac side after 3.2: faster, and fewer false "did" (2026-12-26)
 
 A MacBook Air (M5, macOS 27.2.1), Chrome behind other windows, every outcome checked by what the app or page itself logged or saved.
