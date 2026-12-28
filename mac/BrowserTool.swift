@@ -388,7 +388,9 @@ func browserBatch(_ args: [String: Any]) throws -> Reply {
         if let expected { try browserExpect(connection, expected) }
         state = try browserSnapshot(connection, query: args["query"] as? String)
     } catch { throw CUError("all \(steps.count) steps ran, then: \(error)\(dismissed())") }
-    var response: [String: Any] = ["target_id": target.id, "steps": results, "state": state, "verified": expected == nil ? NSNull() : true]
+    var response: [String: Any] = ["target_id": target.id, "steps": results, "state": state, "verified": expected == nil ? NSNull() : true,
+        "read_back": true, "via": "single-local-cdp-connection",
+        "verification_note": expected == nil ? "state was read after the batch; pass expect to request an independent text check" : "expected text was found in the page"]
     if !connection.dialogs.isEmpty { response["dialogs_dismissed"] = connection.dialogs }
     var data = try JSONSerialization.data(withJSONObject: response)
     if data.count > browserResultLimit {
