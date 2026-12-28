@@ -296,6 +296,19 @@ impl Turn {
         }
     }
 }
+/// How many agents may read a whole window at the same moment. Reads slow each other down by more than they save: five at once took
+/// 12 s where one took 0.5 s, until Windows gave up on them and the window seemed to have nothing in it.
+const READERS: usize = 2;
+/// A place among the readers. After a while without one it is read all the same: one that hangs must not stop the others.
+fn reader() -> Option<Turn> {
+    let n = std::env::var("CU_READERS").ok().and_then(|n| n.parse().ok()).unwrap_or(READERS);
+    if n == 0 { return None; }
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end && !crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+        for i in 0..n { if let Some(t) = Turn::take(&format!("read-{i}"), 0) { return Some(t); } }
+    }
+    None
+}
 impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0); let _ = CloseHandle(self.0); } } }
 
 // ---- keeping the user's window in front
@@ -1481,6 +1494,7 @@ impl Platform for Windows {
         let Ok(top) = (unsafe { self.uia.ElementFromHandle(h) }) else { let mut t = bare(false); t.root.children = plain_controls(h, gui(h).hwndFocus); return Ok(t) };
         let pid = app_pid(h);
         let read = |x: &Self| -> Option<(Node<El>, bool)> {
+            let _place = reader();
             let request = if options.search.is_some() { &x.all } else { &x.view };
             let s = match request.as_ref().and_then(|r| unsafe { top.BuildUpdatedCache(r) }.ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
             let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false, names: HashMap::new() };

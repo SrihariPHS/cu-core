@@ -4,11 +4,14 @@ permissions: { contents: read }
 jobs:
   five:
     runs-on: windows-latest
+    strategy: { fail-fast: false, matrix: { readers: [0, 1, 2] } }
     defaults: { run: { working-directory: cross, shell: bash } }
-    env: { CARGO_PROFILE_RELEASE_DEBUG: "1", CARGO_PROFILE_RELEASE_STRIP: "none" }
+    env: { CU_READERS: "${{ matrix.readers }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: cross, shared-key: windows }
       - run: cargo build --release && gcc -municode -mwindows tests/win_app.c -o win_app.exe -lcomctl32 -lgdi32
-      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" timeout 480 python tests/five_probe.py win_app.exe 2>&1
+      - run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" python tests/winagents.py win_app.exe
+      - if: always()
+        run: CU="$(cygpath -w "$PWD/target/release/cu.exe")" timeout 480 python tests/five_probe.py win_app.exe 2>&1
