@@ -161,9 +161,9 @@ impl<P: Platform> Engine<P> {
         let _turn = self.p.turn("open", 20_000);
         let running = self.find_app(q)?;
         let before: Vec<u64> = match &running { Some(a) => self.p.windows(a)?.iter().map(|w| w.key).collect(), None => vec![] };
-        let mut q = q.to_string();
+        let (mut q, mut own) = (q.to_string(), false);
         match (&running, document) {
-            (Some(a), Some(page)) if self.p.launch_in(a, page) => q = a.pid.to_string(),
+            (Some(a), Some(page)) if self.p.launch_in(a, page) => (q, own) = (a.pid.to_string(), true),
             _ => self.p.launch(&q, document)?,
         }
         let q = q.as_str();
@@ -178,7 +178,8 @@ impl<P: Platform> Engine<P> {
                     return Ok(app);
                 }
                 // A running app may open a document in a window it already has: give it a moment, then take that.
-                if !windows.is_empty() && fallback.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1500) { return Ok(app); }
+                // Not where a window of its own was asked for: the others are those of other agents, or the user's.
+                if !own && !windows.is_empty() && fallback.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1500) { return Ok(app); }
             }
             sleep(40);
         }

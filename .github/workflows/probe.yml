@@ -4,7 +4,7 @@ permissions: { contents: read }
 jobs:
   five:
     runs-on: windows-latest
-    strategy: { fail-fast: false, matrix: { what: [edges, agents, old] } }
+    strategy: { fail-fast: false, matrix: { what: [edges, edges2] } }
     defaults: { run: { working-directory: cross, shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -14,7 +14,7 @@ jobs:
       - run: |
           export CU="$(cygpath -w "$PWD/target/release/cu.exe")"; bad=0
           case ${{ matrix.what }} in
-            edges) for i in 1 2 3; do python tests/winedges.py win_app.exe || bad=1; done;;
+            edges|edges2) for i in 1 2 3; do CU_TRACE=1 python tests/winedges.py win_app.exe || bad=1; done;;
             agents) for i in 1 2 3 4; do python tests/winagents.py win_app.exe || bad=1; done;;
             old) python tests/win.py win_app.exe || bad=1; python tests/winapps.py win_app.exe web || bad=1; python tests/shared.py || bad=1; CU_TRACE=1 timeout 300 python tests/winfuzz.py win_app.exe edge --seed 0 --pages 500 --seconds 120 -v || bad=1;;
           esac; exit $bad
