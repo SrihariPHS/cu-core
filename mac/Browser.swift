@@ -44,13 +44,19 @@ private func browserWait(_ signal: DispatchSemaphore, _ deadline: DispatchTime) 
     }
 }
 
+// A target list that redirects could send the request anywhere: it is not followed.
+private final class BrowserNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+}
+
 private func browserHTTPData(_ url: URL, deadline: DispatchTime) throws -> Data {
     let remaining = browserRemaining(deadline)
     guard remaining > 0 else { throw CUError("browser remote debugging timed out") }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = remaining
     configuration.timeoutIntervalForResource = remaining
-    let session = URLSession(configuration: configuration)
+    let session = URLSession(configuration: configuration, delegate: BrowserNoRedirect(), delegateQueue: nil)
     let signal = DispatchSemaphore(value: 0)
     let lock = NSLock()
     var result: Result<(Data, HTTPURLResponse), Error>?
@@ -124,28 +130,45 @@ private func localWebSocketURL(_ endpoint: String, port: Int) throws -> URL {
     return url
 }
 
+private let browserGone = "the tab or the browser closed, or its DevTools connection was lost"
+
 final class BrowserCDPConnection {
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
-    private let deadline: DispatchTime
-    private let lock = NSLock()
-    private var closed = false
+    private var deadline: DispatchTime
     private var nextID = 0
+    /// Messages of dialogs that came up and were dismissed: page text, so only ever handed back as data.
+    private(set) var dialogs: [String] = []
+    /// Frames that have said they are about to leave their page and have not arrived yet.
+    private(set) var loading: Set<String> = []
 
-    init(target: BrowserTarget, port: Int, deadline: DispatchTime = .now() + 15) throws {
+    init(target: BrowserTarget, port: Int) throws {
         guard let endpoint = target.webSocketDebuggerUrl else {
             throw CUError("browser target has no DevTools WebSocket endpoint")
         }
         let url = try localWebSocketURL(endpoint, port: port)
-        let configuration = URLSessionConfiguration.ephemeral
-        let remaining = browserRemaining(deadline)
-        guard remaining > 0 else { throw CUError("browser CDP timed out") }
-        configuration.timeoutIntervalForRequest = remaining
-        configuration.timeoutIntervalForResource = remaining
-        session = URLSession(configuration: configuration)
+        session = URLSession(configuration: .ephemeral)
         socket = session.webSocketTask(with: url)
-        self.deadline = deadline
+        socket.maximumMessageSize = browserMaximumTargetBytes
+        deadline = .now() + 15
         socket.resume()
+    }
+
+    /// The time the calls from here on have, together.
+    func allow(_ seconds: Double) { deadline = .now() + seconds }
+
+    private func send(_ method: String, _ params: [String: Any]) throws -> Int {
+        nextID += 1
+        let payload: String
+        do {
+            payload = String(decoding: try JSONSerialization.data(withJSONObject: ["id": nextID, "method": method, "params": params]), as: UTF8.self)
+        } catch { throw CUError("browser CDP parameters are not JSON-compatible") }
+        let sent = DispatchSemaphore(value: 0)
+        var failure: Error?
+        socket.send(.string(payload)) { failure = $0; sent.signal() }
+        try browserWait(sent, deadline)
+        if failure != nil { throw CUError(browserGone) }
+        return nextID
     }
 
     func call(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
@@ -153,50 +176,47 @@ final class BrowserCDPConnection {
               method.range(of: "^[A-Za-z][A-Za-z0-9_.-]*$", options: .regularExpression) != nil else {
             throw CUError("browser_cdp needs a valid method such as Runtime.evaluate")
         }
-        lock.lock()
-        guard !closed else { lock.unlock(); throw CUError("browser CDP connection is closed") }
-        nextID += 1
-        let id = nextID
-        lock.unlock()
-        let request: [String: Any] = ["id": id, "method": method, "params": params]
-        let payload: String
-        do {
-            payload = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
-        } catch { throw CUError("browser CDP parameters are not JSON-compatible") }
-        let sent = DispatchSemaphore(value: 0)
-        let sendLock = NSLock()
-        var sendError: Error?
-        socket.send(.string(payload)) { error in
-            sendLock.lock(); sendError = error; sendLock.unlock(); sent.signal()
-        }
-        try browserWait(sent, deadline)
-        sendLock.lock(); let sendFailure = sendError; sendLock.unlock()
-        if let sendError = sendFailure { throw CUError("browser CDP failed to send: \(sendError.localizedDescription)") }
-
+        let id = try send(method, params)
         while true {
             let received = DispatchSemaphore(value: 0)
-            let receiveLock = NSLock()
-            var message: Result<URLSessionWebSocketTask.Message, Error>?
-            socket.receive { result in
-                receiveLock.lock(); message = result; receiveLock.unlock(); received.signal()
-            }
+            var reply: Result<URLSessionWebSocketTask.Message, Error>?
+            socket.receive { reply = $0; received.signal() }
             try browserWait(received, deadline)
-            receiveLock.lock(); let reply = message; receiveLock.unlock()
-            guard let message = reply else { throw CUError("browser CDP returned no message") }
             let data: Data
-            switch message {
-            case .success(.string(let text)): data = Data(text.utf8)
-            case .success(.data(let bytes)): data = bytes
-            case .success: continue
-            case .failure(let error): throw CUError("browser CDP failed: \(error.localizedDescription)")
+            switch reply {
+            case .success(.string(let text))?: data = Data(text.utf8)
+            case .success(.data(let bytes))?: data = bytes
+            case .failure(let error)?:
+                if (error as NSError).domain == NSPOSIXErrorDomain, (error as NSError).code == Int(EMSGSIZE) {
+                    throw CUError("browser CDP response is too large (over 1 MiB)")
+                }
+                throw CUError(browserGone)
+            default: continue
             }
-            guard data.count <= browserMaximumTargetBytes else {
-                throw CUError("browser CDP response is larger than 1 MiB")
-            }
+            guard data.count <= browserMaximumTargetBytes else { throw CUError("browser CDP response is too large (over 1 MiB)") }
             guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw CUError("browser returned an invalid CDP message")
             }
-            if let responseID = envelope["id"] as? NSNumber, responseID.intValue == id {
+            if let event = envelope["method"] as? String {
+                let detail = envelope["params"] as? [String: Any] ?? [:]
+                let frame = detail["frameId"] as? String ?? ""
+                switch event {
+                // A dialog stops the page until it is answered, and the command that opened it with it.
+                case "Page.javascriptDialogOpening":
+                    if dialogs.count < 20 { dialogs.append(String((detail["message"] as? String ?? "").prefix(500))) }
+                    let leaving = detail["type"] as? String == "beforeunload"
+                    _ = try send("Page.handleJavaScriptDialog", ["accept": false])
+                    // Chrome never answers a navigation that its page turned down.
+                    if leaving, method == "Page.navigate" { throw CUError("the page asked to stay open (beforeunload), so it was not left") }
+                case "Page.frameRequestedNavigation":
+                    if detail["disposition"] as? String == "currentTab" { loading.insert(frame) }
+                case "Page.frameStoppedLoading", "Page.navigatedWithinDocument", "Page.frameDetached": loading.remove(frame)
+                case "Inspector.detached", "Inspector.targetCrashed": throw CUError(browserGone)
+                default: break
+                }
+                continue
+            }
+            if (envelope["id"] as? NSNumber)?.intValue == id {
                 if let error = envelope["error"] as? [String: Any] {
                     let code = (error["code"] as? NSNumber).map { String($0.intValue) } ?? "unknown"
                     let message = error["message"] as? String ?? "unknown CDP error"
@@ -204,15 +224,11 @@ final class BrowserCDPConnection {
                 }
                 return envelope
             }
-            // Unsolicited events and responses to an earlier command are ignored.
+            // Responses to an earlier command are ignored.
         }
     }
 
     func close() {
-        lock.lock()
-        guard !closed else { lock.unlock(); return }
-        closed = true
-        lock.unlock()
         socket.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel()
     }
