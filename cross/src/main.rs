@@ -26,6 +26,12 @@ use std::sync::{mpsc, Arc, Mutex};
 #[cfg(target_os = "linux")] fn platform() -> platform::Res<linux::Linux> { linux::Linux::new() }
 #[cfg(windows)] fn platform() -> platform::Res<windows::Windows> { windows::Windows::new() }
 
+fn stop(on: bool) {
+    STOP.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    windows::ring(on);
+}
+
 const GUIDE: &str = "Computer use for this computer. Works in the background: the user keeps their mouse, keyboard and screen.
 1. open or state once: you get lines `id Role \"label\" = \"value\"`.
 2. act with every step you can predict, in one call. It answers with what changed (~ changed, + new, - gone): that is the check, so do not re-read or take a screenshot to verify.
@@ -117,7 +123,7 @@ fn mcp() {
                 Ok(m) if m["method"] == "notifications/cancelled" => {
                     let mut r = seen.lock().unwrap();
                     let id = m["params"]["requestId"].clone();
-                    if r.0 == id { STOP.store(true, Ordering::Relaxed) } else { r.1.push(id) }
+                    if r.0 == id { stop(true) } else { r.1.push(id) }
                 }
                 Ok(m) => { let _ = send.send(m); }
                 Err(_) => write_line(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
@@ -125,7 +131,7 @@ fn mcp() {
         }
         let _r = seen.lock().unwrap();
         left.store(true, Ordering::Relaxed);
-        STOP.store(true, Ordering::Relaxed);
+        stop(true);
     });
     let mut worker = Worker { engine: None };
     while let Ok(m) = receive.recv() {
@@ -134,7 +140,7 @@ fn mcp() {
             if let Some(i) = r.1.iter().position(|c| *c == m["id"] && !c.is_null()) { r.1.remove(i); continue; }
             if gone.load(Ordering::Relaxed) && m["method"] == "tools/call" { continue; }
             r.0 = m["id"].clone();
-            STOP.store(false, Ordering::Relaxed);
+            stop(false);
         }
         if let Some(a) = answer(&mut worker, &m) { write_line(&a); }
         running.lock().unwrap().0 = Value::Null;

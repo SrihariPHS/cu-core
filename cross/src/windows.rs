@@ -289,14 +289,24 @@ impl Turn {
             let n = wide(&format!("Local\\cu-{name}"));
             let h = CreateMutexW(None, false, PCWSTR(n.as_ptr())).ok()?;
             let end = Instant::now() + Duration::from_millis(ms);
+            // Whoever has waited longest is next, but only as long as it stays in the queue: so it waits in one go, and is woken to stop.
             loop {
-                // Whoever has waited longest is next, as long as nobody leaves the queue to look at the clock: so that is done rarely.
-                if matches!(WaitForSingleObject(h, end.saturating_duration_since(Instant::now()).as_millis().clamp(5, 100) as u32), WAIT_OBJECT_0 | WAIT_ABANDONED) { return Some(Turn(h)); }
-                if Instant::now() > end || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { let _ = CloseHandle(h); return None; }
+                let left = end.saturating_duration_since(Instant::now()).as_millis().max(5) as u32;
+                match WaitForMultipleObjects(&[h, bell()], false, left) {
+                    WAIT_OBJECT_0 | WAIT_ABANDONED => return Some(Turn(h)),
+                    WAIT_TIMEOUT if Instant::now() < end => {}
+                    _ => { let _ = CloseHandle(h); return None; }
+                }
             }
         }
     }
 }
+/// Set from when the agent is told to stop until it has.
+fn bell() -> HANDLE {
+    static BELL: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    HANDLE(*BELL.get_or_init(|| unsafe { CreateEventW(None, true, false, None) }.map_or(0, |h| h.0 as isize)) as *mut _)
+}
+pub fn ring(on: bool) { unsafe { let _ = if on { SetEvent(bell()) } else { ResetEvent(bell()) }; } }
 /// Agents read their windows one after another. Together they slow each other down by far more than they save: a window with a list of
 /// 500 files took 0.3 s for one agent and 8 to 12 s for five at once, until Windows gave up and the window seemed to have nothing in it.
 /// After a while without a turn it is read all the same: an app that hangs must not stop the agents in the others.
@@ -868,6 +878,13 @@ impl Windows {
         false
     }
 
+    /// A browser takes its shortcuts only in the window that has the keyboard among its own: not in one that has just come up behind the
+    /// user's, nor in the one an agent works in while that of another agent has it.
+    fn wake(&self, top: HWND) {
+        if self.front == Some(top.0 as isize) || !(class(top).starts_with("Chrome_WidgetWin") || class(top).starts_with("Mozilla")) { return; }
+        let f = gui(top).hwndFocus;
+        if (f.is_invalid() || !unsafe { f == top || IsChild(top, f).as_bool() }) && lock_front() { self.give_keys(top, top); }
+    }
     /// The control that has the keyboard in this window, as the app sees it.
     fn keys_go_to(&self, w: HWND) -> HWND {
         let f = gui(w).hwndFocus;
@@ -1447,13 +1464,21 @@ impl Platform for Windows {
         Ok(out)
     }
 
+    /// A page in a browser that is running: in a new window, so that it is this agent's own, and in the profile of that very browser.
+    /// Left to itself it would add a tab to whichever window was used last, be it another agent's or the user's.
+    fn launch_in(&mut self, app: &AppInfo, page: &str) -> bool {
+        let path = program(app.pid);
+        let name = stem(&path).to_lowercase();
+        if !["msedge", "chrome", "brave", "vivaldi", "chromium"].contains(&name.as_str()) || !(page.contains("://") || page.starts_with("about:")) { return false; }
+        self.guard.arm(0, &name, Duration::from_secs(8));
+        let profile: String = words_of(app.pid).into_iter().filter(|a| a.starts_with("--user-data-dir=")).map(|a| format!("\"{}\" ", a.trim_end_matches('\\'))).collect();
+        start(&path, &format!("{profile}--new-window \"{}\"", page.replace('"', "%22")))
+    }
+
     fn launch(&mut self, name: &str, document: Option<&str>) -> Res<()> {
+        let running = name.parse().map(program).unwrap_or_default();
+        let name = if running.is_empty() { name } else { running.as_str() };
         self.guard.arm(0, &stem(name), Duration::from_secs(8));
-        let start = |file: &str, args: &str| unsafe {
-            let (file, args) = (wide(file), wide(args));
-            let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
-            ShellExecuteExW(&mut i).is_ok()
-        };
         // A file "opened" in File Explorer is shown in its folder: Explorer would hand it to the app it belongs to.
         let show = if stem(name).eq_ignore_ascii_case("explorer") && document.is_some_and(|d| std::path::Path::new(d).is_file()) { "/select," } else { "" };
         let args = document.map(|d| format!("{show}\"{}\"", d.replace('"', ""))).unwrap_or_default();
@@ -1995,6 +2020,7 @@ impl Platform for Windows {
         let top = window_of(w.key);
         if self.shared(top) { return Err(SHARED.into()); }
         self.regain(top);
+        self.wake(top);
         if self.real(w) { return with_real_keys(mods, || { strike(vk, extended, true); strike(vk, extended, false); Ok(()) }); }
         if mods.meta { return Err("keys with Windows go to the system, not to an app: use foreground".into()); }
         if let Some(el) = self.focus.get(&app_pid(window_of(w.key))) { if self.edit(el, key, mods) { return Ok(()); } } else { self.someone_listens(window_of(w.key)); }
@@ -2245,6 +2271,34 @@ fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x
 /// All that is written on a page, or the first of it.
 fn page_says(page: &IUIAutomationElement) -> Option<String> { El::of(page.clone()).pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, 20000)) }
 fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
+
+fn start(file: &str, args: &str) -> bool {
+    unsafe {
+        let (file, args) = (wide(file), wide(args));
+        let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
+        ShellExecuteExW(&mut i).is_ok()
+    }
+}
+
+/// What a program was started with.
+fn words_of(pid: u32) -> Vec<String> {
+    #[link(name = "ntdll")]
+    extern "system" { fn NtQueryInformationProcess(process: HANDLE, what: i32, out: *mut u64, size: u32, used: *mut u32) -> i32; }
+    const COMMAND_LINE: i32 = 60;
+    let Some(p) = Process::open(pid) else { return vec![] };
+    // Its length in bytes, where it is, and then the line itself, all in here.
+    let (mut b, mut used) = (vec![0u64; 8192], 0u32);
+    if unsafe { NtQueryInformationProcess(p.0, COMMAND_LINE, b.as_mut_ptr(), (b.len() * 8) as u32, &mut used) } < 0 { return vec![]; }
+    let (units, head) = ((b[0] & 0xffff) as usize / 2, 2 * std::mem::size_of::<usize>());
+    if units == 0 || head + units * 2 > b.len() * 8 { return vec![]; }
+    let line: Vec<u16> = unsafe { std::slice::from_raw_parts((b.as_ptr() as *const u8).add(head) as *const u16, units) }.iter().copied().chain([0]).collect();
+    let mut n = 0;
+    let all = unsafe { CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut n) };
+    if all.is_null() { return vec![]; }
+    let out = (0..n as usize).map(|i| unsafe { (*all.add(i)).to_string() }.unwrap_or_default()).collect();
+    unsafe { let _ = LocalFree(Some(HLOCAL(all as *mut _))); }
+    out
+}
 
 /// Every app in the Start menu: its name, and what starts it.
 fn start_menu() -> Vec<(String, String)> {

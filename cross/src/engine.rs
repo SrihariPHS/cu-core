@@ -157,8 +157,16 @@ impl<P: Platform> Engine<P> {
         if document.is_none() {
             if let Some(app) = self.find_app(q)? { if !self.p.windows(&app)?.is_empty() { return Ok(app); } }
         }
-        let before: Vec<u64> = match self.find_app(q)? { Some(a) => self.p.windows(&a)?.iter().map(|w| w.key).collect(), None => vec![] };
-        self.p.launch(q, document)?;
+        // One after another: the window that is new then is this agent's, and not that of another who opens something as well.
+        let _turn = self.p.turn("open", 20_000);
+        let running = self.find_app(q)?;
+        let before: Vec<u64> = match &running { Some(a) => self.p.windows(a)?.iter().map(|w| w.key).collect(), None => vec![] };
+        let mut q = q.to_string();
+        match (&running, document) {
+            (Some(a), Some(page)) if self.p.launch_in(a, page) => q = a.pid.to_string(),
+            _ => self.p.launch(&q, document)?,
+        }
+        let q = q.as_str();
         let end = Instant::now() + Duration::from_secs(12);
         let mut fallback = None;
         while Instant::now() < end && !stopped() {
