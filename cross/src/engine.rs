@@ -160,13 +160,16 @@ impl<P: Platform> Engine<P> {
         // One after another: the window that is new then is this agent's, and not that of another who opens something as well.
         let _turn = self.p.turn("open", 20_000);
         let running = self.find_app(q)?;
-        let before: Vec<u64> = match &running { Some(a) => self.p.windows(a)?.iter().map(|w| w.key).collect(), None => vec![] };
-        let (mut q, mut own) = (q.to_string(), false);
-        match (&running, document) {
-            (Some(a), Some(page)) if self.p.launch_in(a, page) => (q, own) = (a.pid.to_string(), true),
-            _ => self.p.launch(&q, document)?,
+        // A page in a browser that is running gets a window of its own. It is this agent's turn in there until that is up: another one
+        // at work would take a window that is new for the one its own steps have opened.
+        if let (true, Some(app), Some(page)) = (cfg!(windows), &running, document.filter(|d| d.contains("://"))) {
+            if !self.p.enter(app, 20_000) { return Err(if stopped() { "stopped".into() } else { "another agent kept this app busy; try again".into() }); }
+            let opened = self.open_page(app, page);
+            self.p.leave();
+            if let Some(r) = opened { return r.map(|()| app.clone()); }
         }
-        let q = q.as_str();
+        let before: Vec<u64> = match &running { Some(a) => self.p.windows(a)?.iter().map(|w| w.key).collect(), None => vec![] };
+        self.p.launch(q, document)?;
         let end = Instant::now() + Duration::from_secs(12);
         let mut fallback = None;
         while Instant::now() < end && !stopped() {
@@ -178,12 +181,27 @@ impl<P: Platform> Engine<P> {
                     return Ok(app);
                 }
                 // A running app may open a document in a window it already has: give it a moment, then take that.
-                // Not where a window of its own was asked for: the others are those of other agents, or the user's.
-                if !own && !windows.is_empty() && fallback.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1500) { return Ok(app); }
+                if !windows.is_empty() && fallback.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1500) { return Ok(app); }
             }
             sleep(40);
         }
         Err(format!("\"{q}\" did not open a window"))
+    }
+
+    /// A page in a new window of a browser that is running. None if that is not for this app: nothing was done then.
+    fn open_page(&mut self, app: &AppInfo, page: &str) -> Option<Res<()>> {
+        let before: Vec<u64> = match self.p.windows(app) { Ok(all) => all.iter().map(|w| w.key).collect(), Err(e) => return Some(Err(e)) };
+        if !self.p.launch_in(app, page) { return None; }
+        let end = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < end && !stopped() {
+            if let Some(w) = self.p.windows(app).unwrap_or_default().iter().find(|w| !w.popup && !before.contains(&w.key)) {
+                self.apps.entry(app.pid).or_default().window = Some(w.key);
+                self.p.quiet(app, 600);
+                return Some(Ok(()));
+            }
+            sleep(40);
+        }
+        Some(Err(format!("{} did not open a window for that page", app.name)))
     }
 
     /// This agent's window in the app: the one it used last if it still exists, else the one the app is working in.
