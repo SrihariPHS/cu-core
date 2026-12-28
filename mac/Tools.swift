@@ -444,14 +444,14 @@ func record(_ args: [String: Any]) throws -> Reply {
     guard posix_spawn(&child, "/usr/sbin/screencapture", nil, nil, &cargs, environ) == 0 else {
         throw CUError("cannot start screen recorder")
     }
-    let deadline = Date().addingTimeInterval(requested + 15)
+    let deadline = Date().addingTimeInterval(requested + 5)
     var status: Int32 = 0
     while waitpid(child, &status, WNOHANG) == 0 {
         if Date() >= deadline {
-            kill(child, SIGTERM)
+            kill(child, SIGKILL)  // it does not always go when asked
             _ = waitpid(child, &status, 0)
             try? FileManager.default.removeItem(atPath: path)
-            throw CUError("screen recording exceeded its time limit")
+            throw CUError("nothing was recorded: macOS waits for something on the screen to move, and nothing did. Record while something happens, or take a screenshot")
         }
         usleep(50_000)
     }
