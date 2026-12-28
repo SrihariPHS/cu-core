@@ -122,6 +122,8 @@ dedicated profile lifecycle is implemented.
 - **`foreground: true`** brings the app up for one act and gives the screen back, for the rare app that insists.
 - **Agents do not get in each other's way.** Each keeps its own window in an app; in one app they take turns, in different
   apps they work at the same moment. An agent that dies frees everything it held.
+  Five agents in one Chrome, each in a window of its own, filled in and sent 15 forms on a Mac with none mixed up. Give each
+  a browser profile of its own (`--user-data-dir`) if they must not share sign-ins, or to let them work at the same moment.
 - **`cu --space`** (Linux) runs an agent, or any program, on a private virtual screen that nobody else sees:
   `claude mcp add cu -- cu --space mcp`.
 
