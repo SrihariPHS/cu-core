@@ -431,6 +431,8 @@ func record(_ args: [String: Any]) throws -> Reply {
     let supplied = (args["output"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let path = supplied.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).path }
         ?? (NSTemporaryDirectory() + "cu-record-\(UUID().uuidString).mov")
+    // A recording that fails is removed again, and that must never be somebody's file.
+    guard !FileManager.default.fileExists(atPath: path) else { throw CUError("\(path) is there already: give a name that is not in use") }
     let parent = (path as NSString).deletingLastPathComponent
     try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
     var values = ["screencapture", "-v", "-V", String(format: "%.3f", requested), "-x"]
