@@ -1615,7 +1615,9 @@ impl Platform for Windows {
             let at = all.iter().position(|x| *x == h).map_or(0, |i| i + 1);
             let able = |x: &HWND| *x != h && style(*x).0 & (WS_TABSTOP.0 | WS_VISIBLE.0 | WS_DISABLED.0) == WS_TABSTOP.0 | WS_VISIBLE.0 && unsafe { IsWindowVisible(*x).as_bool() && IsWindowEnabled(*x).as_bool() && !IsChild(*x, h).as_bool() }
                 && !(class(*x).to_lowercase().contains("button") && matches!(style(*x).0 & 0xf, 4 | 9));
-            return all[at..].iter().chain(&all[..at]).filter(|x| able(x)).take(8).any(|n| { self.give_keys(top, *n); gui(top).hwndFocus != h });
+            let moved = all[at..].iter().chain(&all[..at]).filter(|x| able(x)).take(8).any(|n| { self.give_keys(top, *n); gui(top).hwndFocus != h });
+            if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} leave_box hwnd={} class={} moved={} focus={}", tick(), h.0 as usize, class(h), moved, gui(top).hwndFocus.0 as usize); }
+            return moved;
         }
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let Some(x) = el.e.clone().filter(|x| has(x)) else { return false };
@@ -1635,7 +1637,9 @@ impl Platform for Windows {
         let Some(up) = next else { return false };
         self.stirred.set(Some(Instant::now()));
         if !self.take_keys(top, &up) { return false; }
-        self.wait(top, 400, &|| !has(&x))
+        let moved = self.wait(top, 400, &|| !has(&x));
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} leave_box uia class={} moved={} still_focus={}", tick(), el.hwnd().map(class).unwrap_or_default(), moved, has(&x)); }
+        moved
     }
 
     fn after_leave(&mut self, app: &AppInfo, el: &El) {
@@ -1646,6 +1650,7 @@ impl Platform for Windows {
         // This delay applies only to WinForms edits and leaves WPF, browsers, and other
         // native controls on their existing latency path.
         let Some(h) = el.hwnd() else { return };
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} after_leave hwnd={} class={} needs={}", tick(), h.0 as usize, class(h), needs_after_leave_class(&class(h))); }
         if needs_after_leave_class(&class(h)) {
             self.quiet(app, 100);
             std::thread::sleep(Duration::from_millis(650));
@@ -1735,7 +1740,12 @@ impl Platform for Windows {
             if style(h).0 & ES_READONLY as u32 != 0 { return false; }
             // As if typed: it can be undone, and the app hears of the change.
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-            return send(h, EM_SETSEL, 0, -1).is_some() && write_over(h, &t);
+            let before = said(h);
+            let done = send(h, EM_SETSEL, 0, -1).is_some() && write_over(h, &t);
+            if std::env::var_os("CU_TRACE").is_some() {
+                eprintln!("{} set_text hwnd={} class={} before={:?} want={:?} done={} after={:?}", tick(), h.0 as usize, class(h), before, text, done, said(h));
+            }
+            return done;
         }
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
