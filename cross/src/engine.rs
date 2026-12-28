@@ -1122,6 +1122,19 @@ impl<P: Platform> Engine<P> {
     /// the keys are sent, for they are on their way for a while. `leave`: the page is to take note of it.
     fn type_in(&mut self, act: &mut Act, s: &str, at: Option<P::El>, leave: bool) -> Res<()> {
         let w = self.enter(act)?;
+        // A redraw can leave the native keyboard on the field that was edited just
+        // before this step.  Windows' fast insertion path writes to the current
+        // HWND, so explicitly restore the requested target after resolving the
+        // element that took its place.  Without this, a later {type: ..., into: T}
+        // can silently replace the previous field while reporting success.
+        let mut at = at;
+        if let Some(e) = at.as_mut() {
+            if let Some(now) = self.now(act, e) { *e = now; }
+            if !self.p.focus(&w, e) {
+                self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?;
+                self.confirm_moved(act, &Target::El(e.clone()))?;
+            }
+        }
         if self.p.insert_text(&w, s) { if let Some(e) = at { self.filled = Some((e, leave)); } return Ok(()); }
         let caret = |screen: Screen<P::El>| screen.entries.into_iter().find(|e| e.focused && e.is_text()).and_then(|e| if let Some(Target::El(x)) = e.target { Some(x) } else { None });
         let Some(mut e) = (match at { Some(e) => Some(e), None => self.reread(act, None).ok().and_then(caret) }) else { return self.with_input(act, |x, w| x.p.type_text(w, s)) };
