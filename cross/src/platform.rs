@@ -72,6 +72,8 @@ pub trait Platform {
     fn apps(&mut self) -> Res<Vec<AppInfo>>;
     /// Start an app, or open a file or url in it. Must not take the front.
     fn launch(&mut self, name: &str, document: Option<&str>) -> Res<()>;
+    /// Open a page in a window of its own, in an app that is running. False if that is not for this app: nothing was done then.
+    fn launch_in(&mut self, _app: &AppInfo, _page: &str) -> bool { false }
     /// The app's windows, the one it is working in first. Open menus count as windows with `popup` set.
     fn windows(&mut self, app: &AppInfo) -> Res<Vec<Window<Self::El>>>;
     fn tree(&mut self, window: &Window<Self::El>, options: &ReadOptions) -> Res<Tree<Self::El>>;

@@ -122,7 +122,8 @@ dedicated profile lifecycle is implemented.
 - **`foreground: true`** brings the app up for one act and gives the screen back, for the rare app that insists.
 - **Agents do not get in each other's way.** Each keeps its own window in an app; in one app they take turns, in different
   apps they work at the same moment. An agent that dies frees everything it held.
-  Five agents in one Chrome, each in a window of its own, filled in and sent 15 forms on a Mac with none mixed up. Give each
+  Five agents in one browser, each in a window of its own, filled in and sent 15 forms with none mixed up, on a Mac (Chrome) and on
+  Windows (Edge); two in front and three behind, each at work of its own, go together as well. Give each
   a browser profile of its own (`--user-data-dir`) if they must not share sign-ins, or to let them work at the same moment.
 - **`cu --space`** (Linux) runs an agent, or any program, on a private virtual screen that nobody else sees:
   `claude mcp add cu -- cu --space mcp`.
@@ -177,7 +178,7 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 |---|---|
 | macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; two kinds of document app, a window full of controls and a WebKit page built to be unfamiliar, with no English in their menus; web forms with dates, drop-downs and cards; four agents at once; real models |
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
-| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
+| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, five agents at once, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
 
 On macOS rows of a list and files are dragged behind the user's window, `place: "before"` or `"after"` puts a row there. macOS drops
 on whatever lies on top, so where another window covers the place, the agent's window moves out from under it for that quarter of a
