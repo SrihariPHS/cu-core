@@ -50,6 +50,16 @@ try:
     p.kill(); p.wait(); time.sleep(0.3); o = act({"click": "Remark"}); check(o[1], "an app that has quit is said to have", o)
     os.remove(LOG); p = start(); o = tool("act", app=str(p.pid), steps=[{"set": "Remark", "value": "after"}]); check(heard()["box"] == "after" and not o[1], "and one started anew works at once", (o, heard()))
 
+    # A window comes up for a picture or two of the screen when it is clicked or opens a menu. It must not stay there, and a question that comes when
+    # the click is long over must not bring it up for good either.
+    def over(steps, wait):
+        a = subprocess.Popen([ROOT + "/build/above", str(user.p.pid), str(p.pid)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True); a.stdout.readline(); o = act(*steps); time.sleep(wait)
+        return o, max([float(x) for x in a.communicate("\n")[0].split("\n") if re.fullmatch(r"[\d.]+", x)] or [0])
+    for what, wait, *steps in (("a click at a place", 0.8, {"click": [247, 380]}), ("a box that is typed in", 0.8, {"click": "Remark"}, {"key": "cmd+a"}, {"type": "behind"}), ("a drop-down", 0.8, {"set": "Size", "value": "Large"}),
+                               ("a question that comes late", 1.8, {"click": "Ask later"}), ("its answer", 0.8, {"click": "Keep"})):
+        o, ms = over(steps, wait); check(not o[1] and ms < 150, f"{what}: the window does not stay over the user's (up for {ms:.0f} ms)", (o, ms))
+    check(heard()["presses"] == 1 and heard()["answers"] == 1 and heard()["size"] == "Large", "and all of it was done", heard())
+
     os.mkdir(D + "/files"); os.mkdir(D + "/files/Box"); open(D + "/files/paper.txt", "w").write("x")
     with front: tool("open", app="Finder", file=D + "/files"); tool("act", app="Finder", steps=[{"key": "cmd+2"}, {"wait": 500}]); o = tool("act", app="Finder", steps=[{"drag": "paper.txt", "to": "Box"}])
     stop = time.time() + 2

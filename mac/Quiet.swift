@@ -17,13 +17,19 @@ final class Quiet {
     private let steal = find("SLPSStealKeyFocusReturningID", Steal.self), giveBack = find("SLPSReleaseKeyFocusWithID", Release.self)
     private let connection = find("SLSMainConnectionID", ConnectionFn.self).map { $0() } ?? 0
 
+    private typealias Numbers = @convention(c) (UInt32, UInt32) -> Unmanaged<CFArray>?
+    private static let numbers = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreate").map { unsafeBitCast($0, to: Numbers.self) }  // Swift hides this one
+
     private let lock = NSLock()
     private var working: [pid_t: Int] = [:], leaving: [pid_t: CFTimeInterval] = [:]
     private var taps: [pid_t: CFMachPort] = [:]
     private var user: pid_t = 0
     private var rest: [pid_t: [Place]] = [:]           // how the windows lay before an agent began in that app
     private var ready: [UInt32: AXUIElement] = [:]     // the user's windows, to be raised without looking for them first
-    private var watching: [pid_t: CFTimeInterval] = [:], awake = false
+    private var since = CFTimeInterval(0)              // when that was first noted
+    private var watching: [pid_t: CFTimeInterval] = [:], awake = false, closely = CFTimeInterval(0)
+    private var mine: UInt32 = 0        // the window the user works in
+    private var calm: Set<UInt32>?      // what lay over it when all was as it should be. Only the thread that looks uses this
     private var looking = CFTimeInterval(0)  // until then, that we take the keyboard ourselves is nobody's business
     private var loop: CFRunLoop?
     private let work = DispatchQueue(label: "quiet", qos: .userInteractive)
@@ -37,14 +43,24 @@ final class Quiet {
         guard let front = frontPid(), front != pid, steal != nil, giveBack != nil else { return }
         let now = order()
         lock.lock(); defer { lock.unlock() }
-        // What it raised a moment ago may still have to go back: then the order from before that counts.
-        if working[pid] == nil, watching[pid] == nil || user != front { rest[pid] = now }
-        working[pid, default: 0] += 1; leaving[pid] = nil; user = front
+        if user != front { rest = [:]; ready = [:]; user = front }
+        // What the app raised before may still lie over the user's window. That is not how the user left it, unless they clicked since.
+        if working[pid] == nil {
+            let clicked = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) < CACurrentMediaTime() - since
+            if clicked || covered(pid, now).isEmpty { rest[pid] = now; since = CACurrentMediaTime() }
+        }
+        working[pid, default: 0] += 1; leaving[pid] = nil
+        mind(pid, .infinity)
         listen(front); listen(pid)
+        mine = now.first { $0.pid == front && $0.layer == 0 && $0.frame.width > 1 && $0.frame.height > 1 }?.id ?? 0
+        let above = now.prefix { $0.pid != pid }.filter { $0.layer == 0 }.map(\.pid)
         work.async {
-            let found = windowList(appElement(front)).map { (windowID($0), $0) }
-            for (_, e) in found { AXUIElementSetMessagingTimeout(e, 0.1) }
-            self.lock.withLock { self.ready = Dictionary(found, uniquingKeysWith: { a, _ in a }) }
+            // The user's app first. To ask an app for its windows takes 15 ms and more: too long once one of them has come up.
+            for owner in [front] + Set(above).subtracting([front]) {
+                let found = windowList(appElement(owner)).map { (windowID($0), $0) }
+                for (_, e) in found { AXUIElementSetMessagingTimeout(e, 0.1) }
+                self.lock.withLock { self.ready.merge(found) { _, new in new } }
+            }
         }
     }
     /// It is done there. What it set off can still come a moment later.
@@ -52,7 +68,8 @@ final class Quiet {
         lock.withLock {
             guard let n = working[pid] else { return }
             working[pid] = n > 1 ? n - 1 : nil
-            if n == 1 { leaving[pid] = CACurrentMediaTime() + 0.6 }
+            // A question about the changes, a window that opens: what brings a window up can come well after the click.
+            if n == 1 { leaving[pid] = CACurrentMediaTime() + 0.6; watching[pid] = CACurrentMediaTime() + 2 }
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { self.stop() }
     }
@@ -61,7 +78,7 @@ final class Quiet {
             leaving = leaving.filter { $0.value > CACurrentMediaTime() }
             guard working.isEmpty, leaving.isEmpty else { return }
             for (_, tap) in taps { CFMachPortInvalidate(tap) }
-            taps = [:]; rest = [:]; ready = [:]
+            taps = [:]
         }
     }
 
@@ -106,29 +123,41 @@ final class Quiet {
         returnKeys()
     }
 
-    /// A window comes up when it is clicked, whoever sent the click, and with a menu that it opens or closes. Called when that is about
-    /// to happen: for a while it is watched, and goes back under what it was under.
+    /// A window comes up when it is clicked, whoever sent the click, and with a menu that it opens or closes. While an agent works in an
+    /// app its windows are watched, and go back under what they were under. Called when one is about to come up: then it is looked closely.
     func keepBehind(_ pid: pid_t, for seconds: Double = 0.4) {
         lock.lock(); defer { lock.unlock() }
         guard rest[pid] != nil else { return }
-        watching[pid] = CACurrentMediaTime() + seconds
+        let now = CACurrentMediaTime()
+        closely = max(closely, now + seconds)
+        mind(pid, now + seconds)
+    }
+    private func mind(_ pid: pid_t, _ until: CFTimeInterval) {
+        watching[pid] = max(watching[pid] ?? 0, until)
         if awake { return }
         awake = true
-        let t = Thread { while self.look() { usleep(1500) } }
+        let t = Thread { while let pause = self.look() { usleep(pause) } }
         t.qualityOfService = .userInteractive; t.start()
     }
-    private func look() -> Bool {
-        let (all, user) = lock.withLock { () -> ([pid_t], pid_t) in
-            watching = watching.filter { $0.value > CACurrentMediaTime() }
+    /// How long to wait before the next look, in microseconds. Nil when there is nothing to look after any more.
+    private func look() -> UInt32? {
+        let (all, user, close) = lock.withLock { () -> ([pid_t], pid_t, Bool) in
+            let now = CACurrentMediaTime()
+            watching = watching.filter { $0.value > now }
             awake = !watching.isEmpty
-            return (Array(watching.keys), self.user)
+            return (Array(watching.keys), self.user, closely > now)
         }
-        if all.isEmpty { return false }
+        if all.isEmpty { return nil }
         // The user went elsewhere, or to this very app: what lies on top is their own doing now.
-        guard frontPid() == user else { lock.withLock { watching = [:]; awake = false }; return false }
+        guard frontPid() == user else { lock.withLock { watching = [:]; awake = false }; return nil }
+        // The numbers of the windows over the user's are had in a tenth of the time that all there is to say about them takes.
+        let over = above(lock.withLock { mine })
+        if over != nil, over == calm { return close ? 700 : 8000 }
         let now = order()
-        for pid in all { restore(pid, now) }
-        return true
+        var moved = false
+        for pid in all where restore(pid, now) { moved = true }
+        calm = moved ? nil : over
+        return close || moved ? 700 : 8000
     }
 
     /// Whoever takes the keyboard gets a number that only they learn, counted up over all. Taking it ourselves gives the next one.
@@ -140,6 +169,10 @@ final class Quiet {
         for back in 1...4 where own - Int32(back) > 0 { if giveBack(own - Int32(back)) == 0 { return } }
     }
 
+    private func above(_ window: UInt32) -> Set<UInt32>? {
+        guard window != 0, let list = Self.numbers?(CGWindowListOption.optionOnScreenAboveWindow.rawValue, window)?.takeRetainedValue() else { return nil }
+        return Set((0..<CFArrayGetCount(list)).map { UInt32(truncatingIfNeeded: Int(bitPattern: CFArrayGetValueAtIndex(list, $0))) })
+    }
     private struct Place { let id: UInt32, pid: pid_t, layer: Int, frame: CGRect }
     private func order() -> [Place] {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).compactMap { w in
@@ -148,17 +181,23 @@ final class Quiet {
             return Place(id: id, pid: pid, layer: layer, frame: frame)
         }
     }
-    /// The windows that `pid` came up over go back on top of it, the lowest first.
-    private func restore(_ pid: pid_t, _ now: [Place]) {
+    /// What lay over the windows of `pid` before and now lies under one of them, from the top down.
+    private func covered(_ pid: pid_t, _ now: [Place]) -> [Place] {
         let ordinary = { (w: Place) in w.layer == 0 && w.frame.width > 1 && w.frame.height > 1 }
-        let (before, ready) = lock.withLock { (rest[pid] ?? [], self.ready) }
-        let was = before.filter(ordinary), now = now.filter(ordinary)
-        guard let its = was.firstIndex(where: { $0.pid == pid }), let top = now.firstIndex(where: { $0.pid == pid }) else { return }
+        let was = (rest[pid] ?? []).filter(ordinary), now = now.filter(ordinary)
+        guard let its = was.firstIndex(where: { $0.pid == pid }), let top = now.firstIndex(where: { $0.pid == pid }) else { return [] }
         let above = Set(now[..<top].map(\.id)), there = Set(now.map(\.id))
-        for w in was[..<its].reversed() where !above.contains(w.id) && there.contains(w.id) {
-            guard let e = ready[w.id] ?? windowList(appElement(w.pid)).first(where: { windowID($0) == w.id }) else { continue }
-            _ = perform(e, kAXRaiseAction)
-        }
+        return was[..<its].filter { !above.contains($0.id) && there.contains($0.id) }
+    }
+    /// They go back on top of it, the lowest first. What the user works in goes there at once, and once more when the others are.
+    @discardableResult private func restore(_ pid: pid_t, _ now: [Place]) -> Bool {
+        let (under, ready, user) = lock.withLock { (covered(pid, now), self.ready, self.user) }
+        let known = under.compactMap { w in ready[w.id].map { (w, $0) } }
+        guard let first = known.first(where: { $0.0.pid == user }) ?? known.first else { return false }
+        _ = perform(first.1, kAXRaiseAction)
+        guard known.count > 1 else { return true }
+        for (_, e) in known.reversed() { _ = perform(e, kAXRaiseAction) }
+        return true
     }
 }
 let quiet = Quiet()
