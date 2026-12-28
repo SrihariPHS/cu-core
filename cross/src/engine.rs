@@ -392,6 +392,7 @@ impl<P: Platform> Engine<P> {
     /// True if it was.
     fn written_still(&mut self, act: &mut Act) -> bool {
         let Some((e, v, old)) = self.wrote.clone() else { return false };
+        if std::env::var_os("CU_TRACE").is_some() { eprintln!("written_still e={e:?} v={v} old={old:?} alive={} text={:?}", self.p.alive(&e), self.p.text(&e)); }
         if self.p.alive(&e) { return false; }
         self.wrote = None;
         // While the app draws, what takes its place may not be there yet, or not have its name.

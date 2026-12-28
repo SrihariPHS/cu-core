@@ -1587,6 +1587,7 @@ impl Platform for Windows {
             return ok;
         }
         if let Some(h) = el.hwnd().filter(|h| *h != top) {
+            if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} focus hwnd={} had={}", tick(), h.0 as usize, gui(top).hwndFocus.0 as usize); }
             if gui(top).hwndFocus == h { return true; }
             let kind = class(h);
             // Browsers put their whole page in one window: that one having the keyboard says nothing about the field.
@@ -1605,6 +1606,7 @@ impl Platform for Windows {
         // A box with a window of its own is left for the next thing that takes the keyboard.
         if let Some(h) = el.hwnd().filter(|h| *h != top && edits(*h)) {
             let f = gui(top).hwndFocus;
+            if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} leave_box in hwnd={} focus={} text={:?} visible={} child={}", tick(), h.0 as usize, f.0 as usize, said(h), unsafe { IsWindowVisible(h) }.as_bool(), unsafe { IsChild(top, h) }.as_bool()); }
             // An app that draws itself anew can leave the keyboard with nobody. If somebody else has it, the box has been left already.
             let nobody = f.is_invalid() || f == top || !unsafe { IsWindowVisible(f) }.as_bool();
             if f != h && std::env::var_os("CU_TRACE").is_some() { eprintln!("{} the box to be left does not have the keyboard, {} does", tick(), if nobody { "nobody".into() } else { class(f) }); }
