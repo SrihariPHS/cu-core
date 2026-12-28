@@ -33,9 +33,10 @@ def together(what, apps, names, own):
     took = {}; ts = [threading.Thread(target=fill, args=(a, n, own, took)) for a, n in zip(apps, names)]; t = time.perf_counter(); [x.start() for x in ts]; [x.join() for x in ts]
     check(len(took) == len(names) and not any(w for _, w in took.values()), f"{what}: every form sent as it should be ({time.perf_counter() - t:.1f} s)", took)
 fresh = browser("fresh", at + "fresh0"); time.sleep(6)
-mine = os.path.join(d, "person.exe"); shutil.copy(sys.argv[1], mine); started.append(subprocess.Popen([mine, "user"], env={**os.environ, "CU_USER_LOG": os.path.join(d, "user.json")})); time.sleep(2)
 together("one agent, in a browser nobody has touched yet", [fresh], ["first"], True)
 apps = [browser(f"own{i}", at + f"own{i}") for i in range(5)]; solo = browser("solo", at + "solo0"); time.sleep(12)
+# Last, for a program that is started comes up in front.
+mine = os.path.join(d, "person.exe"); shutil.copy(sys.argv[1], mine); started.append(subprocess.Popen([mine, "user"], env={**os.environ, "CU_USER_LOG": os.path.join(d, "user.json")})); time.sleep(2)
 together("one agent alone", [solo], ["solo0"], False)
 together("five agents in five browsers", apps, [f"own{i}" for i in range(5)], False)
 together("five agents in one browser", [solo] * 5, [f"same{i}" for i in range(5)], True)
