@@ -17,7 +17,7 @@ def together(jobs):
     ts = [threading.Thread(target=j) for j in jobs]; t = time.perf_counter(); [x.start() for x in ts]; [x.join() for x in ts]; return time.perf_counter() - t
 for n in names: app(n)
 time.sleep(3); app("person", "user"); time.sleep(2)
-agents = [Agent() for _ in names]; wrong = []; start = log("person")["lost"]
+agents = [Agent() for _ in names]; wrong = []; began = log("person")["lost"]
 [a.tool("state", app=n) for a, n in zip(agents, names)]
 
 # Keys, a value, a choice, a drop-down and a menu: what one agent does must never reach the app of another.
@@ -44,8 +44,21 @@ def share(a, k):
 took = together([lambda a=a, k=k: share(a, k) for k, a in enumerate(agents)])
 check(not wrong, f"five agents in one app take turns ({took:.1f} s)", wrong)
 
+early = log("person")["lost"]
+# Two of the five want the front, for work of another kind, while the other three go on behind.
+wrong.clear()
+def mixed(a, n, front, i):
+    for r in range(3):
+        text = f"{n} mixed {r}"
+        steps = [{"click": "Notes"}, {"key": "ctrl+a"}, {"type": text}, {"set": "Gift wrap", "value": r % 2 == 0}] if front else [{"set": "Name", "value": text}, {"set": "Country", "value": ("Brazil", "Japan", "Australia")[(r + i) % 3]}]
+        o = a.act(n, *steps, foreground=front); l = log(n)
+        if o[1] or (l["notes"] != text or l["gift"] != (r % 2 == 0) if front else l["name"] != text or l["country"] != ("Brazil", "Japan", "Australia")[(r + i) % 3]): wrong.append((n, r, "in front" if front else "behind", o[0][:300], l))
+took = together([lambda a=a, n=n, i=i: mixed(a, n, i < 2, i) for i, (a, n) in enumerate(zip(agents, names))])
+time.sleep(0.5); check(not wrong, f"two agents in front and three behind at the same time, each with work of its own ({took:.1f} s)", wrong)
+check("[person] front" in agents[0].tool("apps")[0], "and the user has the front back after", agents[0].tool("apps")[0]); start = log("person")["lost"]
+
 agents[1].p.kill(); agents[1].p.wait(); b = Agent(); o = b.act("bravo", {"set": "Name", "value": "after"}); check(not o[1] and log("bravo")["name"] == "after", "an agent that is killed blocks nobody", o)
-u = log("person"); check(u["lost"] == start and "[person] front" in b.tool("apps")[0], "the user's window was in front all the time", (start, u))
+u = log("person"); check(early == began and u["lost"] == start and "[person] front" in b.tool("apps")[0], "the user's window was in front all the time but for that", (began, early, start, u))
 [a.close() for a in [agents[0], *agents[2:], b]]; [p.kill() for p in apps]
 try: done()
 except SystemExit as e: sys.stdout.flush(); os._exit(e.code)
