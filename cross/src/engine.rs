@@ -389,7 +389,7 @@ impl<P: Platform> Engine<P> {
         if to == from || !to.is_some_and(|id| self.was_there(act, id.split('c').next().unwrap_or(&id))) { return Ok(t); }
         let left = self.leave_written(act, false);
         // Then nothing more is pressed.
-        if let Some(why) = act.lost.take() { act.miss = Miss::Final; return Err(why); }
+        if let Some(why) = act.lost.clone() { act.miss = Miss::Final; return Err(why); }
         if left { self.resolve(act, r, need) } else { Ok(t) }
     }
 
@@ -401,23 +401,30 @@ impl<P: Platform> Engine<P> {
         if self.p.alive(&e) { return false; }
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         if same(&old, &said) { return false; }
-        // While the app draws, what takes its place may not be there yet, not have its name, or not yet say what it holds.
-        let (app, mut there, mut now) = (act.app.clone(), None, String::new());
-        self.until(&app, 1500, |s| {
-            there = s.now(act, &e).filter(|n| s.p.alive(n));
-            if let Some(n) = &there { now = s.p.text(n); }
-            there.is_some() && (same(&now, &said) || same(&now, &old))
-        });
-        let why = match there {
-            Some(n) if same(&now, &old) => {
-                self.wrote = None;
-                if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
-                match self.set(act, &n, &v) { Ok(()) => return true, Err(why) => format!("it could not be set again: {why}") }
+        let (app, mut turn) = (act.app.clone(), 0);
+        let why = loop {
+            // While the app draws, what takes its place may not be there yet, not have its name, or not yet say what it holds.
+            let (mut there, mut now) = (None, String::new());
+            self.until(&app, 1500, |s| {
+                there = s.now(act, &e).filter(|n| s.p.alive(n));
+                if let Some(n) = &there { now = s.p.text(n); }
+                there.is_some() && (same(&now, &said) || same(&now, &old))
+            });
+            match there {
+                Some(n) if same(&now, &old) => {
+                    self.wrote = None;
+                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
+                    let Err(why) = self.set(act, &n, &v) else { return true };
+                    turn += 1;
+                    // The app may draw it anew once more while it is being written again: then once it has come to rest.
+                    if act.miss != Miss::Undone || turn == 3 || stopped() || Instant::now() >= act.end { break format!("it could not be set again: {why}"); }
+                    self.p.quiet(&app, 600);
+                }
+                // It has it, perhaps written its own way.
+                Some(n) if same(&now, &said) || hidden(&now) || took(&now, &said, &old) => { self.wrote = Some((n, v, old)); return false; }
+                Some(_) => break format!("the new one reads \"{}\"", clip(&now, 60)),
+                None => break "what took its place cannot be found".into(),
             }
-            // It has it, perhaps written its own way.
-            Some(n) if same(&now, &said) || hidden(&now) || took(&now, &said, &old) => { self.wrote = Some((n, v, old)); return false; }
-            Some(_) => format!("the new one reads \"{}\"", clip(&now, 60)),
-            None => "what took its place cannot be found".into(),
         };
         self.wrote = None;
         act.lost = Some(format!("what was written cannot be confirmed: the app drew the box anew before it was left, and {why}"));
@@ -1590,23 +1597,35 @@ impl<P: Platform> Engine<P> {
     fn run_all(&mut self, act: &mut Act, steps: &[Step], first: u32, before: &Screen<P::El>, a: &Value) -> Res<Reply> {
         let trace = std::env::var_os("CU_TRACE").is_some();
         let (mut done, mut out, mut failed) = (vec![], String::new(), false);
+        // The last step that wrote something: what cannot be confirmed later is that one's.
+        let mut wrote = None;
+        let not_run = |left: usize| if left > 0 { format!("{left} later step{} not run\n", if left == 1 { "" } else { "s" }) } else { String::new() };
         for (i, step) in steps.iter().enumerate() {
             let t = Instant::now();
-            let r = self.carry_out(act, step).and_then(|()| act.lost.take().map_or(Ok(()), Err));
+            let r = self.carry_out(act, step);
             let said = self.describe(act, step);
             if trace { eprintln!("{:.0} ms  {said}", t.elapsed().as_secs_f64() * 1000.0); }
-            if let Err(e) = r {
-                let left = steps.len() - i - 1;
-                out = format!("step {} ({said}) failed: {e}\n{}", i + 1, if left > 0 { format!("{left} later step{} not run\n", if left == 1 { "" } else { "s" }) } else { String::new() });
+            if let Some(why) = act.lost.take() {
+                let ran = i + usize::from(r.is_ok());
+                if r.is_ok() { done.push(said.clone()); }
+                let at = wrote.unwrap_or(i);
+                let what = if at < done.len() { done.remove(at) } else { said };
+                out = format!("step {} ({what}) failed: {why}\n{}", at + 1, not_run(steps.len() - ran));
                 failed = true;
                 break;
             }
+            if let Err(e) = r {
+                out = format!("step {} ({said}) failed: {e}\n{}", i + 1, not_run(steps.len() - i - 1));
+                failed = true;
+                break;
+            }
+            if matches!(step, Step::Set(..) | Step::Type(..) | Step::Replace { .. }) { wrote = Some(i); }
             done.push(said);
         }
         if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) {
             // What was written counts only once the box is left.
             if self.wrote.is_some() || self.filled.as_ref().is_some_and(|f| f.1) { let _ = self.settle(act, None); }
-            if let Some(why) = act.lost.take() { out += &format!("failed: {why}\n"); failed = true; }
+            if let Some(why) = act.lost.take() { out += &format!("step {} failed: {why}\n", wrote.unwrap_or(0) + 1); failed = true; }
             let notes: String = act.notes.iter().map(|n| format!("note: {n}\n")).collect();
             return if failed { Err(out + &notes) } else { Ok(if notes.is_empty() { "ok".to_string() } else { format!("ok\n{notes}") }.into()) };
         }
@@ -1615,10 +1634,13 @@ impl<P: Platform> Engine<P> {
         // It has its own to say about a box that is left only now.
         let after = self.settle(act, if same_app { Some(before) } else { None });
         // What could not be confirmed only now is not among what was done.
-        let lost = act.lost.take();
-        if let Some(why) = &lost { out += &format!("failed: {why}\n"); failed = true; }
-        let did = if lost.is_some() { "sent" } else { "did" };
-        match done.len() { 0 => {} n if n > 6 => out += &format!("{did}: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("{did}: {}\n", done.join("; ")) }
+        if let Some(why) = act.lost.take() {
+            let at = wrote.unwrap_or(0);
+            let what = if at < done.len() { format!(" ({})", done.remove(at)) } else { String::new() };
+            out += &format!("step {}{what} failed: {why}\n", at + 1);
+            failed = true;
+        }
+        match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
         for n in &act.notes { out += &format!("note: {n}\n"); }
         match after {
             Err(_) => out += &format!("{} has closed", act.app.name),

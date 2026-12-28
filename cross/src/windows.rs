@@ -290,24 +290,19 @@ impl Turn {
             let h = CreateMutexW(None, false, PCWSTR(n.as_ptr())).ok()?;
             let end = Instant::now() + Duration::from_millis(ms);
             loop {
-                if matches!(WaitForSingleObject(h, 5), WAIT_OBJECT_0 | WAIT_ABANDONED) { return Some(Turn(h)); }
+                // Whoever has waited longest is next, as long as nobody leaves the queue to look at the clock: so that is done rarely.
+                if matches!(WaitForSingleObject(h, end.saturating_duration_since(Instant::now()).as_millis().clamp(5, 100) as u32), WAIT_OBJECT_0 | WAIT_ABANDONED) { return Some(Turn(h)); }
                 if Instant::now() > end || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { let _ = CloseHandle(h); return None; }
             }
         }
     }
 }
-/// How many agents may read a whole window at the same moment. Reads slow each other down by more than they save: five at once took
-/// 12 s where one took 0.5 s, until Windows gave up on them and the window seemed to have nothing in it.
-const READERS: usize = 2;
-/// A place among the readers. After a while without one it is read all the same: one that hangs must not stop the others.
-fn reader() -> Option<Turn> {
-    let n = std::env::var("CU_READERS").ok().and_then(|n| n.parse().ok()).unwrap_or(READERS);
-    if n == 0 { return None; }
-    let end = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < end && !crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) {
-        for i in 0..n { if let Some(t) = Turn::take(&format!("read-{i}"), 0) { return Some(t); } }
-    }
-    None
+/// Agents read their windows one after another. Together they slow each other down by far more than they save: a window with a list of
+/// 500 files took 0.3 s for one agent and 8 to 12 s for five at once, until Windows gave up and the window seemed to have nothing in it.
+/// After a while without a turn it is read all the same: an app that hangs must not stop the agents in the others.
+fn reader(h: HWND) -> Option<Turn> {
+    if std::env::var_os("CU_READERS").is_some_and(|n| n == "0") || !answers(h) { return None; }
+    Turn::take("read", 4000)
 }
 impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0); let _ = CloseHandle(self.0); } } }
 
@@ -1494,7 +1489,7 @@ impl Platform for Windows {
         let Ok(top) = (unsafe { self.uia.ElementFromHandle(h) }) else { let mut t = bare(false); t.root.children = plain_controls(h, gui(h).hwndFocus); return Ok(t) };
         let pid = app_pid(h);
         let read = |x: &Self| -> Option<(Node<El>, bool)> {
-            let _place = reader();
+            let _turn = reader(h);
             let request = if options.search.is_some() { &x.all } else { &x.view };
             let s = match request.as_ref().and_then(|r| unsafe { top.BuildUpdatedCache(r) }.ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
             let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false, names: HashMap::new() };
