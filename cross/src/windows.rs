@@ -1415,10 +1415,6 @@ fn write_over(h: HWND, text: &[u16]) -> bool {
 
 /// A standard text box: takes text messages.
 fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
-fn needs_after_leave_class(kind: &str) -> bool {
-    let kind = kind.to_lowercase();
-    kind.contains("windowsforms") && kind.contains(".edit.")
-}
 
 #[allow(non_upper_case_globals)]
 impl Platform for Windows {
@@ -1636,20 +1632,6 @@ impl Platform for Windows {
         self.stirred.set(Some(Instant::now()));
         if !self.take_keys(top, &up) { return false; }
         self.wait(top, 400, &|| !has(&x))
-    }
-
-    fn after_leave(&mut self, app: &AppInfo, el: &El) {
-        // WinForms raises Validated synchronously when focus moves, but applications are
-        // allowed to defer their state update. The fuzz app intentionally does this in
-        // its slow mood, with a timer of up to 620 ms. `quiet` is an upper bound and
-        // can return as soon as the app is idle, so use a short explicit deadline here.
-        // This delay applies only to WinForms edits and leaves WPF, browsers, and other
-        // native controls on their existing latency path.
-        let Some(h) = el.hwnd() else { return };
-        if needs_after_leave_class(&class(h)) {
-            self.quiet(app, 100);
-            std::thread::sleep(Duration::from_millis(650));
-        }
     }
 
     fn far_row(&mut self, w: &Window<El>, name: &str) -> Option<El> {
@@ -2250,20 +2232,6 @@ fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x
 /// All that is written on a page, or the first of it.
 fn page_says(page: &IUIAutomationElement) -> Option<String> { El::of(page.clone()).pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, 20000)) }
 fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
-
-#[cfg(test)]
-mod tests {
-    use super::needs_after_leave_class;
-
-    #[test]
-    fn delayed_validation_wait_is_limited_to_winforms_edits() {
-        assert!(needs_after_leave_class("WindowsForms10.EDIT.app.0.378734a"));
-        assert!(needs_after_leave_class("windowsforms10.edit.app.0.378734a"));
-        assert!(!needs_after_leave_class("Edit"));
-        assert!(!needs_after_leave_class("Chrome_WidgetWin_1"));
-        assert!(!needs_after_leave_class("WindowsForms10.BUTTON.app.0.378734a"));
-    }
-}
 
 /// Every app in the Start menu: its name, and what starts it.
 fn start_menu() -> Vec<(String, String)> {
