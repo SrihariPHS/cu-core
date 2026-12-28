@@ -178,7 +178,31 @@ impl<P: Platform> Engine<P> {
                 if let Some(w) = windows.iter().find(|w| !before.contains(&w.key)) {
                     self.apps.entry(app.pid).or_default().window = Some(w.key);
                     self.p.quiet(&app, 600);
-                    return Ok(app);
+                    // Store apps can replace their startup frame after it first
+                    // appears. Re-read the app identity once the launch has
+                    // quieted so the following state/act uses the replacement
+                    // process when Windows has already exposed it.
+                    let mut stable = self.find_app(q).ok().flatten().and_then(|candidate| self.p.windows(&candidate).ok().filter(|all| !all.is_empty()).map(|_| candidate));
+                    if stable.is_none() {
+                        stable = self.find_app(&app.name).ok().flatten().and_then(|candidate| self.p.windows(&candidate).ok().filter(|all| !all.is_empty()).map(|_| candidate));
+                    }
+                    // ApplicationFrameHost is only a bootstrap process. If it
+                    // is still the identity we found, wait for Windows to
+                    // publish the app process that replaces it. This branch is
+                    // limited to that transition and is skipped for ordinary
+                    // desktop apps.
+                    if app.id.eq_ignore_ascii_case("ApplicationFrameHost") && stable.as_ref().is_some_and(|candidate| candidate.pid == app.pid) {
+                        let end = Instant::now() + Duration::from_millis(2000);
+                        while Instant::now() < end && !stopped() {
+                            sleep(20);
+                            let candidate = self.find_app(q).ok().flatten().or_else(|| self.find_app(&app.name).ok().flatten());
+                            if let Some(candidate) = candidate.filter(|candidate| candidate.pid != app.pid && self.p.windows(candidate).is_ok_and(|all| !all.is_empty())) {
+                                stable = Some(candidate);
+                                break;
+                            }
+                        }
+                    }
+                    return Ok(stable.unwrap_or(app));
                 }
                 // A running app may open a document in a window it already has: give it a moment, then take that.
                 if !windows.is_empty() && fallback.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1500) { return Ok(app); }
@@ -206,7 +230,18 @@ impl<P: Platform> Engine<P> {
 
     /// This agent's window in the app: the one it used last if it still exists, else the one the app is working in.
     fn window(&mut self, app: &AppInfo) -> Res<(Window<P::El>, Vec<Window<P::El>>)> {
-        let all = self.p.windows(app)?;
+        let mut all = self.p.windows(app)?;
+        // A UWP startup frame can disappear for a short transition while its
+        // replacement is being installed. Retry only for that genuinely empty
+        // case, so the ordinary path remains unchanged and has no added wait.
+        if all.is_empty() {
+            let end = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < end && !stopped() {
+                sleep(20);
+                all = self.p.windows(app)?;
+                if !all.is_empty() { break; }
+            }
+        }
         let own = self.apps.get(&app.pid).and_then(|m| m.window);
         let modal = all.iter().find(|w| w.modal);
         let w = modal.or_else(|| all.iter().find(|w| Some(w.key) == own && !w.popup)).or_else(|| all.iter().find(|w| w.focused && !w.popup))
@@ -310,7 +345,16 @@ impl<P: Platform> Engine<P> {
         // A window can be there before anything in it is.
         let end = Instant::now() + Duration::from_millis(2500);
         while Instant::now() < end && !stopped() && self.read(&app, None, false)?.entries.iter().filter(|e| !e.is_note()).count() < 3 { sleep(60); }
-        let mut r = self.state(&serde_json::json!({"app": app.pid.to_string()}))?;
+        let mut r = match self.state(&serde_json::json!({"app": app.pid.to_string()})) {
+            Ok(r) => r,
+            Err(first) => {
+                // The bootstrap PID of a Store app can disappear between the
+                // launch reply and this first state read. Resolve the app by
+                // its requested name once more before surfacing the failure.
+                let Some(current) = self.find_app(arg(a, "app").unwrap_or(""))? else { return Err(first) };
+                self.state(&serde_json::json!({"app": current.pid.to_string()}))?
+            }
+        };
         if let Some(note) = shown { r.text = format!("note: {note}\n{}", r.text); }
         Ok(r)
     }
