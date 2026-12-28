@@ -1,21 +1,37 @@
 # Benchmarks
 
-## Current verification and limits
+## cu-core 3.3.0 beside Cua Driver 0.87.0 (2026-12-27)
 
-The current candidate has local protocol coverage for MCP reconnects, text-only negotiation, bounded browser target discovery,
-loopback WebSocket validation, oversized responses, and timeout handling. The checked-in suites pass on this Mac with `make all`,
-`python3 tests/client.py`, `python3 tests/browser_transport.py`, and Python compilation of the test suites.
+Eight tasks from Cua's own Mac benchmark, three tries each, in one macOS VM: the same model (Claude Sonnet 5.5), the same words, turns taken in
+who goes first. A window of somebody who types lies in front, and is watched every 50 ms. This was cu-core 3.3.0 as it was before the browser
+tools and before the fix below.
 
-These checks are regression tests. They are not a neutral Cua Driver comparison. The historical tables below were created during
-development, use small samples, and include development-selected seeds. Model wall time mixes driver latency with model reasoning.
-The old benchmark harness also contains protocol-only task passes and fixed waits, so those numbers should not be read as a broad
-reliability or speed guarantee.
+| | cu-core | Cua Driver |
+|---|---|---|
+| done, all 8 tasks | **18/24** | 15/24 |
+| done, 5 short tasks | 15/15 | 15/15 |
+| time, 5 short tasks | **10.4 s** | 15.2 s |
+| calls, 5 short tasks | **5.3** | 8.7 |
+| cost, all 24 tries | **$3.75** | $5.49 |
+| tries in which the user was disturbed | 8 | **3** |
 
-The latest Windows redraw/focus failure was a real silent mis-target in WinForms. A target re-resolution and focus repair is now in
-the source at commit `63706b1`, but a fresh Windows fuzz run after that change is still required before reporting zero wrong actions.
-Linux and Windows cannot be compiled on this Mac without the cross toolchain. The macOS browser batch is intentionally limited to
-an existing local Chromium DevTools endpoint. It does not yet provide Cua's isolated browser profiles, persistent browser sessions,
-runtime grants, stable generation tokens, native Wayland backend, or full structured effect contract.
+Of the three long tasks cu-core did one every time and Cua none; neither did the other two. Eight tasks on one machine are few, and cu-core had been
+run on this set before, so read it as a sign and not as proof.
+
+**What disturbed the user.** Of the 8, 6 were a window that came up, one an app that took the front, and one a changed clipboard. In one try a window
+stayed over the user's for 6.5 s: the question it asked came after cu-core had stopped looking. And once a window had stayed up, the next act took that
+for the user's own order and left it so. Both are fixed. The longest time a window lay over the user's, on a test app looked at about once a millisecond:
+
+| | before | now |
+|---|---|---|
+| typing in a box (10 times) | 1327 ms | 0 ms |
+| choosing in a drop-down (10) | 1135 ms | 34 ms |
+| a question that comes late | 1020 ms | 0 ms |
+| a click at a place (10) | 47 ms | 49 ms |
+
+"Now" is one run each of `tests/behind.py`, which fails above 150 ms; other runs of clicks and drop-downs gave 15 to 46 ms. So a click at a place or a
+drop-down can still show the window for a picture or two of the screen. Cua Driver shows nothing there: it types the option instead of
+opening the menu. The comparison has not been run again since.
 
 ## The Mac side after 3.2: faster, and fewer false "did" (2026-12-26)
 
