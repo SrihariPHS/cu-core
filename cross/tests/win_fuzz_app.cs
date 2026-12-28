@@ -11,7 +11,6 @@ class Control { public int id, style; public string kind, name, on; public doubl
 abstract class Host {
     public int seed = -1; public string mood = ""; public List<Control> controls = new List<Control>(); public Dictionary<int, object> state = new Dictionary<int, object>(); public HashSet<int> open = new HashSet<int>();
     static readonly Random dice = new Random(); static readonly JavaScriptSerializer json = new JavaScriptSerializer(); readonly Queue<string> post = new Queue<string>(); int n; protected bool drawing; readonly string at;
-    public static void Log(string s) { try { System.IO.File.AppendAllText(Environment.GetEnvironmentVariable("CU_USER_LOG") + ".app", (uint)Environment.TickCount + " " + s + "\n"); } catch (System.IO.IOException) { } } /* TEMP */
     protected Host(string port) { at = "http://127.0.0.1:" + port; }
     protected abstract void Draw(); protected abstract void Later(int ms, Action go); protected abstract void Banner(string text); public abstract void Run();
     protected void Start() {
@@ -44,12 +43,11 @@ abstract class Host {
         Redraw(); Send();
     }
     int drawn;
-    protected void Redraw() { drawn++; drawing = true; Log("draw begin"); try { Draw(); } finally { drawing = false; Log("draw end"); } }
+    protected void Redraw() { drawn++; drawing = true; try { Draw(); } finally { drawing = false; } }
     void Send() { var s = json.Serialize(new Dictionary<string, object> { { "n", ++n }, { "seed", seed }, { "state", state.ToDictionary(k => k.Key.ToString(), k => k.Value) }, { "open", open.ToDictionary(k => k.ToString(), k => true) } }); lock (post) post.Enqueue(s); }
     /* The app hears of it now, or in a while; `all`: this kind of control is drawn anew by a page that does so. If everything was drawn
        meanwhile, from what the app knew then, it is drawn once more: an app that goes on showing what it no longer holds is wrong by itself. */
     protected void Commit(Control c, Func<object, object> v, bool all = true, bool part = false) {
-        Log("commit " + c.name + " drawing=" + drawing + " known=" + controls.Contains(c) + " value=" + (c.kind == "cells" ? "" : Convert.ToString(v(state[c.id]))));
         if (drawing || !controls.Contains(c)) return; /* a box of the page before may be left only now */ int page = seed, was = drawn;
         Action go = () => { if (page != seed) return; state[c.id] = v(state[c.id]); Send(); if (all && mood == "redraw") Later(0, () => { if (page == seed) Redraw(); }); else if (part || drawn != was) Later(0, () => { if (page == seed) Redraw(); }); };
         if (mood == "slow") InOrder(c.id, go); else go();
@@ -148,7 +146,7 @@ class Forms : Host {
         switch (c.kind) {
         case "text": return Label(c, Box(c, false));
         case "area": return Label(c, Box(c, true));
-        case "number": { var n = new F.NumericUpDown { Minimum = (decimal)c.min, Maximum = (decimal)c.max, Increment = (decimal)c.step, Value = decimal.Parse(Text(c), CultureInfo.InvariantCulture) }; n.Enter += (s, e) => Log("enter " + c.name + " " + n.Controls[1].Handle); n.Leave += (s, e) => Log("leave " + c.name + " " + n.Controls[1].Handle + " drawing=" + drawing); n.Controls[1].LostFocus += (s, e) => Log("lostfocus " + c.name + " " + s.GetHashCode() + " text=" + n.Controls[1].Text + " drawing=" + drawing); n.Controls[1].GotFocus += (s, e) => Log("gotfocus " + c.name + " " + n.Controls[1].Handle); n.Controls[1].TextChanged += (s, e) => Log("textchanged " + c.name + " " + n.Controls[1].Handle + " " + n.Controls[1].Text + " drawing=" + drawing); n.ValueChanged += (s, e) => { var v = n.Value.ToString("0", CultureInfo.InvariantCulture); Commit(c, x => v); }; return Label(c, n); }
+        case "number": { var n = new F.NumericUpDown { Minimum = (decimal)c.min, Maximum = (decimal)c.max, Increment = (decimal)c.step, Value = decimal.Parse(Text(c), CultureInfo.InvariantCulture) }; n.ValueChanged += (s, e) => { var v = n.Value.ToString("0", CultureInfo.InvariantCulture); Commit(c, x => v); }; return Label(c, n); }
         case "range": { var r = new F.TrackBar { Minimum = (int)c.min, Maximum = (int)c.max, SmallChange = (int)c.step, LargeChange = (int)c.step, TickFrequency = (int)c.step, Value = int.Parse(Text(c)) }; r.ValueChanged += (s, e) => { var v = r.Value.ToString(); Commit(c, x => v); }; return Label(c, r); }
         case "date": { var d = new F.DateTimePicker { Format = F.DateTimePickerFormat.Short, Value = DateTime.Parse(Text(c), CultureInfo.InvariantCulture) }; d.ValueChanged += (s, e) => { var v = d.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); Commit(c, x => v, false); }; return Label(c, d); }
         case "select": { var s = new F.ComboBox { DropDownStyle = F.ComboBoxStyle.DropDownList }; s.Items.AddRange(c.options); s.SelectedItem = Text(c); s.SelectedIndexChanged += (o, e) => { var v = (string)s.SelectedItem; Commit(c, x => v); }; return Label(c, s); }

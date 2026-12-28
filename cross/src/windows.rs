@@ -1415,10 +1415,6 @@ fn write_over(h: HWND, text: &[u16]) -> bool {
 
 /// A standard text box: takes text messages.
 fn edits(h: HWND) -> bool { let c = class(h).to_lowercase(); c == "edit" || c.contains(".edit.") || c.contains("richedit") }
-fn needs_after_leave_class(kind: &str) -> bool {
-    let kind = kind.to_lowercase();
-    kind.contains("windowsforms") && kind.contains(".edit.")
-}
 
 #[allow(non_upper_case_globals)]
 impl Platform for Windows {
@@ -1587,7 +1583,6 @@ impl Platform for Windows {
             return ok;
         }
         if let Some(h) = el.hwnd().filter(|h| *h != top) {
-            if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} focus hwnd={} had={}", tick(), h.0 as usize, gui(top).hwndFocus.0 as usize); }
             if gui(top).hwndFocus == h { return true; }
             let kind = class(h);
             // Browsers put their whole page in one window: that one having the keyboard says nothing about the field.
@@ -1606,7 +1601,6 @@ impl Platform for Windows {
         // A box with a window of its own is left for the next thing that takes the keyboard.
         if let Some(h) = el.hwnd().filter(|h| *h != top && edits(*h)) {
             let f = gui(top).hwndFocus;
-            if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} leave_box in hwnd={} focus={} text={:?} visible={} child={}", tick(), h.0 as usize, f.0 as usize, said(h), unsafe { IsWindowVisible(h) }.as_bool(), unsafe { IsChild(top, h) }.as_bool()); }
             // An app that draws itself anew can leave the keyboard with nobody. If somebody else has it, the box has been left already.
             let nobody = f.is_invalid() || f == top || !unsafe { IsWindowVisible(f) }.as_bool();
             if f != h && std::env::var_os("CU_TRACE").is_some() { eprintln!("{} the box to be left does not have the keyboard, {} does", tick(), if nobody { "nobody".into() } else { class(f) }); }
@@ -1617,9 +1611,7 @@ impl Platform for Windows {
             let at = all.iter().position(|x| *x == h).map_or(0, |i| i + 1);
             let able = |x: &HWND| *x != h && style(*x).0 & (WS_TABSTOP.0 | WS_VISIBLE.0 | WS_DISABLED.0) == WS_TABSTOP.0 | WS_VISIBLE.0 && unsafe { IsWindowVisible(*x).as_bool() && IsWindowEnabled(*x).as_bool() && !IsChild(*x, h).as_bool() }
                 && !(class(*x).to_lowercase().contains("button") && matches!(style(*x).0 & 0xf, 4 | 9));
-            let moved = all[at..].iter().chain(&all[..at]).filter(|x| able(x)).take(8).any(|n| { self.give_keys(top, *n); gui(top).hwndFocus != h });
-            if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} leave_box hwnd={} class={} moved={} focus={}", tick(), h.0 as usize, class(h), moved, gui(top).hwndFocus.0 as usize); }
-            return moved;
+            return all[at..].iter().chain(&all[..at]).filter(|x| able(x)).take(8).any(|n| { self.give_keys(top, *n); gui(top).hwndFocus != h });
         }
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let Some(x) = el.e.clone().filter(|x| has(x)) else { return false };
@@ -1639,24 +1631,7 @@ impl Platform for Windows {
         let Some(up) = next else { return false };
         self.stirred.set(Some(Instant::now()));
         if !self.take_keys(top, &up) { return false; }
-        let moved = self.wait(top, 400, &|| !has(&x));
-        if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} leave_box uia class={} moved={} still_focus={}", tick(), el.hwnd().map(class).unwrap_or_default(), moved, has(&x)); }
-        moved
-    }
-
-    fn after_leave(&mut self, app: &AppInfo, el: &El) {
-        // WinForms raises Validated synchronously when focus moves, but applications are
-        // allowed to defer their state update. The fuzz app intentionally does this in
-        // its slow mood, with a timer of up to 620 ms. `quiet` is an upper bound and
-        // can return as soon as the app is idle, so use a short explicit deadline here.
-        // This delay applies only to WinForms edits and leaves WPF, browsers, and other
-        // native controls on their existing latency path.
-        let Some(h) = el.hwnd() else { return };
-        if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} after_leave hwnd={} class={} needs={}", tick(), h.0 as usize, class(h), needs_after_leave_class(&class(h))); }
-        if needs_after_leave_class(&class(h)) {
-            self.quiet(app, 100);
-            std::thread::sleep(Duration::from_millis(650));
-        }
+        self.wait(top, 400, &|| !has(&x))
     }
 
     fn far_row(&mut self, w: &Window<El>, name: &str) -> Option<El> {
@@ -1742,12 +1717,7 @@ impl Platform for Windows {
             if style(h).0 & ES_READONLY as u32 != 0 { return false; }
             // As if typed: it can be undone, and the app hears of the change.
             let t = wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
-            let before = said(h);
-            let done = send(h, EM_SETSEL, 0, -1).is_some() && write_over(h, &t);
-            if std::env::var_os("CU_TRACE").is_some() {
-                eprintln!("{} set_text hwnd={} class={} before={:?} want={:?} done={} after={:?}", tick(), h.0 as usize, class(h), before, text, done, said(h));
-            }
-            return done;
+            return send(h, EM_SETSEL, 0, -1).is_some() && write_over(h, &t);
         }
         // An editor on a page changes its text when it is told to, and does not tell the page. It cannot be told from a plain box of
         // several lines, so those are written in with keys.
@@ -2262,20 +2232,6 @@ fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x
 /// All that is written on a page, or the first of it.
 fn page_says(page: &IUIAutomationElement) -> Option<String> { El::of(page.clone()).pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, 20000)) }
 fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
-
-#[cfg(test)]
-mod tests {
-    use super::needs_after_leave_class;
-
-    #[test]
-    fn delayed_validation_wait_is_limited_to_winforms_edits() {
-        assert!(needs_after_leave_class("WindowsForms10.EDIT.app.0.378734a"));
-        assert!(needs_after_leave_class("windowsforms10.edit.app.0.378734a"));
-        assert!(!needs_after_leave_class("Edit"));
-        assert!(!needs_after_leave_class("Chrome_WidgetWin_1"));
-        assert!(!needs_after_leave_class("WindowsForms10.BUTTON.app.0.378734a"));
-    }
-}
 
 /// Every app in the Start menu: its name, and what starts it.
 fn start_menu() -> Vec<(String, String)> {

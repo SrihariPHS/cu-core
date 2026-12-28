@@ -22,6 +22,4 @@ r = subprocess.run([sys.executable, os.path.join(here, "..", "..", "tests", "fuz
 [subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True) for p in started]
 crash = os.environ["CU_USER_LOG"] + ".crash"
 if os.path.exists(crash): print("the app ended with", open(crash, encoding="utf-8").read())
-applog = os.environ["CU_USER_LOG"] + ".app"  # TEMP
-if r.returncode and os.path.exists(applog): print("APP LOG\n" + open(applog).read())
 sys.exit(r.returncode)
