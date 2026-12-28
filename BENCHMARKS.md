@@ -31,7 +31,20 @@ for the user's own order and left it so. Both are fixed. The longest time a wind
 
 "Now" is one run each of `tests/behind.py`, which fails above 150 ms; other runs of clicks and drop-downs gave 15 to 46 ms. So a click at a place or a
 drop-down can still show the window for a picture or two of the screen. Cua Driver shows nothing there: it types the option instead of
-opening the menu. The comparison has not been run again since.
+opening the menu.
+
+**The five short tasks once more, with the fix** (2026-12-28, 15 tries each, same VM and model):
+
+| | cu-core 3.3.0 | Cua Driver 0.87.0 |
+|---|---|---|
+| done | 15/15 | 15/15 |
+| time | **12.1 s** | 17.5 s |
+| calls | **5.5** | 8.8 |
+| cost, all 15 | **$0.58** | $1.03 |
+| tries in which the user was disturbed | 0 | 0 |
+
+The day before, three of cu-core's 15 disturbed the user. On one of the five (a sign-up page read from a picture) Cua was a little quicker, 13.6 s to
+14.3 s. The window is looked at every 50 ms, so a flash of one picture can be missed. The three long tasks were not run again.
 
 ## The Mac side after 3.2: faster, and fewer false "did" (2026-12-26)
 
