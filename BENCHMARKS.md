@@ -1,5 +1,51 @@
 # Benchmarks
 
+## cu-core 3.3.0 beside Cua Driver 0.87.0 (2026-12-27)
+
+Eight tasks from Cua's own Mac benchmark, three tries each, in one macOS VM: the same model (Claude Sonnet 5.5), the same words, turns taken in
+who goes first. A window of somebody who types lies in front, and is watched every 50 ms. This was cu-core 3.3.0 as it was before the browser
+tools and before the fix below.
+
+| | cu-core | Cua Driver |
+|---|---|---|
+| done, all 8 tasks | **18/24** | 15/24 |
+| done, 5 short tasks | 15/15 | 15/15 |
+| time, 5 short tasks | **10.4 s** | 15.2 s |
+| calls, 5 short tasks | **5.3** | 8.7 |
+| cost, all 24 tries | **$3.75** | $5.49 |
+| tries in which the user was disturbed | 8 | **3** |
+
+Of the three long tasks cu-core did one every time and Cua none; neither did the other two. Eight tasks on one machine are few, and cu-core had been
+run on this set before, so read it as a sign and not as proof.
+
+**What disturbed the user.** Of the 8, 6 were a window that came up, one an app that took the front, and one a changed clipboard. In one try a window
+stayed over the user's for 6.5 s: the question it asked came after cu-core had stopped looking. And once a window had stayed up, the next act took that
+for the user's own order and left it so. Both are fixed. The longest time a window lay over the user's, on a test app looked at about once a millisecond:
+
+| | before | now |
+|---|---|---|
+| typing in a box (10 times) | 1327 ms | 0 ms |
+| choosing in a drop-down (10) | 1135 ms | 34 ms |
+| a question that comes late | 1020 ms | 0 ms |
+| a click at a place (10) | 47 ms | 49 ms |
+
+"Now" is one run each of `tests/behind.py`, which fails above 150 ms; other runs of clicks and drop-downs gave 15 to 46 ms. So a click at a place or a
+drop-down can still show the window for a picture or two of the screen. Cua Driver shows nothing there: it types the option instead of
+opening the menu.
+
+**The five short tasks once more, with the fix** (2026-12-28, 15 tries each, same VM and model):
+
+| | cu-core 3.3.0 | Cua Driver 0.87.0 |
+|---|---|---|
+| done | 15/15 | 15/15 |
+| time | **12.1 s** | 17.5 s |
+| calls | **5.5** | 8.8 |
+| cost, all 15 | **$0.58** | $1.03 |
+| tries in which the user was disturbed | 0 | 0 |
+
+The day before, three of cu-core's 15 disturbed the user. On one of the five (a sign-up page read from a picture) Cua was a little quicker, 13.6 s to
+14.3 s. The window is looked at every 50 ms, so a flash of one picture can be missed. The three long tasks were not run again.
+
 ## The Mac side after 3.2: faster, and fewer false "did" (2026-12-26)
 
 A MacBook Air (M5, macOS 27.2.1), Chrome behind other windows, every outcome checked by what the app or page itself logged or saved.

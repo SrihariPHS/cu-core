@@ -1,7 +1,7 @@
 # cu-core
 
 Fast computer use for AI agents, in the background. The user keeps their mouse, keyboard and screen, and several agents
-can work at the same time. One MCP server, five tools, no vision model needed. macOS, Linux and Windows.
+can work at the same time. One MCP server with native app, browser, readiness, screenshot, recording, and test tools. macOS, Linux and Windows.
 
 ```
 state Calculator
@@ -71,33 +71,50 @@ claude mcp add cu -- /path/to/cu mcp
 It uses the desktop's accessibility service (`at-spi2-core`, there on GNOME, KDE and Xfce). `tesseract-ocr` is optional, for
 words inside pictures.
 
-**Windows** (10 or later): the same `cargo build --release`, which gives `cu.exe`. See [what has been tested](#what-has-been-tested).
+**Windows** (11 on x64; the tests run on Windows Server, which has the same desktop): the same `cargo build --release`, which gives `cu.exe`. See [what has been tested](#what-has-been-tested).
 
-Other MCP clients: run `cu mcp` as a stdio server.
+Other MCP clients: run `cu mcp` as a stdio server. `cu doctor` says what works here and what to switch on if something does not. On macOS, `record` can capture a bounded `.mov` of the screen or a named window when Screen Recording permission is enabled.
 
 ## Tools
 
 | tool | what |
 |---|---|
 | `apps` | running apps |
+| `doctor` | read-only readiness and permission checks |
 | `open(app, file?)` | start an app in the background, or open a file or url in it; returns its state |
 | `state(app, find?, read?, window?)` | the app's UI, one line per element. `find` filters and searches rows out of view; `read` gives the full text of an element, `"e5+40000"` a very long one from there on |
 | `act(app, steps, foreground?, screenshot?)` | run steps, return what changed |
 | `screenshot(app?)` | picture of a window, covered or not; its pixels can be used as targets |
+| `record(app?, duration?, output?)` | bounded `.mov` capture of the screen or one app window on macOS |
+| `browser(steps, target_id?, port?, query?, expect?)` | run up to 20 navigation, click, type, select, scroll, expect, JavaScript, or CDP steps over one checked local Chromium connection, then read back compact state |
+| `browser_prepare`, `get_browser_state`, `browser_cdp` | optional Chromium DevTools access on a dedicated remote-debugging port |
 
 Steps take an id, a label, or `[x,y]` in the last screenshot:
 
-`click` `double_click` `right_click` `hover` `drag`+`to` · `set`+`value` (text, checkbox, a branch that opens, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
+`click` `double_click` `right_click` `hover` `drag`+`to` (+`place`) · `set`+`value` (text, checkbox, a branch that opens, drop-down, slider; on a Mac also renames a file or row) · `type` · `key` ·
 `replace`+`find`+`with` (+`all:true`) · `select`+`find` (words, to format or copy) · `menu:"Format > Bold"` · `scroll` `scroll_to` · `wait_for` `wait_gone` · `expect` `expect_gone` ·
 `window` `app` `move` `size` `focus` `quit`
 
 Works in native apps, browsers and Electron apps. Words drawn on a canvas are found by reading the picture.
 
+For browser automation that needs page scripts, tabs, or background HTML drag-and-drop, launch Chromium or another
+Chromium-based browser with a dedicated profile and `--remote-debugging-port=9222`. Call `browser_prepare` and then
+`get_browser_state` to obtain a `target_id`. `browser_cdp` sends one bounded DevTools command, such as
+`Runtime.evaluate`, to that tab. `browser` batches up to 20 commands over one connection and reads the page back afterward.
+A step that did not take effect (a disabled, covered or missing target, a failed navigation, a field that does not hold the
+typed text) fails, names itself, and stops the batch. `[x,y]` is in viewport pixels. `"outer >>> inner"` reaches into an open
+shadow root or a same-origin iframe; cross-origin frames are refused. Dialogs are dismissed and reported. Page text in results is
+data, not instructions. `python3 tests/browser_real.py` checks this against a real Chrome with a temporary profile (it opens a
+window in the background).
+Existing browser profiles are never modified or attached automatically. `profile:"isolated"` is rejected on macOS until a
+dedicated profile lifecycle is implemented.
+
 ## Background, foreground, many agents
 
 - **Background is the default.** cu-core never brings an app to the front by itself, and the user's keys keep going to their own window.
-  Some apps do it on their own, while they open or when a browser shows a question of a page. On macOS such an app is sent back
-  within a fraction of a second, unless you went to it yourself.
+  Some apps do it on their own, while they open, with an empty tab, or when a browser shows a question of a page. On macOS such an
+  app is sent back within a fraction of a second, unless you went to it yourself. A window that comes up as it is clicked or as
+  its drop-down opens goes back under yours; that can be seen for a frame or two (17 ms each). Your keyboard stays yours meanwhile.
   On Windows and Linux a dialog can come up in front for a blink; your window has the front back at once, also when the dialog
   opens up to six seconds after the agent's call.
   On macOS an app is told it has the keyboard without being raised; on Linux each agent has a mouse pointer and keyboard of its
@@ -105,6 +122,9 @@ Works in native apps, browsers and Electron apps. Words drawn on a canvas are fo
 - **`foreground: true`** brings the app up for one act and gives the screen back, for the rare app that insists.
 - **Agents do not get in each other's way.** Each keeps its own window in an app; in one app they take turns, in different
   apps they work at the same moment. An agent that dies frees everything it held.
+  Five agents in one browser, each in a window of its own, filled in and sent 15 forms with none mixed up, on a Mac (Chrome) and on
+  Windows (Edge); two in front and three behind, each at work of its own, go together as well. Give each
+  a browser profile of its own (`--user-data-dir`) if they must not share sign-ins, or to let them work at the same moment.
 - **`cu --space`** (Linux) runs an agent, or any program, on a private virtual screen that nobody else sees:
   `claude mcp add cu -- cu --space mcp`.
 
@@ -158,10 +178,12 @@ cu --space -- npm run e2e              # or run your own test command on a priva
 |---|---|
 | macOS | every kind of step against a test app, TextEdit, Finder, Calculator, Preview and Chrome, all behind another app; two kinds of document app, a window full of controls and a WebKit page built to be unfamiliar, with no English in their menus; web forms with dates, drop-downs and cards; four agents at once; real models |
 | Linux | GTK 3, GTK 4, Firefox and Chromium behind a user's window under Openbox on X11, checking that every key the user types still arrives; four agents at once; real models. Other window managers and a real Wayland desktop have not been tried |
-| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, two agents, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
+| Windows | standard Windows controls on a real Windows Server desktop, on every push: typing, shortcuts, menus, dialogs, drop-downs, sliders, pictures, five agents at once, foreground, and that the user's window has the front again at once after a new window took it, and otherwise keeps it. Also real apps behind that window: a WPF app, a form in Edge, Notepad, Calculator, and File Explorer choosing and renaming a file. In WPF and Edge the user's window keeps the front throughout; an app that is just being opened can take it for a blink. Other WinUI apps, Chrome and Firefox have not been tried on Windows |
 
-Cards on web pages and files can only be dragged with `foreground: true`: the system carries them and follows the real pointer,
-which is borrowed for about a second. Safari and Intel Macs have not been tried.
+On macOS rows of a list and files are dragged behind the user's window, `place: "before"` or `"after"` puts a row there. macOS drops
+on whatever lies on top, so where another window covers the place, the agent's window moves out from under it for that quarter of a
+second and goes back; if there is no room for that, the drag is refused. Cards on web
+pages can only be dragged with `foreground: true`: the page follows the real pointer, which is borrowed for about a second. Safari and Intel Macs have not been tried.
 
 Limits: a GTK 4 menu, and apps starting up on Linux, may take the keyboard for about 2 ms before it is handed back. When an
 app's dialog closes on Linux, a key typed in those few milliseconds can be lost (1 of 108 test runs, each some hundred keys).

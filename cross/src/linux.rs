@@ -98,6 +98,11 @@ impl Linux {
     }
 
     fn x(&mut self) -> Res<&mut X> { self.x.as_mut().ok_or_else(|| "keys, mouse and pictures need X11 or XWayland; here use click, set and menu on ids".into()) }
+    /// X, for what is done to this window. A program that draws on Wayland itself has no window there.
+    fn x_of(&mut self, key: u64) -> Res<&mut X> {
+        if key >> 63 == 1 && wayland() { return Err("this is a native Wayland window: keys, mouse and pictures cannot reach it; use click, set and menu on ids".into()); }
+        self.x()
+    }
 
     fn watch(&mut self, on: bool) {
         if self.watching == on { return; }
@@ -266,6 +271,8 @@ fn role(r: &Raw) -> &'static str {
     }
 }
 
+fn wayland() -> bool { std::env::var_os("WAYLAND_DISPLAY").is_some() }
+
 fn name_of_process(pid: u32) -> String { std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim().into() }
 
 impl Platform for Linux {
@@ -378,7 +385,8 @@ impl Platform for Linux {
             }
             wave = next;
         }
-        if read.all.is_empty() { return Err("the app did not answer".into()); }
+        // An app that answers nothing has not shown an empty window.
+        if read.all.first().is_none_or(|(r, ..)| r.role == 0) { return Ok(Tree { root: Node::new(window.el.clone(), "Window"), busy: false, partial: true }); }
         if self.warm(&read) { return self.tree(window, options); }
         let mut nodes = self.details(&read);
         self.dates(&read, &mut nodes);
@@ -747,7 +755,7 @@ impl Platform for Linux {
 
     fn begin_input(&mut self, w: &Window<El>) -> Res<()> {
         let (key, chromium) = (w.key as u32, self.app_of(&w.el).is_some_and(|a| a.toolkit == "Chromium"));
-        let x = self.x()?;
+        let x = self.x_of(w.key)?;
         if chromium { x.be_heard(); }
         x.focus(key)
     }
@@ -769,10 +777,10 @@ impl Platform for Linux {
         }
         // A covered window is lifted for a moment: two agents doing that at once could click into each other's.
         let _alone = lock("pointer", 5000).ok_or("another agent kept the pointer busy; try again")?;
-        self.x()?.mouse(key, at, what, mods)
+        self.x_of(w.key)?.mouse(key, at, what, mods)
     }
-    fn key(&mut self, w: &Window<El>, key: &str, mods: Mods) -> Res<()> { let at = w.key as u32; self.all_selected = (key == "a" && mods == Mods { ctrl: true, ..Mods::default() }).then_some(w.key); self.x()?.key(at, key, mods) }
-    fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> { let at = w.key as u32; self.all_selected = None; self.x()?.type_text(at, text) }
+    fn key(&mut self, w: &Window<El>, key: &str, mods: Mods) -> Res<()> { let at = w.key as u32; self.all_selected = (key == "a" && mods == Mods { ctrl: true, ..Mods::default() }).then_some(w.key); self.x_of(w.key)?.key(at, key, mods) }
+    fn type_text(&mut self, w: &Window<El>, text: &str) -> Res<()> { let at = w.key as u32; self.all_selected = None; self.x_of(w.key)?.type_text(at, text) }
 
     fn turn(&self, name: &str, ms: u64) -> Option<std::fs::File> { lock(&on_this_screen(name), ms) }
     fn front(&mut self) -> Option<u64> { self.x.as_ref().map(|x| x.active() as u64).filter(|w| *w != 0) }
@@ -781,7 +789,9 @@ impl Platform for Linux {
     fn place(&mut self, w: &Window<El>, at: Option<Point>, size: Option<Point>) -> bool { self.x.as_ref().is_some_and(|x| x.place(w.key as u32, at, size)) }
 
     fn capture(&mut self, w: Option<&Window<El>>) -> Res<Picture> {
-        let x = self.x()?;
+        // What XWayland has as the whole screen is black.
+        if w.is_none() && wayland() { return Err("Wayland does not give out a picture of the whole screen: name an app".into()); }
+        let x = match w { Some(w) => self.x_of(w.key)?, None => self.x()? };
         let Some(key) = w.map(|w| w.key as u32) else { return x.capture(None) };
         let mut p = x.capture(Some(key))?;
         // With the app's open menus on it, as a person would see it.
@@ -800,11 +810,17 @@ impl Platform for Linux {
         let (w, h) = (p.w * 2, p.h * 2);
         let mut image = format!("P5\n{w} {h}\n255\n").into_bytes();
         for y in 0..h { for x in 0..w { let i = ((y / 2) * p.w + x / 2) * 3; image.push(((p.rgb[i] as u32 * 30 + p.rgb[i + 1] as u32 * 59 + p.rgb[i + 2] as u32 * 11) / 100) as u8); } }
-        let mut pipe = child.stdin.take().unwrap();
+        let (mut pipe, mut said) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
         std::thread::spawn(move || { let _ = pipe.write_all(&image); });
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let (tell, out) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let mut out = vec![]; let _ = std::io::Read::read_to_end(&mut said, &mut out); let _ = tell.send(out); });
+        // One that is stuck must not hold the agent for ever.
+        let out = out.recv_timeout(Duration::from_secs(30));
+        if out.is_err() { let _ = child.kill(); }
+        let _ = child.wait();
+        let out = out.map_err(|_| "reading text from the picture took too long")?;
         let mut lines: Vec<(String, String, Rect)> = vec![];
-        for l in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
+        for l in String::from_utf8_lossy(&out).lines().skip(1) {
             let c: Vec<&str> = l.split('\t').collect();
             if c.len() < 12 || c[0] != "5" || c[11].trim().is_empty() || c[10].parse::<f64>().unwrap_or(0.0) < 30.0 { continue; }
             let n: Vec<f64> = c[6..10].iter().map(|v| v.parse::<f64>().unwrap_or(0.0) / 2.0).collect();

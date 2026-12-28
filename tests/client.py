@@ -56,6 +56,18 @@ r = subprocess.run([ROOT + "/build/cu", "--help"], capture_output=True, text=Tru
 q = subprocess.Popen([ROOT + "/build/cu", "state", "X"], env={**os.environ, "CU_SOCK": path}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 c = server.accept()[0]; c.recv(100); c.close(); assert q.wait(3) == 1 and "before it answered" in q.stderr.read(); print("ok   no answer is an error")
 far = "/tmp/" + "x" * 200; r = subprocess.run([ROOT + "/build/cu", "ping"], env={**os.environ, "CU_SOCK": far}, capture_output=True, text=True, timeout=5); assert r.returncode and "too long" in r.stderr; print("ok   a path that is too long is refused, not cut short")
+# Text-only is negotiated per MCP connection, including after a daemon restart.
+q = subprocess.Popen([ROOT + "/build/cu", "--text-only", "mcp"], env={**os.environ, "CU_SOCK": path}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+c = server.accept()[0]; f = c.makefile("rw")
+assert json.loads(f.readline()) == {"jsonrpc": "2.0", "method": "cu/options", "params": {"text_only": True}}
+q.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}\n'); q.stdin.flush(); assert f.readline()
+f.close(); c.close(); r = json.loads(q.stdout.readline()); assert r["id"] == 1 and r["result"]["isError"]; print("ok   text-only preface reports an interrupted call")
+c = server.accept()[0]; f = c.makefile("rw"); assert json.loads(f.readline()) == {"jsonrpc": "2.0", "method": "cu/options", "params": {"text_only": True}}
+q.stdin.write('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}\n'); q.stdin.flush(); m = json.loads(f.readline()); f.write(json.dumps({"jsonrpc":"2.0","id":m["id"],"result":{"content":[{"type":"text","text":"ok"}]}}) + "\n"); f.flush()
+assert json.loads(q.stdout.readline())["id"] == 2; q.stdin.close(); assert q.wait(3) == 0; print("ok   text-only preface is repeated after reconnect")
+q = subprocess.Popen([ROOT + "/build/cu", "mcp", "--text-only"], env={**os.environ, "CU_SOCK": path}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+c = server.accept()[0]; f = c.makefile("r")
+assert json.loads(f.readline())["params"]["text_only"] is True; q.stdin.close(); f.close(); c.close(); assert q.wait(3) == 0; print("ok   suffix text-only syntax negotiates the same mode")
 server.close(); os.remove(path)
 
 # The daemon and what is at its socket's place.

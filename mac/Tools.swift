@@ -15,9 +15,6 @@ func state(_ args: [String: Any]) throws -> Reply {
     let app = try appFor(args)
     let pid = app.processIdentifier
     Session.current.host?.pid = pid
-    guard AXIsProcessTrusted() else {
-        throw CUError("cu-core has no Accessibility permission: System Settings > Privacy & Security > Accessibility > enable CuCore")
-    }
     if let path = args["menu"] as? String { return Reply(text: try listMenu(pid, path)) }
     if let title = args["window"] as? String, !title.isEmpty { memory(pid).window = try withTurn(pid) { try window(titled: title, pid) } }
     if let id = args["read"] as? String, !id.isEmpty { return Reply(text: try fullText(pid, id)) }
@@ -110,7 +107,7 @@ func describe(_ step: Step, _ mem: AppMemory) -> String {
     switch step {
     case .click(let r, let right, let count, let times, _): return (right ? "right-click " : count > 1 ? "double-click " : "click ") + name(r) + (times > 1 ? " x\(times)" : "")
     case .hover(let r): return "hover " + name(r)
-    case .drag(let a, let b, _): return "drag \(name(a)) to \(name(b))"
+    case .drag(let a, let b, _, let place): return "drag \(name(a)) \(place ?? "to") \(name(b))"
     // Not what was typed: it can be a password, and this line ends up in logs. What a field reads now is in the change.
     case .set(let r, _): return "set " + name(r)
     case .type(let s, let into): return "type \(s.count) character\(s.count == 1 ? "" : "s")" + (into.map { " into " + name($0) } ?? "")
@@ -184,6 +181,7 @@ private func act(_ app: NSRunningApplication, _ steps: [Step], _ args: [String: 
         if failure.isEmpty { return Reply(text: notes.isEmpty ? "ok" : "ok\n" + notes) } else { throw CUError(failure + notes) }
     }
     var out = failure
+    if quiet.fails, !Session.current.toldSeen, !isFront(pid) { Session.current.toldSeen = true; out += "note: this Mac does not let cu-core hide menus and clicks from the user: a window you work in may come up for a moment. The steps themselves are not affected\n" }
     if done.count > 6 { out += "did: \(done.count) steps (\(done.prefix(2).joined(separator: "; ")); ... \(done.last!))\n" }
     else if !done.isEmpty { out += "did: " + done.joined(separator: "; ") + "\n" }
     if let warning = neighbours(pid) { out += warning + "\n" }
@@ -238,6 +236,43 @@ func findApp(_ name: String) -> URL? {
     return prefixHit
 }
 
+private func fileURL(_ path: String) -> String? {
+    let full = (path as NSString).expandingTildeInPath
+    return FileManager.default.fileExists(atPath: full) ? URL(fileURLWithPath: full).absoluteString : nil
+}
+
+/// Chromium puts itself in front whenever macOS hands it a page, whatever it was asked, and with every empty tab. An address that is
+/// entered with alt+return comes up in a tab of its own, behind the user's window. False if that is not possible: nothing has been opened then.
+private func openTab(_ app: NSRunningApplication, _ page: String) -> Bool {
+    let pid = app.processIdentifier, browsers = ["com.google.Chrome", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser"]
+    guard let id = app.bundleIdentifier, browsers.contains(where: { id == $0 || id.hasPrefix($0 + ".") }), !isFront(pid),
+          let window = topWindow(attrElement(appElement(pid), kAXFocusedWindowAttribute)), attrString(window, kAXSubroleAttribute) == "AXStandardWindow", !attrBool(window, kAXMinimizedAttribute) else { return false }
+    userKeys.begin(pid)
+    let focus = KeyFocus(), tabs = windowTabs(window)
+    defer { syncEvents(); focus.release(); userKeys.end(pid) }
+    focus.take(pid, window)
+    func onPage(_ e: AXUIElement) -> Bool { var node: AXUIElement? = e; for _ in 0..<60 { guard let n = node else { return false }; if roleOf(n) == "WebArea" { return true }; node = attrElement(n, kAXParentAttribute) }; return false }
+    func within(_ seconds: Double, _ ok: () -> Bool) -> Bool { let stop = CACurrentMediaTime() + seconds; while !ok() { if CACurrentMediaTime() > stop { return false }; nap(0.005) }; return true }
+    var box: AXUIElement?
+    func key(_ k: String) -> Bool { do { _ = try pressKey(k, pid, keys: true); return true } catch { return false } }
+    guard key("cmd+l"), within(0.8, { box = focusedElement(pid).flatMap { roleOf($0) == "TextField" && !onPage($0) ? $0 : nil }; return box != nil }), let box else { return false }
+    let was = attrString(box, kAXValueAttribute) ?? ""
+    guard setAttr(box, kAXValueAttribute, page as CFString), within(0.5, { let now = attrString(box, kAXValueAttribute) ?? ""; return now == page || now != was && !now.isEmpty }) else { return false }
+    guard key("alt+return") else { return false }
+    return within(1.5) { windowTabs(window) > tabs }
+}
+private func windowTabs(_ window: AXUIElement) -> Int {
+    var level = [window]
+    for _ in 0..<10 where !level.isEmpty {
+        if let bar = level.first(where: { roleOf($0) == "TabGroup" }) {
+            func count(_ e: AXUIElement, _ depth: Int) -> Int { attrList(e, kAXChildrenAttribute).reduce(0) { $0 + (["RadioButton", "Tab"].contains(roleOf($1)) ? 1 : depth > 0 ? count($1, depth - 1) : 0) } }
+            return count(bar, 4)
+        }
+        level = level.flatMap { roleOf($0) == "WebArea" ? [] : attrList($0, kAXChildrenAttribute) }
+    }
+    return 0
+}
+
 /// The running app, started first if needed. `document` is a file path or URL to open in it. Never takes the front.
 func launch(_ name: String, _ document: String?) throws -> NSRunningApplication {
     guard !name.isEmpty else { throw CUError("which app? pass app (name, bundle id or pid)") }
@@ -249,6 +284,7 @@ func launch(_ name: String, _ document: String?) throws -> NSRunningApplication 
         if answer == .cannotComplete || !orMain((windows as? [AXUIElement]) ?? [], appElement(running.processIdentifier)).isEmpty || running.activationPolicy != .regular { return running }
     }
     guard let url = running?.bundleURL ?? findApp(name) else { throw CUError("no installed app matching \"\(name)\" (see apps for running ones)") }
+    if let running, let document, let page = document.contains("://") || document.hasPrefix("data:") ? document : fileURL(document), openTab(running, page) { return running }
     frontGuard.keepBehind(url, 20, start: true)
     defer { frontGuard.keepBehind(url, 4, start: false) }
     let config = NSWorkspace.OpenConfiguration()
@@ -355,6 +391,19 @@ func apps() -> String {
         .joined(separator: "\n")
 }
 
+/// `cu doctor`: can it do its work here, and if not, what has to be done about it?
+func doctor() -> (Bool, Reply) {
+    let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true, trusted = AXIsProcessTrusted()
+    func line(_ ok: Bool, _ what: String, _ otherwise: String, must: Bool = true) -> String { (ok ? "ok    " : must ? "NO    " : "minus ") + what + (ok ? "" : ": " + otherwise) }
+    let settings = "System Settings > Privacy & Security > "
+    let lines = ["cu-core \(appVersion), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(Bundle.main.bundlePath)",
+        line(trusted, "read and press (Accessibility)", settings + "Accessibility > enable CuCore. Nothing works without it"),
+        line(CGPreflightScreenCaptureAccess(), "pictures, and the words in them (Screen Recording)", settings + "Screen Recording > enable CuCore. Everything else works without it", must: false),
+        line(!quiet.fails, "menus and clicks stay out of the user's sight", "this macOS does not allow it: a window may come up for a moment", must: false),
+        line(!locked, "the screen is unlocked", "apps show nothing until the user unlocks it")]
+    return (trusted && !locked, Reply(text: lines.joined(separator: "\n")))
+}
+
 func screenshot(_ args: [String: Any]) throws -> Reply {
     let named = (args["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
     let pid = try named == nil ? nil : appFor(args).processIdentifier
@@ -362,12 +411,75 @@ func screenshot(_ args: [String: Any]) throws -> Reply {
     return Reply(text: "\(p.width)x\(p.height)" + (named == nil ? " whole screen" : "; act on this app with [x,y] = pixels of this picture"), picture: p)
 }
 
+/// Record a short QuickTime capture without taking the user's pointer or keyboard.
+/// The system recorder uses the same Screen Recording permission as `screenshot`.
+func record(_ args: [String: Any]) throws -> Reply {
+    guard CGPreflightScreenCaptureAccess() else {
+        throw CUError("screen recording needs Screen Recording permission for CuCore (System Settings > Privacy & Security)")
+    }
+    let requested = (args["duration"] as? NSNumber)?.doubleValue ?? (args["seconds"] as? NSNumber)?.doubleValue ?? 5
+    guard requested.isFinite, requested >= 0.2, requested <= 600 else {
+        throw CUError("record duration must be between 0.2 and 600 seconds")
+    }
+    let named = (args["app"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let windowID: CGWindowID?
+    if let named {
+        windowID = try visibleWindow(appFor(["app": named]).processIdentifier).id
+    } else {
+        windowID = nil
+    }
+    let supplied = (args["output"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let path = supplied.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).path }
+        ?? (NSTemporaryDirectory() + "cu-record-\(UUID().uuidString).mov")
+    // A recording that fails is removed again, and that must never be somebody's file.
+    guard !FileManager.default.fileExists(atPath: path) else { throw CUError("\(path) is there already: give a name that is not in use") }
+    let parent = (path as NSString).deletingLastPathComponent
+    try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+    var values = ["screencapture", "-v", "-V", String(format: "%.3f", requested), "-x"]
+    if let windowID { values += ["-l", "\(windowID)"] }
+    values.append(path)
+    var cargs = values.map { strdup($0) } + [nil]
+    defer { cargs.forEach { free($0) } }
+    var child: pid_t = 0
+    guard posix_spawn(&child, "/usr/sbin/screencapture", nil, nil, &cargs, environ) == 0 else {
+        throw CUError("cannot start screen recorder")
+    }
+    let deadline = Date().addingTimeInterval(requested + 5)
+    var status: Int32 = 0
+    while waitpid(child, &status, WNOHANG) == 0 {
+        if Date() >= deadline {
+            kill(child, SIGKILL)  // it does not always go when asked
+            _ = waitpid(child, &status, 0)
+            try? FileManager.default.removeItem(atPath: path)
+            throw CUError("nothing was recorded: macOS waits for something on the screen to move, and nothing did. Record while something happens, or take a screenshot")
+        }
+        usleep(50_000)
+    }
+    let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+    // A zero wait status means the child exited normally with status 0 on Darwin.
+    guard status == 0, size > 0 else {
+        try? FileManager.default.removeItem(atPath: path)
+        throw CUError("screen recording failed")
+    }
+    let target = named.map { " of \($0)" } ?? " of the screen"
+    return Reply(text: "recorded \(String(format: "%.1f", requested)) seconds\(target): \(path)")
+}
+
 /// Every tool and CLI op lands here. Returns an answer or throws.
 func call(_ tool: String, _ args: [String: Any]) throws -> Reply {
+    // Before an app is started or touched. A picture needs another permission.
+    guard AXIsProcessTrusted() || ["screenshot", "shot", "screen.shot", "record", "screen.record", "browser", "browser_prepare", "get_browser_state", "browser_cdp"].contains(tool) else {
+        throw CUError("cu-core has no Accessibility permission, so nothing was done: System Settings > Privacy & Security > Accessibility > enable CuCore")
+    }
     switch tool {
     case "state", "ax.state": return try state(args)
     case "act": return try act(args)
     case "screenshot", "shot", "screen.shot": return try screenshot(args)
+    case "record", "screen.record": return try record(args)
+    case "browser": return try browserBatch(args)
+    case "browser_prepare": return try browserPrepare(args)
+    case "get_browser_state": return try browserState(args)
+    case "browser_cdp": return try browserCDP(args)
     case "open": return try openApp(args)
     case "test": return try runTests(args["file"] as? String ?? "")
     case "quit": return try act(["app": args["app"] ?? "", "steps": [["quit": true]]])

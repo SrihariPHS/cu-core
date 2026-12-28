@@ -59,6 +59,7 @@ func isSilent(_ pid: pid_t) -> Bool { anySilent && silentLock.withLock { (silent
 /// Only what is gone for good, not what a busy app says nothing about.
 func isGone(_ e: AXUIElement) -> Bool { var v: CFTypeRef?; return asking(e) { AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &v) } == .invalidUIElement }
 private func noteAnswer(_ e: AXUIElement) { let pid = pidOf(e); silentLock.withLock { silent[pid] = nil; anySilent = !silent.isEmpty } }
+func forgetSilence(_ pid: pid_t) { silentLock.withLock { silent[pid] = nil; anySilent = !silent.isEmpty } }
 /// Does the app answer at all? One that is only busy is given this long.
 func answers(_ pid: pid_t, within seconds: Double) -> Bool {
     let app = appElement(pid), stop = CACurrentMediaTime() + seconds
@@ -223,6 +224,7 @@ func caretBox(_ pid: pid_t) -> AXUIElement? {
 }
 private let caretLock = NSLock()
 private nonisolated(unsafe) var carets: [pid_t: AXUIElement] = [:]
+func forgetCaret(_ pid: pid_t) { caretLock.withLock { carets[pid] = nil } }
 /// The box that was given the caret last, or was seen to have it.
 func caretWent(to e: AXUIElement, _ pid: pid_t) { caretLock.withLock { carets[pid] = e } }
 

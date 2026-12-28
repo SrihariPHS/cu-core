@@ -73,6 +73,8 @@ struct Act { app: AppInfo, end: Instant, stale: bool, inside: bool, notes: Vec<S
     looked: bool,
     /// This step is being done once more.
     again: bool,
+    /// Something was written that cannot be seen to be there any more: why. The act has then not done it.
+    lost: Option<String>,
 }
 
 fn arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> { a.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) }
@@ -85,6 +87,7 @@ impl<P: Platform> Engine<P> {
         match tool {
             "ping" => Ok("pong".to_string().into()),
             "apps" => Ok(self.p.apps()?.iter().map(|a| format!("{} [{}]{}", a.name, a.id, if a.front { " front" } else { "" })).collect::<Vec<_>>().join("\n").into()),
+            "doctor" => self.doctor(),
             "state" => self.state(a),
             "act" => self.act(a),
             "open" => self.open(a),
@@ -93,6 +96,33 @@ impl<P: Platform> Engine<P> {
             "test" => self.test(arg(a, "file").unwrap_or("")),
             t => Err(format!("unknown tool {t}")),
         }
+    }
+
+    /// A quick, read-only environment check for agents and operators. Keep this
+    /// independent of any particular app so it is safe to call before a task.
+    fn doctor(&mut self) -> Res<Reply> {
+        let apps = self.p.apps()?;
+        let front = self.p.front();
+        let platform = if cfg!(target_os = "windows") { "Windows" } else if cfg!(target_os = "linux") { "Linux" } else { "unknown" };
+        let mut lines = vec![
+            format!("cu-core {} ({platform})", env!("CARGO_PKG_VERSION")),
+            "ok    desktop connection".to_string(),
+            format!("ok    app enumeration ({} running)", apps.len()),
+        ];
+        if let Some(pid) = front {
+            lines.push(format!("ok    foreground window ({pid})"));
+        } else {
+            lines.push("NO    foreground window: the desktop may be locked or unavailable".into());
+        }
+        if cfg!(target_os = "linux") {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                lines.push("note  Wayland detected: native Wayland windows expose ids, but keys, mouse, and pictures need X11 or XWayland".into());
+            }
+            if std::env::var_os("DISPLAY").is_none() {
+                lines.push("NO    DISPLAY is unset: screenshots and pointer input need X11 or XWayland (use --space on a build server)".into());
+            }
+        }
+        Ok(lines.join("\n").into())
     }
 
     // ---- apps and windows
@@ -127,7 +157,18 @@ impl<P: Platform> Engine<P> {
         if document.is_none() {
             if let Some(app) = self.find_app(q)? { if !self.p.windows(&app)?.is_empty() { return Ok(app); } }
         }
-        let before: Vec<u64> = match self.find_app(q)? { Some(a) => self.p.windows(&a)?.iter().map(|w| w.key).collect(), None => vec![] };
+        // One after another: the window that is new then is this agent's, and not that of another who opens something as well.
+        let _turn = self.p.turn("open", 20_000);
+        let running = self.find_app(q)?;
+        // A page in a browser that is running gets a window of its own. It is this agent's turn in there until that is up: another one
+        // at work would take a window that is new for the one its own steps have opened.
+        if let (true, Some(app), Some(page)) = (cfg!(windows), &running, document.filter(|d| d.contains("://"))) {
+            if !self.p.enter(app, 20_000) { return Err(if stopped() { "stopped".into() } else { "another agent kept this app busy; try again".into() }); }
+            let opened = self.open_page(app, page);
+            self.p.leave();
+            if let Some(r) = opened { return r.map(|()| app.clone()); }
+        }
+        let before: Vec<u64> = match &running { Some(a) => self.p.windows(a)?.iter().map(|w| w.key).collect(), None => vec![] };
         self.p.launch(q, document)?;
         let end = Instant::now() + Duration::from_secs(12);
         let mut fallback = None;
@@ -145,6 +186,22 @@ impl<P: Platform> Engine<P> {
             sleep(40);
         }
         Err(format!("\"{q}\" did not open a window"))
+    }
+
+    /// A page in a new window of a browser that is running. None if that is not for this app: nothing was done then.
+    fn open_page(&mut self, app: &AppInfo, page: &str) -> Option<Res<()>> {
+        let before: Vec<u64> = match self.p.windows(app) { Ok(all) => all.iter().map(|w| w.key).collect(), Err(e) => return Some(Err(e)) };
+        if !self.p.launch_in(app, page) { return None; }
+        let end = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < end && !stopped() {
+            if let Some(w) = self.p.windows(app).unwrap_or_default().iter().find(|w| !w.popup && !before.contains(&w.key)) {
+                self.apps.entry(app.pid).or_default().window = Some(w.key);
+                self.p.quiet(app, 600);
+                return Some(Ok(()));
+            }
+            sleep(40);
+        }
+        Some(Err(format!("{} did not open a window for that page", app.name)))
     }
 
     /// This agent's window in the app: the one it used last if it still exists, else the one the app is working in.
@@ -224,7 +281,10 @@ impl<P: Platform> Engine<P> {
             // Text typed into a search field is not what was asked for.
             if screen.entries.iter().filter(|e| e.says(&find)).all(|e| e.role == "TextField") { screen = self.read(&app, Some(&find), everything)?; lines = hits(&screen); }
             if lines.iter().all(|l| l.starts_with('#')) {
-                if let Ok(s) = self.spots(&app) { lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())); }
+                match self.spots(&app) {
+                    Ok(s) => lines.extend(s.iter().filter(|e| e.label.to_lowercase().contains(&find)).map(|e| e.line())),
+                    Err(why) => lines.push(format!("# the picture was not read: {why}")),
+                }
             }
         } else {
             lines = screen.entries.iter().map(|e| e.line()).collect();
@@ -312,7 +372,7 @@ impl<P: Platform> Engine<P> {
 
     // ---- finding things
 
-    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false } }
+    fn begin(&mut self, app: AppInfo) -> Act { self.all = false; (self.filled, self.opened, self.hung, self.writing, self.wrote) = (None, None, None, None, None); let start: HashSet<String> = self.apps.get(&app.pid).and_then(|m| m.screen.as_ref()).map(|s| s.entries.iter().map(|e| e.id.clone()).collect()).unwrap_or_default(); Act { begun: start.clone(), start, app, end: Instant::now() + Duration::from_secs_f64(BUDGET), stale: false, inside: false, notes: vec![], look: None, focused: None, seen: vec![], modals: vec![], question: None, miss: Miss::Final, looked: false, again: false, lost: None } }
 
     /// Read again. If our own steps made the app open or switch to another window, that is where we work now;
     /// windows others focus are ignored.
@@ -354,24 +414,48 @@ impl<P: Platform> Engine<P> {
         let (to, from) = (id(self, e), id(self, filled));
         // A cell is known by its row: "e12c3" is in e12.
         if to == from || !to.is_some_and(|id| self.was_there(act, id.split('c').next().unwrap_or(&id))) { return Ok(t); }
-        if self.leave_written(act, false) { self.resolve(act, r, need) } else { Ok(t) }
+        let left = self.leave_written(act, false);
+        // Then nothing more is pressed.
+        if let Some(why) = act.lost.clone() { act.miss = Miss::Final; return Err(why); }
+        if left { self.resolve(act, r, need) } else { Ok(t) }
     }
 
     /// The app may have drawn a box anew after it was set and before it was left, from what it knew until then. Then it is set again.
-    /// True if it was.
+    /// True if it was. The box stays watched until what took its place has been seen to hold what was written; if that cannot be seen,
+    /// `lost` says so.
     fn written_still(&mut self, act: &mut Act) -> bool {
         let Some((e, v, old)) = self.wrote.clone() else { return false };
         if self.p.alive(&e) { return false; }
-        self.wrote = None;
-        // While the app draws, what takes its place may not be there yet, or not have its name.
-        let (app, mut there) = (act.app.clone(), None);
-        self.until(&app, 400, |s| { there = s.now(act, &e); there.is_some() });
-        let Some(now) = there else { return false };
         let said = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-        if self.p.text(&now) != old || same(&old, &said) { return false; }
-        if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
-        if let Err(why) = self.set(act, &now, &v) { act.notes.push(format!("the app drew a box anew that had been set, and it could not be set again: {why}")); }
-        true
+        if same(&old, &said) { return false; }
+        let (app, mut turn) = (act.app.clone(), 0);
+        let why = loop {
+            // While the app draws, what takes its place may not be there yet, not have its name, or not yet say what it holds.
+            let (mut there, mut now) = (None, String::new());
+            self.until(&app, 1500, |s| {
+                there = s.now(act, &e).filter(|n| s.p.alive(n));
+                if let Some(n) = &there { now = s.p.text(n); }
+                there.is_some() && (same(&now, &said) || same(&now, &old))
+            });
+            match there {
+                Some(n) if same(&now, &old) => {
+                    self.wrote = None;
+                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("written again, for the app had drawn the box anew"); }
+                    let Err(why) = self.set(act, &n, &v) else { return true };
+                    turn += 1;
+                    // The app may draw it anew once more while it is being written again: then once it has come to rest.
+                    if act.miss != Miss::Undone || turn == 3 || stopped() || Instant::now() >= act.end { break format!("it could not be set again: {why}"); }
+                    self.p.quiet(&app, 600);
+                }
+                // It has it, perhaps written its own way.
+                Some(n) if same(&now, &said) || hidden(&now) || took(&now, &said, &old) => { self.wrote = Some((n, v, old)); return false; }
+                Some(_) => break format!("the new one reads \"{}\"", clip(&now, 60)),
+                None => break "what took its place cannot be found".into(),
+            }
+        };
+        self.wrote = None;
+        act.lost = Some(format!("what was written cannot be confirmed: the app drew the box anew before it was left, and {why}"));
+        false
     }
 
     /// Leave the box that was written into with that in it. The app can draw it anew at any moment until it has been left, also between
@@ -380,11 +464,15 @@ impl<P: Platform> Engine<P> {
         let mut left = false;
         let begun = Instant::now();
         loop {
-            self.written_still(act);
+            left |= self.written_still(act);
+            if act.lost.is_some() { break; }
             if self.leave_box(act, back) { left = true; }
+            // Somebody else has the keyboard. That may be the app taking the box away this moment, which shows once it has drawn.
+            else if self.wrote.is_some() { self.p.quiet(&act.app, 100); }
             // Also if it was not left: the app can have drawn it anew, without the caret, just before that.
             if !self.written_still(act) { break; }
-            if out_of_time(act, begun) { act.notes.push("the app keeps drawing the box anew while it is being set: look at what it says now".into()); break; }
+            left = true;
+            if out_of_time(act, begun) { act.lost = Some("what was written cannot be confirmed: the app keeps drawing the box anew".into()); break; }
         }
         self.wrote = None;
         left
@@ -1090,6 +1178,19 @@ impl<P: Platform> Engine<P> {
     /// the keys are sent, for they are on their way for a while. `leave`: the page is to take note of it.
     fn type_in(&mut self, act: &mut Act, s: &str, at: Option<P::El>, leave: bool) -> Res<()> {
         let w = self.enter(act)?;
+        // A redraw can leave the native keyboard on the field that was edited just
+        // before this step.  Windows' fast insertion path writes to the current
+        // HWND, so explicitly restore the requested target after resolving the
+        // element that took its place.  Without this, a later {type: ..., into: T}
+        // can silently replace the previous field while reporting success.
+        let mut at = at;
+        if let Some(e) = at.as_mut() {
+            if let Some(now) = self.now(act, e) { *e = now; }
+            if !self.p.focus(&w, e) {
+                self.press_mouse(act, &Target::El(e.clone()), false, 1, Mods::default())?;
+                self.confirm_moved(act, &Target::El(e.clone()))?;
+            }
+        }
         if self.p.insert_text(&w, s) { if let Some(e) = at { self.filled = Some((e, leave)); } return Ok(()); }
         let caret = |screen: Screen<P::El>| screen.entries.into_iter().find(|e| e.focused && e.is_text()).and_then(|e| if let Some(Target::El(x)) = e.target { Some(x) } else { None });
         let Some(mut e) = (match at { Some(e) => Some(e), None => self.reread(act, None).ok().and_then(caret) }) else { return self.with_input(act, |x, w| x.p.type_text(w, s)) };
@@ -1523,30 +1624,50 @@ impl<P: Platform> Engine<P> {
     fn run_all(&mut self, act: &mut Act, steps: &[Step], first: u32, before: &Screen<P::El>, a: &Value) -> Res<Reply> {
         let trace = std::env::var_os("CU_TRACE").is_some();
         let (mut done, mut out, mut failed) = (vec![], String::new(), false);
+        // The last step that wrote something: what cannot be confirmed later is that one's.
+        let mut wrote = None;
+        let not_run = |left: usize| if left > 0 { format!("{left} later step{} not run\n", if left == 1 { "" } else { "s" }) } else { String::new() };
         for (i, step) in steps.iter().enumerate() {
             let t = Instant::now();
             let r = self.carry_out(act, step);
             let said = self.describe(act, step);
             if trace { eprintln!("{:.0} ms  {said}", t.elapsed().as_secs_f64() * 1000.0); }
-            if let Err(e) = r {
-                let left = steps.len() - i - 1;
-                out = format!("step {} ({said}) failed: {e}\n{}", i + 1, if left > 0 { format!("{left} later step{} not run\n", if left == 1 { "" } else { "s" }) } else { String::new() });
+            if let Some(why) = act.lost.take() {
+                let ran = i + usize::from(r.is_ok());
+                if r.is_ok() { done.push(said.clone()); }
+                let at = wrote.unwrap_or(i);
+                let what = if at < done.len() { done.remove(at) } else { said };
+                out = format!("step {} ({what}) failed: {why}\n{}", at + 1, not_run(steps.len() - ran));
                 failed = true;
                 break;
             }
+            if let Err(e) = r {
+                out = format!("step {} ({said}) failed: {e}\n{}", i + 1, not_run(steps.len() - i - 1));
+                failed = true;
+                break;
+            }
+            if matches!(step, Step::Set(..) | Step::Type(..) | Step::Replace { .. }) { wrote = Some(i); }
             done.push(said);
         }
         if a.get("return_state").and_then(|v| v.as_bool()) == Some(false) {
             // What was written counts only once the box is left.
             if self.wrote.is_some() || self.filled.as_ref().is_some_and(|f| f.1) { let _ = self.settle(act, None); }
+            if let Some(why) = act.lost.take() { out += &format!("step {} failed: {why}\n", wrote.unwrap_or(0) + 1); failed = true; }
             let notes: String = act.notes.iter().map(|n| format!("note: {n}\n")).collect();
             return if failed { Err(out + &notes) } else { Ok(if notes.is_empty() { "ok".to_string() } else { format!("ok\n{notes}") }.into()) };
         }
-        match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
         let mut wants_picture = flag(a, "screenshot");
         let same_app = act.app.pid == first;
         // It has its own to say about a box that is left only now.
         let after = self.settle(act, if same_app { Some(before) } else { None });
+        // What could not be confirmed only now is not among what was done.
+        if let Some(why) = act.lost.take() {
+            let at = wrote.unwrap_or(0);
+            let what = if at < done.len() { format!(" ({})", done.remove(at)) } else { String::new() };
+            out += &format!("step {}{what} failed: {why}\n", at + 1);
+            failed = true;
+        }
+        match done.len() { 0 => {} n if n > 6 => out += &format!("did: {n} steps ({}; {}; ... {})\n", done[0], done[1], done[n - 1]), _ => out += &format!("did: {}\n", done.join("; ")) }
         for n in &act.notes { out += &format!("note: {n}\n"); }
         match after {
             Err(_) => out += &format!("{} has closed", act.app.name),

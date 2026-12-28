@@ -98,36 +98,40 @@ final class KeyFocus {
     }
 }
 
+private typealias KeyOwnerFn = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32
+private let keyOwner = dlsym(skyLight, "SLPSGetKeyFocusProcess").map { unsafeBitCast($0, to: KeyOwnerFn.self) }
+/// The app that gets what is typed now.
+private func typedInto() -> pid_t? {
+    var psn = [UInt32](repeating: 0, count: 2), more: (UInt64, UInt64) = (0, 0), pid: pid_t = 0  // what else it writes is not described anywhere: room for two words
+    guard let keyOwner, let pidForPSN, keyOwner(&psn, &more) == 0, pidForPSN(psn, &pid) == 0, pid > 0 else { return nil }
+    return pid
+}
+
 /// An app that opens a menu takes the keyboard from whoever has it, even in the background, and the menu closes if it is taken back.
 /// So while an agent works in an app, a key the user presses that would go there goes to the app in front instead. The rest of the
 /// time nothing here looks at keys, and what is looked at is not kept.
 final class UserKeys {
     private let lock = NSLock()
-    private var working: [pid_t: Int] = [:], leaving = Set<pid_t>(), down: [Int64: pid_t] = [:], tap: CFMachPort?
-    private typealias Owner = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<UInt64>) -> Int32
-    private let owner = dlsym(skyLight, "SLPSGetKeyFocusProcess").map { unsafeBitCast($0, to: Owner.self) }
-
-    /// The app that gets what is typed now.
-    private func typedInto() -> pid_t? {
-        var psn = [UInt32](repeating: 0, count: 2), id: UInt64 = 0, pid: pid_t = 0
-        guard let owner, let pidForPSN, owner(&psn, &id) == 0, pidForPSN(psn, &pid) == 0, pid > 0 else { return nil }
-        return pid
-    }
+    private var working: [pid_t: Int] = [:], leaving = Set<pid_t>(), down: [Int64: pid_t] = [:], tap: CFMachPort?, menuUntil = CFTimeInterval(0)
     /// While somebody asks for a password, macOS shows key presses to nobody else.
-    var guarding: Bool { lock.withLock { owner != nil && !working.isEmpty && tap.map(CGEvent.tapIsEnabled) ?? false } && !IsSecureEventInputEnabled() }
+    var guarding: Bool { lock.withLock { keyOwner != nil && !working.isEmpty && tap.map(CGEvent.tapIsEnabled) ?? false } && !IsSecureEventInputEnabled() }
     func begin(_ pid: pid_t) {
+        quiet.begin(pid)
         lock.withLock { working[pid, default: 0] += 1; if tap == nil { start() } }
         if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
     }
     func end(_ pid: pid_t) {
+        quiet.end(pid)
         lock.withLock { leaving.insert(pid); working[pid] = working[pid].flatMap { $0 > 1 ? $0 - 1 : nil } }
         rest()
     }
+    /// A menu is about to open. A key that is on its way as it takes the keyboard would end up in it, so from now on none is let on its way.
+    func menuComes() { lock.withLock { menuUntil = CACurrentMediaTime() + 0.5 } }
     /// Stops looking, once no app that was worked in has the keyboard any more.
     private func rest(_ tries: Int = 0) {
         lock.lock(); defer { lock.unlock() }
         guard working.isEmpty, let tap else { return }
-        guard let to = typedInto(), leaving.contains(to), to != frontPid(), tries < 10 else { leaving = []; return CGEvent.tapEnable(tap: tap, enable: false) }
+        guard let to = typedInto(), leaving.contains(to) || to == getpid(), to != frontPid(), tries < 10 else { leaving = []; return CGEvent.tapEnable(tap: tap, enable: false) }
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { self.rest(tries + 1) }
     }
     private func start() {
@@ -143,8 +147,11 @@ final class UserKeys {
         let key = e.getIntegerValueField(.keyboardEventKeycode)
         if type == .keyUp, let to = lock.withLock({ down.removeValue(forKey: key) }) { e.postToPid(to); return nil }
         // cmd+tab, cmd+space and cmd+` belong to the system. Anything else is for the app the user is in.
-        guard type == .keyDown, !(e.flags.contains(.maskCommand) && [48, 49, 50].contains(key)), let into = typedInto(), let front = frontPid(), into != front else { return same }
-        guard lock.withLock({ guard working[into] != nil || leaving.contains(into) else { return false }; down[key] = front; return true }) else { return same }
+        guard type == .keyDown, !(e.flags.contains(.maskCommand) && [48, 49, 50].contains(key)), let into = typedInto(), let front = frontPid() else { return same }
+        let own = into == front  // what is typed goes where it should. A shortcut may be the system's, and is left alone then
+        if own, !e.flags.isDisjoint(with: [.maskCommand, .maskControl]) { return same }
+        // This program itself has the keyboard for an instant while it hands it back.
+        guard lock.withLock({ guard own ? CACurrentMediaTime() < menuUntil : working[into] != nil || leaving.contains(into) || into == getpid() else { return false }; down[key] = front; return true }) else { return same }
         e.postToPid(front)
         return nil
     }
@@ -189,8 +196,9 @@ func frontPid() -> pid_t? {
 func isFront(_ pid: pid_t) -> Bool { frontPid() == pid }
 
 /// An app that was asked to open behind the others can still put itself in front, as it starts or when its document is
-/// ready. For a few seconds this gives the front back to whoever had it, unless the user went there (a click, cmd+tab) or
-/// an agent asked for it.
+/// ready, and some do so in the middle of their work: a browser with every empty tab. While an agent works there and for a few
+/// seconds more this gives the front back to whoever had it, unless the user went there (a click, cmd+tab, a launcher) or an agent
+/// asked for it.
 final class FrontGuard {
     private let lock = NSLock()
     private var watched: [String: CFTimeInterval] = [:]  // the apps being opened, by path, and until when
@@ -212,7 +220,7 @@ final class FrontGuard {
         watched[app] = now + seconds
         if running { return }
         running = true; user = front; since = now; command = 0
-        Thread.detachNewThread { while self.look() { nap(0.015) } }
+        Thread.detachNewThread { while self.look() { nap(0.005) } }
     }
 
     /// An agent wants this app in front, whatever was opened a moment ago.
@@ -230,9 +238,13 @@ final class FrontGuard {
         watched = watched.filter { $0.value > now }
         guard !watched.isEmpty else { running = false; return false }
         if CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) { command = now }
+        // Spotlight and the like take the keys and leave the front as it is.
+        if let keys = typedInto(), keys != user, keys != getpid(), path(keys).map({ p in !watched.keys.contains { p == $0 || p.hasPrefix($0 + "/") } }) ?? true { command = now }
         guard let front = frontPid(), front != user, let its = path(front), now - returned > 0.06 else { return true }
         guard let opened = watched.keys.first(where: { its == $0 || its.hasPrefix($0 + "/") }) else { user = front; since = now; return true }
-        let clicked = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < now - since
+        let last = { (types: [CGEventType]) in types.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min()! }
+        // Any other input that is neither a key nor the pointer passing by is a swipe over to it.
+        let clicked = last([.leftMouseDown]) < now - since || last([CGEventType(rawValue: ~0)!]) + 0.05 < min(0.6, last([.keyDown, .keyUp, .flagsChanged, .mouseMoved]))
         if clicked || now - command < 1 { watched[opened] = nil; return true }
         guard let user, NSRunningApplication(processIdentifier: user)?.isTerminated == false else { watched[opened] = nil; return true }
         _ = setAttr(appElement(user), kAXFrontmostAttribute, kCFBooleanTrue)

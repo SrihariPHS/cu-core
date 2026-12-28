@@ -26,6 +26,12 @@ use std::sync::{mpsc, Arc, Mutex};
 #[cfg(target_os = "linux")] fn platform() -> platform::Res<linux::Linux> { linux::Linux::new() }
 #[cfg(windows)] fn platform() -> platform::Res<windows::Windows> { windows::Windows::new() }
 
+fn stop(on: bool) {
+    STOP.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    windows::ring(on);
+}
+
 const GUIDE: &str = "Computer use for this computer. Works in the background: the user keeps their mouse, keyboard and screen.
 1. open or state once: you get lines `id Role \"label\" = \"value\"`.
 2. act with every step you can predict, in one call. It answers with what changed (~ changed, + new, - gone): that is the check, so do not re-read or take a screenshot to verify.
@@ -48,6 +54,7 @@ fn tools() -> Value {
     let object = |p: Value, r: Value| json!({"type": "object", "properties": p, "required": r});
     json!([
         {"name": "apps", "description": "List running apps.", "inputSchema": object(json!({}), json!([]))},
+        {"name": "doctor", "description": "Check desktop connectivity and basic computer-use readiness.", "inputSchema": object(json!({}), json!([]))},
         {"name": "state", "description": "Read an app's UI, one line per element: `id Role \"label\" = \"value\"`. Ids stay the same while an element exists. Table rows are one line; e12c2 is column 2 of row e12. Only the working window and rows in view are listed. find: filter by text (also searches rows out of view and text in pictures). read: an id, returns its full text (documents, web pages, long values). all: every window.",
          "inputSchema": object(json!({"app": {"type": "string", "description": "name or pid"}, "find": s(), "read": s(), "window": {"type": "string", "description": "work in the window with this title from now on"}, "ocr": {"type": "boolean", "description": "also read text from the picture"}, "all": b()}), json!(["app"]))},
         {"name": "act", "description": ACT, "inputSchema": object(json!({"app": {"type": "string", "description": "started if not running"}, "steps": {"type": "array", "items": {"type": "object"}}, "screenshot": {"type": "boolean", "description": "also return a picture afterwards"},
@@ -116,7 +123,7 @@ fn mcp() {
                 Ok(m) if m["method"] == "notifications/cancelled" => {
                     let mut r = seen.lock().unwrap();
                     let id = m["params"]["requestId"].clone();
-                    if r.0 == id { STOP.store(true, Ordering::Relaxed) } else { r.1.push(id) }
+                    if r.0 == id { stop(true) } else { r.1.push(id) }
                 }
                 Ok(m) => { let _ = send.send(m); }
                 Err(_) => write_line(&json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}})),
@@ -124,7 +131,7 @@ fn mcp() {
         }
         let _r = seen.lock().unwrap();
         left.store(true, Ordering::Relaxed);
-        STOP.store(true, Ordering::Relaxed);
+        stop(true);
     });
     let mut worker = Worker { engine: None };
     while let Ok(m) = receive.recv() {
@@ -133,7 +140,7 @@ fn mcp() {
             if let Some(i) = r.1.iter().position(|c| *c == m["id"] && !c.is_null()) { r.1.remove(i); continue; }
             if gone.load(Ordering::Relaxed) && m["method"] == "tools/call" { continue; }
             r.0 = m["id"].clone();
-            STOP.store(false, Ordering::Relaxed);
+            stop(false);
         }
         if let Some(a) = answer(&mut worker, &m) { write_line(&a); }
         running.lock().unwrap().0 = Value::Null;
@@ -143,6 +150,7 @@ fn write_line(v: &Value) { let mut o = std::io::stdout().lock(); let _ = writeln
 
 const USAGE: &str = "cu mcp                          serve an AI agent over MCP (stdio)
 cu apps                         list running apps
+cu doctor                       check desktop connectivity and readiness
 cu state <app> [find]           read an app's UI
 cu read <app> <id>              full text of an element
 cu act <app> '<steps json>'     e.g. '[{\"click\":\"Save\"},{\"wait_for\":\"Saved\"}]'
@@ -165,6 +173,7 @@ fn main() {
     let (tool, call) = match get(0).as_str() {
         "mcp" => return mcp(),
         "apps" => ("apps", json!({})),
+        "doctor" => ("doctor", json!({})),
         "state" => ("state", json!({"app": get(1), "find": get(2)})),
         "read" => ("state", json!({"app": get(1), "read": get(2)})),
         "act" => ("act", json!({"app": get(1), "steps": get(2)})),
@@ -188,3 +197,22 @@ fn main() {
 }
 
 fn full_path(p: &str) -> String { if p.is_empty() || p.contains("://") { return p.into(); } std::fs::canonicalize(p).map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string()).unwrap_or_else(|_| p.into()) }
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    #[test]
+    fn base64_keeps_correct_padding() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn tools_expose_readiness_check() {
+        assert!(tools().as_array().unwrap().iter().any(|tool| tool["name"] == "doctor"));
+    }
+}

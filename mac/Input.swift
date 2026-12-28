@@ -282,33 +282,78 @@ func typingPause(within limit: Double, sure: Double) -> Bool {
 /// opened it. UserKeys sends what they type meanwhile where it belongs. Where it cannot, because they are in this very app or
 /// somebody asks for a password, open a menu only in a pause.
 func beforeMenu(_ pid: pid_t) throws {
-    if !isFront(pid), userKeys.guarding { return }
+    if !isFront(pid), userKeys.guarding { return userKeys.menuComes() }
     if !typingPause(within: 8, sure: 3) { throw CUError("the user is typing, and opening a menu now would take their keys: try again in a moment") }
 }
 
-func clickAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?, right: Bool = false, count: Int = 1, flags: CGEventFlags = []) {
+/// `unraised`: with cmd held as the button goes down, no window comes up. Only for what does not care, such as a slider.
+func clickAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?, right: Bool = false, count: Int = 1, flags: CGEventFlags = [], unraised: Bool = false) {
+    let press = unraised && !isFront(pid) ? flags.union(.maskCommand) : flags
+    quiet.keepBehind(pid)
     mouse(.mouseMoved, p, pid, window)
     for n in 1...max(1, count) {
-        mouse(right ? .rightMouseDown : .leftMouseDown, p, pid, window, button: right ? .right : .left, clicks: n, flags: flags)
+        mouse(right ? .rightMouseDown : .leftMouseDown, p, pid, window, button: right ? .right : .left, clicks: n, flags: press)
         mouse(right ? .rightMouseUp : .leftMouseUp, p, pid, window, button: right ? .right : .left, clicks: n, flags: flags)
     }
 }
 
 func hoverAt(_ p: CGPoint, _ pid: pid_t, _ window: AppWindow?) { mouse(.mouseMoved, p, pid, window) }
 
-/// Press, move in small steps, release. Apps start a drag only after real movement, and drop targets need time to react.
-func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, _ window: AppWindow?, flags: CGEventFlags = []) {
-    mouse(.mouseMoved, a, pid, window)
-    mouse(.leftMouseDown, a, pid, window, clicks: 1, flags: flags)
-    nap(0.04)
-    let steps = 12
-    for i in 1...steps {
-        let t = CGFloat(i) / CGFloat(steps)
-        mouse(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), pid, window, clicks: 1, flags: flags)
-        nap(0.008)
+/// Press, move, release. Apps start a drag only after real movement, and drop targets need time to react.
+/// A row, a file or a card is carried by the system from then on, and in a window behind the others that ends at once: macOS sees that no
+/// button is really down, and drops where the next mouse event says. If there is none waiting, it takes the place of the real
+/// pointer, and what is carried slides back. So for what is `carried` the end of the way is said over and over from the first
+/// movement on. Anything else, a slider or a line that is drawn, is taken there in small steps.
+/// (That such a drag can be dropped from behind at all was found by Cua: cua-driver, MIT.)
+func dragMouse(_ a: CGPoint, _ b: CGPoint, _ pid: pid_t, _ window: AppWindow?, flags: CGEventFlags = [], carried: Bool) {
+    let number = sharedLock.withLock { mouseEventNumber += 1; return mouseEventNumber }
+    func send(_ type: CGEventType, _ p: CGPoint) {
+        guard let e = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState), mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
+        if type != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
+        if type != .mouseMoved, type != .leftMouseUp { e.setDoubleValueField(.mouseEventPressure, value: 1) }
+        e.setIntegerValueField(.mouseEventNumber, value: number)
+        e.setIntegerValueField(CGEventField(rawValue: 58)!, value: number)  // all of one movement
+        e.flags = flags
+        postMouse(e, p, pid, window)
     }
-    nap(0.04)
-    mouse(.leftMouseUp, b, pid, window, clicks: 1, flags: flags)
+    let before = pictures(pid)
+    func carrying() -> Bool { !pictures(pid).isSubset(of: before) }
+    /// Until it is dropped, and for `atLeast` so long.
+    func stay(atLeast: Double) {
+        let began = CACurrentMediaTime()
+        var on = carrying()
+        while case let gone = CACurrentMediaTime() - began, gone < atLeast || on && gone < 1.5 {
+            send(.leftMouseDragged, b)
+            usleep(2000)
+            let now = carrying()
+            if on, !now { return }
+            on = now
+        }
+    }
+    quiet.keepBehind(pid, for: 2)
+    send(.mouseMoved, a); nap(0.01)
+    send(.leftMouseDown, a); nap(0.03)
+    let way = hypot(b.x - a.x, b.y - a.y)
+    if carried, way > 8 {
+        send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * 6 / way, y: a.y + (b.y - a.y) * 6 / way))
+        stay(atLeast: 0.12)
+    } else {
+        let steps = 12
+        for i in 1...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            send(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)); nap(0.008)
+            if i % 4 == 0, carrying() { stay(atLeast: 0); break }
+        }
+        nap(0.04)
+    }
+    send(.leftMouseUp, b)
+}
+
+/// The pictures of what the system carries out of this app just now.
+private func pictures(_ pid: pid_t) -> Set<UInt32> {
+    Set((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+        .filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.draggingWindow)) }
+        .compactMap { $0[kCGWindowNumber as String] as? UInt32 })
 }
 
 /// Two processes of one app: a browser's pages belong to helpers.
@@ -318,20 +363,23 @@ private func sameApp(_ a: pid_t, _ b: pid_t) -> Bool {
     return x == y
 }
 
-/// Whose window the pointer would touch at `p`, if not this app's. Asked of the screen and not of the order of windows: some of
+/// Whose window the pointer would touch at `p`, if not this app's, or not `window` of it. Asked of the screen and not of the order of windows: some of
 /// those are invisible, and Stage Manager lies over the edge of the screen unseen.
-func cover(at p: CGPoint, _ pid: pid_t) -> pid_t? {
+func cover(at p: CGPoint, _ pid: pid_t, _ window: CGWindowID? = nil) -> pid_t? {
     var hit: AXUIElement?, owner: pid_t = 0
     guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit else { return nil }
     AXUIElementGetPid(hit, &owner)
+    if owner == pid, let window, case let other = windowID(hit), other != 0, other != window { return pid }
     guard owner != 0, owner != pid, NSRunningApplication(processIdentifier: owner)?.bundleIdentifier != "com.apple.WindowManager", !sameApp(owner, pid) else { return nil }
     return owner
 }
 
-/// The shortest way for a window at `frame` to go so that none of `points` in it is under a window of `owners`.
-func wayOut(_ points: [CGPoint], _ frame: CGRect, from owners: Set<pid_t>) -> CGVector? {
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    let over = list.filter { ($0[kCGWindowOwnerPID as String] as? pid_t).map(owners.contains) ?? false }
+/// The shortest way for the window `own` at `frame` to go so that none of `points` in it is under a window of `owners`, or under any
+/// other that lies over it.
+func wayOut(_ points: [CGPoint], _ frame: CGRect, from owners: Set<pid_t>, except own: CGWindowID) -> CGVector? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []  // from the top down
+    let over = list.prefix { $0[kCGWindowNumber as String] as? UInt32 != own }
+        .filter { ($0[kCGWindowOwnerPID as String] as? pid_t).map(owners.contains) ?? false || $0[kCGWindowLayer as String] as? Int == 0 && $0[kCGWindowAlpha as String] as? Double != 0 }
         .compactMap { ($0[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.insetBy(dx: -8, dy: -8) }
     // Accessibility counts from the top of the first screen, AppKit from its bottom.
     guard let top = NSScreen.screens.first?.frame.maxY else { return nil }

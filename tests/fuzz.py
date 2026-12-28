@@ -77,8 +77,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self): self.answer(json.dumps(spec).encode()) if self.path.startswith("/spec") else self.answer(html, "text/html; charset=utf-8")
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        with lock:
-            if d["seed"] != log.get("seed") or d["n"] > log["n"]: log.clear(); log.update(d)
+        with lock:  # the page before may be heard from late: it must not take the place of this one
+            if d["seed"] == spec["seed"] and (d["seed"] != log.get("seed") or d["n"] > log["n"]): log.clear(); log.update(d)
         self.answer(b"{}")
     def log_message(self, *a): pass
 
@@ -89,6 +89,15 @@ def until(ok, seconds):
         if ok(): return True
         time.sleep(0.02)
     return ok()
+
+def judge(exp, steps, whose, t):
+    """What is wrong with what the page knows, one entry for every control that does not hold what it should."""
+    out = []
+    for c in spec["controls"]:
+        if c["id"] in exp and known().get(c["id"]) != exp[c["id"]]:
+            mine = [(s, w) for s, (x, w) in zip(steps, whose) if x is c]
+            out.append(("WRONG" if mine else "TOUCHED", spec["mood"], c["kind"] + ("/" + c["on"] if c["kind"] in ("text", "area") else ""), mine[0][1] if mine else "-", seed, turn, steps if not mine else [s for s, _ in mine], f"wanted {exp[c['id']]!r}, page knows {known().get(c['id'])!r}", t[:500]))
+    return out
 
 def person():
     """How often the user's window lost the front, and what is written in it."""
@@ -130,14 +139,16 @@ for seed in range(o.seed, o.seed + o.pages):
             front = now_front
         if err:
             m = re.search(r"step (\d+)", t); at = int(m[1]) - 1 if m else 0; c, way = whose[min(at, len(whose) - 1)]; done["refused"] += 1; done["steps"] += at
-            until(lambda: False, 1.0); bad.append(("refused", spec["mood"], c["kind"], way, seed, turn, steps[at] if at < len(steps) else None, t.split("\n")[0][:300]))
+            until(lambda: False, 1.0)
+            # What the steps before the refused one did is judged like any other, and the rest must be as it was. Only of the refused one's own control nothing can be said.
+            first = {x["id"]: i for i, (x, _) in reversed(list(enumerate(whose)))}
+            exp = {k: want[k] if m and first.get(k, at) < at else now[k] for k in now if k != c["id"] and (m or k not in first)}
+            until(lambda: all(known().get(k) == v for k, v in exp.items()), 3); wrong = judge(exp, steps, whose, t)
+            if wrong: done["WRONG"] += 1
+            bad += wrong; bad.append(("refused", spec["mood"], c["kind"], way, seed, turn, steps[at] if at < len(steps) else None, t.split("\n")[0][:300]))
         else:
             right = until(lambda: known() == want, 3); done["steps"] += len(steps); done["right" if right else "WRONG"] += 1
-            if not right:
-                for c in spec["controls"]:
-                    if known().get(c["id"]) != want[c["id"]]:
-                        mine = [(s, w) for s, (x, w) in zip(steps, whose) if x is c]
-                        bad.append(("WRONG" if mine else "TOUCHED", spec["mood"], c["kind"] + ("/" + c["on"] if c["kind"] in ("text", "area") else ""), mine[0][1] if mine else "-", seed, turn, steps if not mine else [s for s, _ in mine], f"wanted {want[c['id']]!r}, page knows {known().get(c['id'])!r}", t[:500]))
+            if not right: bad += judge(want, steps, whose, t)
         if bad and bad[-1][4:6] == (seed, turn):
             [print(*b[:7], "\n      ", *b[7:], flush=True) for b in bad if b[4:6] == (seed, turn)]
             if o.v: print("       the page heard", "; ".join(log.get("heard", [])), "\n       after", steps, "\n         " + "\n         ".join(a.tool("state", app=app)[0].splitlines()[:70]), flush=True)
@@ -146,6 +157,12 @@ for seed in range(o.seed, o.seed + o.pages):
 table = collections.Counter((b[0], b[2], b[3], b[1]) for b in bad)
 print(json.dumps(dict(done)), f"{sum(took) / max(1, len(took)):.0f} ms a step, {time.time() - start:.0f} s"); [print(f"{n:4} ", *k) for k, n in table.most_common(40)]
 print("slowest:"); [print(f"{m[0]:6} ms ", *m[1:]) for m in sorted(slow, key=lambda m: -m[0])[:8]]
+if done["steps"] and done["right"] == 0 and not done["no page"]:
+    # A run that only refused actions can otherwise look green without testing
+    # a completed act. Keep the fuzz result honest when a platform regresses
+    # into rejecting every useful operation.
+    print("WRONG no act completed successfully; refusal-only runs are not coverage")
+    done["WRONG"] += 1
 if o.out: json.dump(dict(done=done, bad=bad), open(o.out, "w"), indent=1)
 a.close()
 if typist: print(f'the user typed {typist.total} letters meanwhile'); typist.stop()

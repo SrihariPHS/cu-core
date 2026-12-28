@@ -66,6 +66,8 @@ final class Snapshot {
 
 /// Everything remembered about one app between calls.
 final class AppMemory {
+    let life: Int                        // of all the apps that had this number, the how manieth
+    init(_ life: Int) { self.life = life }
     var latest: Snapshot?
     var idOf: [ElementKey: String] = [:]
     var targets: [String: Entry] = [:]   // every id handed out, so an older id still works while its element lives
@@ -434,6 +436,7 @@ func nudge(_ pid: pid_t, _ e: AXUIElement? = nil) {
 }
 /// The same as `outOfSight`, asked at most twice a second.
 private nonisolated(unsafe) var sight: [pid_t: (hidden: Bool, at: CFTimeInterval)] = [:]
+func forgetPage(_ pid: pid_t) { pageSeen[pid] = nil; nudgedAt[pid] = nil; sight[pid] = nil }
 private func hidden(_ pid: pid_t) -> Bool {
     if let known = sharedLock.withLock({ sight[pid] }), CACurrentMediaTime() - known.at < 0.5 { return known.hidden }
     let now = outOfSight(pid)

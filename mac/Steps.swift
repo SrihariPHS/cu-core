@@ -23,7 +23,7 @@ enum ScrollMove { case by(dx: Int32, dy: Int32), to(Double) }
 enum Step {
     case click(Ref, right: Bool, count: Int, times: Int, mods: CGEventFlags)
     case hover(Ref)
-    case drag(Ref, to: Ref, mods: CGEventFlags)
+    case drag(Ref, to: Ref, mods: CGEventFlags, place: String?)  // before or after what it is dragged to, instead of on it
     case set(Ref, Any)
     case type(String, into: Ref?)
     case key(String, times: Int)
@@ -45,7 +45,7 @@ enum Step {
     /// What can go with each action. Anything else is refused: a word that is passed over in silence ("target" for "into")
     /// ends with text in the wrong field.
     private static let extras: [String: [String]] = [
-        "click": ["times", "mods", "count", "button"], "right_click": ["mods"], "double_click": ["mods"], "hover": [], "drag": ["to", "mods"],
+        "click": ["times", "mods", "count", "button"], "right_click": ["mods"], "double_click": ["mods"], "hover": [], "drag": ["to", "mods", "place"],
         "set": ["value"], "type": ["into", "in"], "key": ["times"], "replace": ["find", "with", "all"], "select": ["find", "text", "value", "option"],
         "menu": [], "scroll": ["dx", "dy", "to"], "scroll_to": [], "wait_for": [], "wait_gone": [], "wait": [], "expect": ["value"], "expect_gone": [],
         "window": [], "app": [], "move": [], "size": [], "focus": [], "quit": [],
@@ -106,7 +106,10 @@ enum Step {
         case "right_click": self = .click(try ref(action), right: true, count: 1, times: 1, mods: mods)
         case "double_click": self = .click(try ref(action), right: false, count: 2, times: 1, mods: mods)
         case "hover": self = .hover(try ref(action))
-        case "drag": self = .drag(try ref(action), to: try ref("to"), mods: mods)
+        case "drag":
+            let place = try string("place")
+            guard place == nil || ["before", "after"].contains(place!) else { throw fail("\"place\" is \"before\" or \"after\", or left out to drop on it") }
+            self = .drag(try ref(action), to: try ref("to"), mods: mods, place: place)
         case "set":
             guard let v = s["value"], v is String || v is NSNumber else { throw fail("set needs \"value\": text, a number, or true/false") }
             if let t = v as? String { try plain(t) }

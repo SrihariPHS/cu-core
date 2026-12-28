@@ -16,9 +16,11 @@ func runTests(_ file: String) throws -> Reply {
     // Read the whole file before touching any app, so a typo in the last test is not found after running the others.
     let setup = root["setup"] as? [[String: Any]] ?? [], teardown = root["teardown"] as? [[String: Any]] ?? []
     for list in [setup, teardown] + tests.map({ $0["steps"] as? [[String: Any]] ?? [] }) where !list.isEmpty { _ = try Step.parse(list) }
-    var lines: [String] = [], failures = 0
+    var lines: [String] = [], failures = 0, executed = 0
+    var cancelled = false
     let start = CACurrentMediaTime()
     for (i, test) in tests.enumerated() {
+        executed += 1
         let name = test["name"] as? String ?? "test \(i + 1)", app = test["app"] as? String ?? root["app"] as? String ?? ""
         let began = CACurrentMediaTime()
         func run(_ steps: [[String: Any]]) throws { if !steps.isEmpty { _ = try act(["app": app, "steps": steps]) } }
@@ -39,9 +41,13 @@ func runTests(_ file: String) throws -> Reply {
                 if (try? shot.jpeg.write(to: URL(fileURLWithPath: out))) != nil { lines.append("       picture: \(out)") }
             }
         }
-        if Session.current.isCancelled { break }
+        if Session.current.isCancelled { cancelled = true; break }
     }
-    lines.append("\(tests.count - failures) of \(tests.count) passed in \(String(format: "%.1f", CACurrentMediaTime() - start)) s")
+    lines.append("\(executed - failures) of \(executed) executed in \(String(format: "%.1f", CACurrentMediaTime() - start)) s")
+    if cancelled {
+        lines.append("cancelled before all tests completed (\(executed) of \(tests.count) executed)")
+        throw CUError(lines.joined(separator: "\n"))
+    }
     if failures > 0 { throw CUError(lines.joined(separator: "\n")) }
     return Reply(text: lines.joined(separator: "\n"))
 }

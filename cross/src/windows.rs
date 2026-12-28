@@ -289,12 +289,30 @@ impl Turn {
             let n = wide(&format!("Local\\cu-{name}"));
             let h = CreateMutexW(None, false, PCWSTR(n.as_ptr())).ok()?;
             let end = Instant::now() + Duration::from_millis(ms);
+            // Whoever has waited longest is next, but only as long as it stays in the queue: so it waits in one go, and is woken to stop.
             loop {
-                if matches!(WaitForSingleObject(h, 5), WAIT_OBJECT_0 | WAIT_ABANDONED) { return Some(Turn(h)); }
-                if Instant::now() > end || crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { let _ = CloseHandle(h); return None; }
+                let left = end.saturating_duration_since(Instant::now()).as_millis().max(5) as u32;
+                match WaitForMultipleObjects(&[h, bell()], false, left) {
+                    WAIT_OBJECT_0 | WAIT_ABANDONED => return Some(Turn(h)),
+                    WAIT_TIMEOUT if Instant::now() < end => {}
+                    _ => { let _ = CloseHandle(h); return None; }
+                }
             }
         }
     }
+}
+/// Set from when the agent is told to stop until it has.
+fn bell() -> HANDLE {
+    static BELL: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    HANDLE(*BELL.get_or_init(|| unsafe { CreateEventW(None, true, false, None) }.map_or(0, |h| h.0 as isize)) as *mut _)
+}
+pub fn ring(on: bool) { unsafe { let _ = if on { SetEvent(bell()) } else { ResetEvent(bell()) }; } }
+/// Agents read their windows one after another. Together they slow each other down by far more than they save: a window with a list of
+/// 500 files took 0.3 s for one agent and 8 to 12 s for five at once, until Windows gave up and the window seemed to have nothing in it.
+/// After a while without a turn it is read all the same: an app that hangs must not stop the agents in the others.
+fn reader(h: HWND) -> Option<Turn> {
+    if std::env::var_os("CU_READERS").is_some_and(|n| n == "0") || !answers(h) { return None; }
+    Turn::take("read", 4000)
 }
 impl Drop for Turn { fn drop(&mut self) { unsafe { let _ = ReleaseMutex(self.0); let _ = CloseHandle(self.0); } } }
 
@@ -860,6 +878,13 @@ impl Windows {
         false
     }
 
+    /// A browser takes its shortcuts only in the window that has the keyboard among its own: not in one that has just come up behind the
+    /// user's, nor in the one an agent works in while that of another agent has it.
+    fn wake(&self, top: HWND) {
+        if self.front == Some(top.0 as isize) || !(class(top).starts_with("Chrome_WidgetWin") || class(top).starts_with("Mozilla")) { return; }
+        let f = gui(top).hwndFocus;
+        if (f.is_invalid() || !unsafe { f == top || IsChild(top, f).as_bool() }) && lock_front() { self.give_keys(top, top); }
+    }
     /// The control that has the keyboard in this window, as the app sees it.
     fn keys_go_to(&self, w: HWND) -> HWND {
         let f = gui(w).hwndFocus;
@@ -1045,14 +1070,18 @@ impl Windows {
         let Some(x) = &el.e else { return true };
         let has = |x: &IUIAutomationElement| unsafe { x.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool());
         let lost = Cell::new(false);
-        self.wait(*top, 600, &|| {
+        let seen = || {
             if has(x) { return true; }
             // In this order: the page tells of both at once.
             let gone = unsafe { x.CurrentControlType() }.is_err();
             let still = has(aside);
             lost.set(gone && still);
             gone || !still && unsafe { aside.CurrentControlType() }.is_ok()
-        });
+        };
+        // A page that hangs has not taken note of the press yet, and may first put another in its place. A radio button shows if it has.
+        if !self.wait(*top, 600, &seen) && x_kind(el) == UIA_RadioButtonControlTypeId && mark(el) == Some(false) {
+            self.wait(*top, 1500, &|| seen() || mark(el) == Some(true));
+        }
         if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} pressed: caret on it {}, it is there {}, caret still aside {}, lost {}", tick(), has(x), unsafe { x.CurrentControlType() }.is_ok(), has(aside), lost.get()); }
         !lost.get()
     }
@@ -1208,6 +1237,97 @@ impl Windows {
             (0..found.Length().unwrap_or(0)).filter_map(|i| found.GetElement(i).ok()).map(|x| { let n = x.CurrentName().map(|s| s.to_string()).unwrap_or_default(); (El::of(x), n) }).collect()
         }
     }
+
+    /// `late`: UI Automation gave up waiting for the answer.
+    fn send_press(&mut self, el: &El, late: &Cell<bool>) -> Res<bool> {
+        // A dialog that opens because of this may keep the answer back until it closes: that is a press too.
+        let done = |r: windows::core::Result<()>| match r { Ok(()) => Some(true), Err(x) if x.code().0 as u32 == UIA_E_TIMEOUT => { late.set(true); Some(true) }, Err(x) if x.code().0 as u32 == UIA_E_ELEMENTNOTENABLED => Some(false), Err(_) => None };
+        unsafe {
+            if let Some(h) = el.hwnd().filter(|h| { let c = class(*h).to_lowercase(); c == "button" || c.contains(".button.") }) {
+                // Standard buttons: posted, so nothing can block.
+                if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
+                // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
+                if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
+                if !caught_up(h, 1000) { return Err("the app has just put another in its place; nothing was pressed".into()); }
+                return post(h, BM_CLICK, 0, 0).map(|_| true);
+            }
+            if let Some(done) = self.choose_in_standard(el) { return Ok(done); }
+            // In WPF a press is more than a changed mark: only a key or the mouse makes the app do what it does when it is pressed.
+            if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
+                if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
+                let was = mark(el);
+                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?;
+                    // The next press could overtake the key.
+                    if was != Some(true) || x_kind(el) != UIA_RadioButtonControlTypeId { self.wait(top, 500, &|| mark(el) != was); }
+                    return Ok(true); }
+                return Err("it did not take the keyboard while its window is behind, so it could not be pressed: use foreground".into());
+            }
+            // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
+            // itself can give something the caret, so what gets it is there.
+            const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
+            let (mut aside, mut alike) = (None, None);
+            let kind = x_kind(el);
+            // A row, a tab or a radio button takes the caret along as well, if it can have it.
+            let choice = matches!(kind, UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TabItemControlTypeId | UIA_TreeItemControlTypeId | UIA_RadioButtonControlTypeId);
+            if on_page(el) && (choice || matches!(kind, UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId)) {
+                let last = self.pressed.take();
+                let (mut answered, mut mute) = (false, false);
+                // The same button again: what the last press set off can put another in its place while this one is on its way, which is lost
+                // then. So the page answers that one first, if its presses show at all.
+                if let (Some(l), Some(x), true) = (last.as_ref().filter(|l| l.el == *el && l.at.elapsed() < Duration::from_secs(1)), &el.e, kind == UIA_ButtonControlTypeId) {
+                    let page = self.page_of(x);
+                    mute = l.mute;
+                    while let (false, Some(page), Some(said)) = (mute || answered, &page, &l.said) {
+                        if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
+                        if x.CurrentControlType().is_err() { self.pressed = last; return Err(REPLACED.into()); }
+                        answered = page_says(page).is_some_and(|now| now != *said);
+                        mute = !answered && l.at.elapsed() > Duration::from_millis(650);
+                        if !mute && !answered { std::thread::sleep(Duration::from_millis(8)); }
+                    }
+                }
+                let said = if kind == UIA_ButtonControlTypeId && !mute { el.e.as_ref().and_then(|x| self.page_of(x)).and_then(|p| page_says(&p)) } else { None };
+                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+                    // A list can be there only as long as the caret stays where it is. So nothing is moved for a choice, unless nobody has the caret.
+                    aside = if choice { match self.caret_beside(el) { Caret::Beside(top, x) => Some((top, x)), Caret::Nobody => self.step_aside(el, last.as_ref().map(|l| &l.el)), Caret::Here => None } }
+                        else { self.step_aside(el, last.as_ref().map(|l| &l.el)) };
+                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
+                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
+                    // Nothing can show where this press goes, nor did the last one: it gets the time to do what it will.
+                    if let (None, false, Some(l), Some(x)) = (&aside, answered, &last, &el.e) {
+                        while l.el == *el && kind == UIA_ButtonControlTypeId && l.at.elapsed() < Duration::from_secs(1) {
+                            if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
+                            if x.CurrentControlType().is_err() { return Err(REPLACED.into()); }
+                            std::thread::sleep(Duration::from_millis(16));
+                        }
+                    }
+                    if !(if choice || aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
+                }
+                self.pressed = Some(Press { el: el.clone(), at: Instant::now(), said, mute });
+            }
+            // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
+            // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
+            const DOUBT: &str = "the page has drawn itself anew while this was pressed, and it cannot be told if the press counted: look before you press it again";
+            let sent = |x: &Self| {
+                if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { return Ok(true); }
+                let now = alike.as_ref().and_then(|(page, name, kind, ..)| x.alike(page, name, *kind));
+                // A list that closes with the choice, and leaves the caret in its box, has done what it was asked.
+                if choice && now == Some(0) { return Ok(true); }
+                Err(if alike.as_ref().is_some_and(|(page, _, _, n, says)| now == Some(*n) && says.is_some() && page_says(page) == *says) { REPLACED.to_string() } else { DOUBT.to_string() })
+            };
+            // To choose a branch of a tree is not to open it.
+            if choice && on_page(el) { if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } } }
+            // The list of a drop-down closes at once if the page does not have the keyboard.
+            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
+            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
+            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return sent(self); } }
+            if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                let r = match p.CurrentExpandCollapseState() { Ok(ExpandCollapseState_Expanded) => Some(p.Collapse()), Ok(ExpandCollapseState_Collapsed) => Some(p.Expand()), _ => None };
+                if let Some(Some(true)) = r.map(done) { return Ok(true); }
+            }
+            if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } }
+            Ok(false)
+        }
+    }
 }
 
 /// What a control says, also one of another process (which GetWindowText refuses).
@@ -1344,13 +1464,21 @@ impl Platform for Windows {
         Ok(out)
     }
 
+    /// A page in a browser that is running: in a new window, so that it is this agent's own, and in the profile of that very browser.
+    /// Left to itself it would add a tab to whichever window was used last, be it another agent's or the user's.
+    fn launch_in(&mut self, app: &AppInfo, page: &str) -> bool {
+        let path = program(app.pid);
+        let name = stem(&path).to_lowercase();
+        if !["msedge", "chrome", "brave", "vivaldi", "chromium"].contains(&name.as_str()) || !(page.contains("://") || page.starts_with("about:")) { return false; }
+        self.guard.arm(0, &name, Duration::from_secs(8));
+        let profile: String = words_of(app.pid).into_iter().filter(|a| a.starts_with("--user-data-dir=")).map(|a| format!("\"{}\" ", a.trim_end_matches('\\'))).collect();
+        start(&path, &format!("{profile}--new-window \"{}\"", page.replace('"', "%22")))
+    }
+
     fn launch(&mut self, name: &str, document: Option<&str>) -> Res<()> {
+        let running = name.parse().map(program).unwrap_or_default();
+        let name = if running.is_empty() { name } else { running.as_str() };
         self.guard.arm(0, &stem(name), Duration::from_secs(8));
-        let start = |file: &str, args: &str| unsafe {
-            let (file, args) = (wide(file), wide(args));
-            let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
-            ShellExecuteExW(&mut i).is_ok()
-        };
         // A file "opened" in File Explorer is shown in its folder: Explorer would hand it to the app it belongs to.
         let show = if stem(name).eq_ignore_ascii_case("explorer") && document.is_some_and(|d| std::path::Path::new(d).is_file()) { "/select," } else { "" };
         let args = document.map(|d| format!("{show}\"{}\"", d.replace('"', ""))).unwrap_or_default();
@@ -1386,6 +1514,7 @@ impl Platform for Windows {
         let Ok(top) = (unsafe { self.uia.ElementFromHandle(h) }) else { let mut t = bare(false); t.root.children = plain_controls(h, gui(h).hwndFocus); return Ok(t) };
         let pid = app_pid(h);
         let read = |x: &Self| -> Option<(Node<El>, bool)> {
+            let _turn = reader(h);
             let request = if options.search.is_some() { &x.all } else { &x.view };
             let s = match request.as_ref().and_then(|r| unsafe { top.BuildUpdatedCache(r) }.ok()) { Some(t) => Seen(t, None), None => Seen(unsafe { top.BuildUpdatedCache(&x.step.ask) }.ok()?, Some(&x.step)) };
             let mut limit = Limit { left: 20000, end: Instant::now() + Duration::from_secs(5), partial: false, names: HashMap::new() };
@@ -1434,93 +1563,14 @@ impl Platform for Windows {
     }
 
     fn press(&mut self, el: &El) -> Res<bool> {
-        // A dialog that opens because of this may keep the answer back until it closes: that is a press too.
-        let done = |r: windows::core::Result<()>| match r { Ok(()) => Some(true), Err(x) if x.code().0 as u32 == UIA_E_TIMEOUT => Some(true), Err(x) if x.code().0 as u32 == UIA_E_ELEMENTNOTENABLED => Some(false), Err(_) => None };
-        unsafe {
-            if let Some(h) = el.hwnd().filter(|h| { let c = class(*h).to_lowercase(); c == "button" || c.contains(".button.") }) {
-                // Standard buttons: posted, so nothing can block.
-                if !IsWindowEnabled(h).as_bool() { return Err("it is disabled".into()); }
-                // A dialog that is not in front ignores a click on its button, so it is told the outcome instead.
-                if let (Ok(p), id @ 1..) = (GetParent(h), GetDlgCtrlID(h)) { if class(p) == "#32770" && matches!(style(h).0 & 0xf, 0 | 1) { return post(p, WM_COMMAND, id as usize & 0xffff, h.0 as isize).map(|_| true); } }
-                if !caught_up(h, 1000) { return Err("the app has just put another in its place; nothing was pressed".into()); }
-                return post(h, BM_CLICK, 0, 0).map(|_| true);
-            }
-            if let Some(done) = self.choose_in_standard(el) { return Ok(done); }
-            // In WPF a press is more than a changed mark: only a key or the mouse makes the app do what it does when it is pressed.
-            if el.framework() == "WPF" && el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_none() && matches!(x_kind(el), UIA_CheckBoxControlTypeId | UIA_RadioButtonControlTypeId | UIA_ButtonControlTypeId) {
-                if !el.e.as_ref().is_some_and(|x| x.CurrentIsEnabled().is_ok_and(|b| b.as_bool())) { return Err("it is disabled".into()); }
-                let was = mark(el);
-                if let Some(top) = self.holder(el).filter(|h| self.keyboard(*h, el)) { let scan = 0x39 << 16; post(top, WM_KEYDOWN, VK_SPACE.0 as usize, 1 | scan)?; post(top, WM_KEYUP, VK_SPACE.0 as usize, 1 | scan | 1 << 30 | 1 << 31)?;
-                    // The next press could overtake the key.
-                    if was != Some(true) || x_kind(el) != UIA_RadioButtonControlTypeId { self.wait(top, 500, &|| mark(el) != was); }
-                    return Ok(true); }
-                return Err("it did not take the keyboard while its window is behind, so it could not be pressed: use foreground".into());
-            }
-            // A page that draws itself anew says so a moment later, and a press on what is gone already is lost without a word. Only the page
-            // itself can give something the caret, so what gets it is there.
-            const REPLACED: &str = "the page has just put another in its place; nothing was pressed";
-            let (mut aside, mut alike) = (None, None);
-            let kind = x_kind(el);
-            // A row, a tab or a radio button takes the caret along as well, if it can have it.
-            let choice = matches!(kind, UIA_ListItemControlTypeId | UIA_DataItemControlTypeId | UIA_TabItemControlTypeId | UIA_TreeItemControlTypeId | UIA_RadioButtonControlTypeId);
-            if on_page(el) && (choice || matches!(kind, UIA_ButtonControlTypeId | UIA_CheckBoxControlTypeId)) {
-                let last = self.pressed.take();
-                let (mut answered, mut mute) = (false, false);
-                // The same button again: what the last press set off can put another in its place while this one is on its way, which is lost
-                // then. So the page answers that one first, if its presses show at all.
-                if let (Some(l), Some(x), true) = (last.as_ref().filter(|l| l.el == *el && l.at.elapsed() < Duration::from_secs(1)), &el.e, kind == UIA_ButtonControlTypeId) {
-                    let page = self.page_of(x);
-                    mute = l.mute;
-                    while let (false, Some(page), Some(said)) = (mute || answered, &page, &l.said) {
-                        if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
-                        if x.CurrentControlType().is_err() { self.pressed = last; return Err(REPLACED.into()); }
-                        answered = page_says(page).is_some_and(|now| now != *said);
-                        mute = !answered && l.at.elapsed() > Duration::from_millis(650);
-                        if !mute && !answered { std::thread::sleep(Duration::from_millis(8)); }
-                    }
-                }
-                let said = if kind == UIA_ButtonControlTypeId && !mute { el.e.as_ref().and_then(|x| self.page_of(x)).and_then(|p| page_says(&p)) } else { None };
-                if self.stirred.replace(Some(Instant::now())).is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
-                    // A list can be there only as long as the caret stays where it is. So nothing is moved for a choice, unless nobody has the caret.
-                    aside = if choice { match self.caret_beside(el) { Caret::Beside(top, x) => Some((top, x)), Caret::Nobody => self.step_aside(el, last.as_ref().map(|l| &l.el)), Caret::Here => None } }
-                        else { self.step_aside(el, last.as_ref().map(|l| &l.el)) };
-                    if let (Some(_), Some(x)) = (&aside, &el.e) { alike = self.page_of(x).zip(x.CurrentName().ok()).and_then(|(page, name)| { let n = self.alike(&page, &name, kind)?; let says = page_says(&page); Some((page, name, kind, n, says)) }); }
-                    if std::env::var_os("CU_TRACE").is_some() { eprintln!("{} press on a page that was just used: caret {}", tick(), aside.as_ref().map_or("not put aside".into(), |a| format!("on \"{}\"", a.1.CurrentName().unwrap_or_default()))); }
-                    // Nothing can show where this press goes, nor did the last one: it gets the time to do what it will.
-                    if let (None, false, Some(l), Some(x)) = (&aside, answered, &last, &el.e) {
-                        while l.el == *el && kind == UIA_ButtonControlTypeId && l.at.elapsed() < Duration::from_secs(1) {
-                            if crate::engine::STOP.load(std::sync::atomic::Ordering::Relaxed) { return Err("stopped".into()); }
-                            if x.CurrentControlType().is_err() { return Err(REPLACED.into()); }
-                            std::thread::sleep(Duration::from_millis(16));
-                        }
-                    }
-                    if !(if choice || aside.is_some() { el.e.as_ref().is_some_and(|x| x.CurrentControlType().is_ok()) } else { self.still_there(el) }) { return Err(REPLACED.into()); }
-                }
-                self.pressed = Some(Press { el: el.clone(), at: Instant::now(), said, mute });
-            }
-            // It is only pressed again if it was put in place anew and nothing else came of it: the page says the same as before, and as many
-            // things are called the same. If one is missing, that one can be what was pressed, and another has taken its place.
-            const DOUBT: &str = "the page has drawn itself anew while this was pressed, and it cannot be told if the press counted: look before you press it again";
-            let sent = |x: &Self| {
-                if aside.as_ref().is_none_or(|a| x.arrived(el, a)) { return Ok(true); }
-                let now = alike.as_ref().and_then(|(page, name, kind, ..)| x.alike(page, name, *kind));
-                // A list that closes with the choice, and leaves the caret in its box, has done what it was asked.
-                if choice && now == Some(0) { return Ok(true); }
-                Err(if alike.as_ref().is_some_and(|(page, _, _, n, says)| now == Some(*n) && says.is_some() && page_says(page) == *says) { REPLACED.to_string() } else { DOUBT.to_string() })
-            };
-            // To choose a branch of a tree is not to open it.
-            if choice && on_page(el) { if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } } }
-            // The list of a drop-down closes at once if the page does not have the keyboard.
-            if x_kind(el) == UIA_ComboBoxControlTypeId && on_page(el) { if let Some(top) = self.holder(el) { if self.shared(top) { return Err(SHARED.into()); } self.keyboard(top, el); } }
-            if let Some(p) = el.pattern::<IUIAutomationInvokePattern>(UIA_InvokePatternId) { match done(p.Invoke()) { Some(true) => return sent(self), Some(false) => return Err("it is disabled".into()), None => {} } }
-            if let Some(p) = el.pattern::<IUIAutomationTogglePattern>(UIA_TogglePatternId) { if let Some(true) = done(p.Toggle()) { return sent(self); } }
-            if let Some(p) = el.pattern::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
-                let r = match p.CurrentExpandCollapseState() { Ok(ExpandCollapseState_Expanded) => Some(p.Collapse()), Ok(ExpandCollapseState_Collapsed) => Some(p.Expand()), _ => None };
-                if let Some(Some(true)) = r.map(done) { return Ok(true); }
-            }
-            if let Some(p) = el.pattern::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) { if let Some(true) = done(p.Select()) { return sent(self); } }
-            Ok(false)
+        let late = Cell::new(false);
+        let pressed = self.send_press(el, &late)?;
+        // A dialog that opened answers meanwhile, and so does an app that was only slow, in the end. One that hangs may never see the press.
+        if let Some(h) = el.home().filter(|_| pressed && late.get()) {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !answers(h) { if Instant::now() >= end { return Err("the app stopped answering, and it cannot be told if the press counted: look before you press it again".into()); } std::thread::sleep(Duration::from_millis(50)); }
         }
+        Ok(pressed)
     }
 
     /// Commands of a standard menu bar are sent straight to the window.
@@ -1970,6 +2020,7 @@ impl Platform for Windows {
         let top = window_of(w.key);
         if self.shared(top) { return Err(SHARED.into()); }
         self.regain(top);
+        self.wake(top);
         if self.real(w) { return with_real_keys(mods, || { strike(vk, extended, true); strike(vk, extended, false); Ok(()) }); }
         if mods.meta { return Err("keys with Windows go to the system, not to an app: use foreground".into()); }
         if let Some(el) = self.focus.get(&app_pid(window_of(w.key))) { if self.edit(el, key, mods) { return Ok(()); } } else { self.someone_listens(window_of(w.key)); }
@@ -2220,6 +2271,34 @@ fn x_kind(el: &El) -> UIA_CONTROLTYPE_ID { el.e.as_ref().and_then(|x| unsafe { x
 /// All that is written on a page, or the first of it.
 fn page_says(page: &IUIAutomationElement) -> Option<String> { El::of(page.clone()).pattern::<IUIAutomationTextPattern>(UIA_TextPatternId).and_then(|p| whole(&p, 20000)) }
 fn act_on(el: &El) -> bool { el.pattern::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId).is_some_and(|p| unsafe { p.DoDefaultAction().is_ok() }) }
+
+fn start(file: &str, args: &str) -> bool {
+    unsafe {
+        let (file, args) = (wide(file), wide(args));
+        let mut i = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC, lpFile: PCWSTR(file.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
+        ShellExecuteExW(&mut i).is_ok()
+    }
+}
+
+/// What a program was started with.
+fn words_of(pid: u32) -> Vec<String> {
+    #[link(name = "ntdll")]
+    extern "system" { fn NtQueryInformationProcess(process: HANDLE, what: i32, out: *mut u64, size: u32, used: *mut u32) -> i32; }
+    const COMMAND_LINE: i32 = 60;
+    let Some(p) = Process::open(pid) else { return vec![] };
+    // Its length in bytes, where it is, and then the line itself, all in here.
+    let (mut b, mut used) = (vec![0u64; 8192], 0u32);
+    if unsafe { NtQueryInformationProcess(p.0, COMMAND_LINE, b.as_mut_ptr(), (b.len() * 8) as u32, &mut used) } < 0 { return vec![]; }
+    let (units, head) = ((b[0] & 0xffff) as usize / 2, 2 * std::mem::size_of::<usize>());
+    if units == 0 || head + units * 2 > b.len() * 8 { return vec![]; }
+    let line: Vec<u16> = unsafe { std::slice::from_raw_parts((b.as_ptr() as *const u8).add(head) as *const u16, units) }.iter().copied().chain([0]).collect();
+    let mut n = 0;
+    let all = unsafe { CommandLineToArgvW(PCWSTR(line.as_ptr()), &mut n) };
+    if all.is_null() { return vec![]; }
+    let out = (0..n as usize).map(|i| unsafe { (*all.add(i)).to_string() }.unwrap_or_default()).collect();
+    unsafe { let _ = LocalFree(Some(HLOCAL(all as *mut _))); }
+    out
+}
 
 /// Every app in the Start menu: its name, and what starts it.
 fn start_menu() -> Vec<(String, String)> {
