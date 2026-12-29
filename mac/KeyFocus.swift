@@ -198,12 +198,15 @@ func isFront(_ pid: pid_t) -> Bool { frontPid() == pid }
 /// An app that was asked to open behind the others can still put itself in front, as it starts or when its document is
 /// ready, and some do so in the middle of their work: a browser with every empty tab. While an agent works there and for a few
 /// seconds more this gives the front back to whoever had it, unless the user went there (a click, cmd+tab, a launcher) or an agent
-/// asked for it.
+/// asked for it. The same goes for an app that the one it works in brings up: a link that opens in the browser.
 final class FrontGuard {
     private let lock = NSLock()
     private var watched: [String: CFTimeInterval] = [:]  // the apps being opened, by path, and until when
     private var user: pid_t?                             // had the front last, not counting those
     private var since = CFTimeInterval(0), command = CFTimeInterval(0), returned = CFTimeInterval(0)
+    private var others = CFTimeInterval(0)               // until then an app that comes up was opened by what an agent pressed
+    private var wanted: [String: CFTimeInterval] = [:]   // but not these, which an agent asked for
+    private var asked = pid_t(0), earlier = CFTimeInterval(0)  // who took the keys last without the front, and `command` before that
     private var running = false
 
     private func path(_ url: URL?) -> String? { url?.resolvingSymlinksInPath().path }
@@ -219,14 +222,21 @@ final class FrontGuard {
         guard front.flatMap(path) != app else { return }
         watched[app] = now + seconds
         if running { return }
-        running = true; user = front; since = now; command = 0
+        running = true; user = front; since = now; command = 0; asked = 0
         Thread.detachNewThread { while self.look() { nap(0.005) } }
+    }
+
+    /// An agent just pressed something in this app that may open another one, as a link does. That one stays behind as well. Only so
+    /// soon after: what comes up later was opened by somebody else.
+    func mayOpenOthers(_ app: URL) {
+        guard let app = path(app) else { return }
+        lock.withLock { if watched[app] != nil { others = CACurrentMediaTime() + 2 } }
     }
 
     /// An agent wants this app in front, whatever was opened a moment ago.
     func allow(_ pid: pid_t) {
         lock.lock()
-        if let p = path(pid) { watched[p] = nil }
+        if let p = path(pid) { watched[p] = nil; wanted[p] = CACurrentMediaTime() + 10 }
         let moving = CACurrentMediaTime() - returned < 0.3  // the front may just be on its way back
         lock.unlock()
         if moving { nap(0.3) }
@@ -237,11 +247,20 @@ final class FrontGuard {
         let now = CACurrentMediaTime()
         watched = watched.filter { $0.value > now }
         guard !watched.isEmpty else { running = false; return false }
-        if CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) { command = now }
+        if CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) { command = now; earlier = now }
         // Spotlight and the like take the keys and leave the front as it is.
-        if let keys = typedInto(), keys != user, keys != getpid(), path(keys).map({ p in !watched.keys.contains { p == $0 || p.hasPrefix($0 + "/") } }) ?? true { command = now }
+        if let keys = typedInto(), keys != user, keys != getpid(), path(keys).map({ p in !watched.keys.contains { p == $0 || p.hasPrefix($0 + "/") } }) ?? true {
+            if keys != asked { earlier = command; asked = keys }
+            command = now
+        }
         guard let front = frontPid(), front != user, let its = path(front), now - returned > 0.06 else { return true }
-        guard let opened = watched.keys.first(where: { its == $0 || its.hasPrefix($0 + "/") }) else { user = front; since = now; return true }
+        guard let opened = watched.keys.first(where: { its == $0 || its.hasPrefix($0 + "/") }) else {
+            if asked == front { command = earlier }  // it took the keys as it came up, and is no launcher
+            // It may be slow to start, so whoever pressed cmd or used a launcher a while ago may have been after this one.
+            if others > now, now - command > 8, (wanted[its] ?? 0) < now, NSRunningApplication(processIdentifier: front)?.activationPolicy == .regular { watched[its] = now + 4 }
+            else { user = front; since = now }
+            return true
+        }
         let last = { (types: [CGEventType]) in types.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min()! }
         // Any other input that is neither a key nor the pointer passing by is a swipe over to it.
         let clicked = last([.leftMouseDown]) < now - since || last([CGEventType(rawValue: ~0)!]) + 0.05 < min(0.6, last([.keyDown, .keyUp, .flagsChanged, .mouseMoved]))
