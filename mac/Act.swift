@@ -170,6 +170,18 @@ final class Act {
         guard settledFor(0.6, here) else { throw CUError("the app did not move its caret to your window \"\(attrString(own, kAXTitleAttribute) ?? "")\"; nothing was typed") }
     }
 
+    /// A shortcut that is greyed out and did nothing is only said when the rest can go on without it, like a copy with nothing chosen.
+    /// It cannot after one that brings or closes the place for what comes next, or while the app waits for an answer: the text and the
+    /// name meant for a new document would go into an old one, and each line end would press a button of the question.
+    private func stopIfLost(_ key: String, _ item: String) throws {
+        let (flags, name) = parseCombo(key)
+        guard flags.contains(.maskCommand) else { return }
+        let asking = windowList(appElement(pid)).first { attrBool($0, kAXModalAttribute) } ?? nested(on: mem.window.map { [$0] }).first
+        let moves = ["n", "t", "o", "w"].contains(name), edits = flags == .maskCommand && ["a", "c", "x", "v", "z"].contains(name)
+        guard moves || asking != nil && !edits else { return }
+        throw CUError("\(key) is \"\(item)\" in the menu, which is greyed out, and nothing changed: it did nothing, so what comes after it would go to the wrong place" + (asking == nil ? "" : ". The app is asking something: answer that first"))
+    }
+
     /// An app that draws a part of itself anew just after a box was clicked takes the caret away with the box, and what is typed next
     /// goes nowhere, without a word. It is put back into the one that stands there now.
     private func keepCaret() throws {
@@ -984,6 +996,9 @@ final class Act {
         }
         if step.mayOnlyShowInPixels && lookBefore == nil { lookBefore = thumbnail(pid) }
         switch step { case .click, .key, .menu, .quit, .window, .app: letItNote(before: step); default: break }
+        let opens = { () -> Bool in switch step { case .click, .key, .menu: return true; case .type(let t, _): return t.contains(where: \.isNewline); default: return false } }()
+        let link = { if opens, let url = self.app.bundleURL { frontGuard.mayOpenOthers(url) } }
+        link(); defer { link() }
         var written: (window: AXUIElement, looks: String)?
         switch step { case .type, .set, .replace: if let w = mem.window ?? attrElement(appElement(pid), kAXFocusedWindowAttribute) { written = (w, titleBar(w)) }; default: break }
         defer { if let (w, looks) = written, let f = focusedElement(pid), roleOf(f) == "TextArea", !isWeb(f) { mem.wrote = (w, looks, CACurrentMediaTime()) } }
@@ -1126,7 +1141,7 @@ final class Act {
             var greyed: [String: String] = [:]
             let box = ["return", "enter"].contains(parseCombo(combo).key) ? goToBox() : nil
             defer { if let box { leaveGoTo(box) } }
-            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid), command: willAsk) { let sent = CACurrentMediaTime(); greyed[part] = "\(item)\" in the menu, which is greyed out" + (settledFor(0.5, { lastChange(pid) > sent }) ? ": what changed may have another cause" : ", and nothing changed: it most likely did nothing"); opener = nil } } }
+            for _ in 0..<times { for part in combo.count > 1 ? combo.split(separator: " ").map(String.init) : [combo] { try askBeforeKey(part); if let item = try pressKey(part, pid, keys: focus.reaches(pid), command: willAsk) { let sent = CACurrentMediaTime(), did = settledFor(0.5, { lastChange(pid) > sent }); if !did { try stopIfLost(part, item) }; greyed[part] = "\(item)\" in the menu, which is greyed out" + (did ? ": what changed may have another cause" : ", and nothing changed: it most likely did nothing"); opener = nil } } }
             for (key, item) in greyed { notes.append("\(key) is \"\(item)") }
         case .replace(let ref, let find, let with, let all):
             let e = try holder(of: find, ref)

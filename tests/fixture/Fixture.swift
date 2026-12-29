@@ -132,6 +132,8 @@ struct Traps: View {
                 Button(ready ? "Send now" : "Working") { m.status = "Sent now" }.disabled(!ready)
                 Button("Send it") { m.status = "Sent it" }.help("Sends the message")
             }
+            // As a link does: another app opens it and comes to the front.
+            Button("Open Elsewhere") { let env = ProcessInfo.processInfo.environment; if let f = env["CU_ELSEWHERE"], let a = env["CU_ELSEWHERE_APP"] { NSWorkspace.shared.open([URL(fileURLWithPath: f)], withApplicationAt: URL(fileURLWithPath: a), configuration: NSWorkspace.OpenConfiguration()) } }
             TextField("Name", text: $name)
             Plain(view: Traps.recipient)
             Plain(view: Traps.fixed)
